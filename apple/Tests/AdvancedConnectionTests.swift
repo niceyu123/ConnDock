@@ -7,48 +7,6 @@ import XCTest
 
 @MainActor
 final class AdvancedConnectionTests: XCTestCase {
-  func testLegacyOfflineEditCannotRemoveAnAdvancedRoute() async throws {
-    let library = try HostLibrary(memoryOnly: true)
-    let jump = try await library.saveHost(
-      HostDraft(displayName: "Jump", hostname: "jump.invalid", username: "test"))
-    let target = try await library.saveHost(
-      HostDraft(displayName: "Target", hostname: "target.invalid", username: "test"))
-    let legacy = try XCTUnwrap(
-      library.syncRecords().first { $0.document.identity == .host(target.id) }?.document)
-    var edit = HostDraft(host: target)
-    edit.connectionOptions = HostConnectionOptions(jumpHostID: jump.id)
-    _ = try await library.saveHost(edit)
-    let offline = SyncDocument(
-      identity: legacy.identity,
-      version: SyncVersion(counter: 100, device: UUID(), mutation: UUID()), deleted: false,
-      createdAt: legacy.createdAt, updatedAt: Date(), host: legacy.host)
-    try await library.applySyncRecords([SyncRecordSnapshot(document: offline)])
-    XCTAssertEqual(library.connectionOptions(for: target.id).jumpHostID, jump.id)
-    let retained = try XCTUnwrap(
-      library.syncRecords().first { $0.document.identity == .host(target.id) })
-    XCTAssertEqual(retained.document.schemaVersion, 2)
-    XCTAssertTrue(retained.pending)
-  }
-
-  func testNewClientCanExplicitlyRemoveAnAdvancedRouteWithoutDowngradingSchema() async throws {
-    let library = try HostLibrary(memoryOnly: true)
-    let jump = try await library.saveHost(
-      HostDraft(displayName: "Jump", hostname: "jump.invalid", username: "test"))
-    var draft = HostDraft(displayName: "Target", hostname: "target.invalid", username: "test")
-    draft.connectionOptions = HostConnectionOptions(jumpHostID: jump.id)
-    let target = try await library.saveHost(draft)
-    let other = try HostLibrary(memoryOnly: true)
-    try await other.applySyncRecords(library.syncRecords())
-    var edit = HostDraft(host: target)
-    edit.connectionOptions = HostConnectionOptions()
-    _ = try await library.saveHost(edit)
-    let direct = try XCTUnwrap(
-      library.syncRecords().first { $0.document.identity == .host(target.id) })
-    XCTAssertEqual(direct.document.schemaVersion, 2)
-    try await other.applySyncRecords([direct])
-    XCTAssertNil(other.connectionOptions(for: target.id).jumpHostID)
-  }
-
   func testReconnectRetainsUnsavedRouteAndTransportMode() {
     let workspace = WorkspaceState()
     let target = ConnectionTarget(
@@ -115,7 +73,74 @@ final class AdvancedConnectionTests: XCTestCase {
     XCTAssertEqual(store.host(id)?.hostname, "old.invalid")
     XCTAssertEqual(store.host(id)?.credentialRef, "opaque-reference")
     XCTAssertEqual(store.connectionOptions(for: id), HostConnectionOptions())
-    XCTAssertEqual(try store.syncRecords().first?.document.schemaVersion, 1)
+  }
+
+  func testV4StoreMigratesWithLocalConfigurationAndCredentialsIntact() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "ConnDock.V4.\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("Hosts.store")
+    let vault = KeychainCredentialStorage(service: "ConnDock.Migration.\(UUID())")
+    let reference = UUID().uuidString
+    let secret = SavedCredential.password(UUID().uuidString)
+    let hostID: UUID
+    let groupID: UUID
+    let jumpID: UUID
+    do {
+      let schema = Schema(versionedSchema: HostSchemaV4.self)
+      let configuration = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
+      let container = try ModelContainer(for: schema, configurations: [configuration])
+      let context = ModelContext(container)
+      let group = StoredHostGroup(name: "Legacy group")
+      groupID = group.id
+      let jump = StoredHost(
+        displayName: "Jump", hostname: "jump.invalid", port: 22, username: "legacy",
+        authMethod: .password)
+      jumpID = jump.id
+      let host = StoredHost(
+        displayName: "Legacy host", hostname: "legacy.invalid", port: 2222, username: "legacy",
+        authMethod: .password)
+      hostID = host.id
+      host.groupID = groupID
+      host.credentialRef = reference
+      host.lastConnectedAt = Date()
+      context.insert(group)
+      context.insert(jump)
+      context.insert(host)
+      context.insert(StoredHostLabels(hostID: hostID, labels: ["Legacy"]))
+      context.insert(
+        try StoredHostConnectionOptions(
+          hostID: hostID, value: HostConnectionOptions(filesOnly: true, jumpHostID: jumpID)))
+      let state = StoredSyncState()
+      state.enabled = true
+      context.insert(state)
+      context.insert(StoredSyncRecord(recordName: "legacy", documentData: Data([1])))
+      try context.save()
+    }
+
+    try await vault.store(secret, reference: reference)
+    do {
+      let migrated = try HostLibrary(storeURL: url, vault: vault)
+      let host = try XCTUnwrap(migrated.host(hostID))
+      XCTAssertEqual(host.groupID, groupID)
+      XCTAssertEqual(host.credentialRef, reference)
+      XCTAssertNotNil(host.lastConnectedAt)
+      XCTAssertEqual(migrated.tags(for: hostID), ["Legacy"])
+      XCTAssertEqual(
+        migrated.connectionOptions(for: hostID),
+        HostConnectionOptions(filesOnly: true, jumpHostID: jumpID))
+      let credential = try await migrated.credential(for: host)
+      XCTAssertTrue(credential == secret)
+      let backup = try await ConfigurationSnapshot.capture(from: migrated)
+      XCTAssertEqual(backup.credentialCount, 1)
+      XCTAssertFalse(
+        HostSchemaV5.models.contains { $0 == StoredSyncState.self || $0 == StoredSyncRecord.self })
+    } catch {
+      try? await vault.delete(reference: reference)
+      throw error
+    }
+    try await vault.delete(reference: reference)
   }
 
   func testInteractiveAnswersStayBoundToCurrentRoundAndClosedSessionsIgnoreLatePrompts() {
@@ -142,7 +167,7 @@ final class AdvancedConnectionTests: XCTestCase {
     XCTAssertNil(session.authenticationChallenge)
   }
 
-  func testAdvancedOptionsPersistAndSyncWithoutAgentSocketOrCredentials() async throws {
+  func testAdvancedOptionsPersistAndExportWithoutAgentSocketOrCredentials() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
       "ConnDock.Advanced.\(UUID())")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -159,17 +184,19 @@ final class AdvancedConnectionTests: XCTestCase {
     let host = try await store.saveHost(draft)
     let reopened = try HostLibrary(storeURL: url)
     XCTAssertEqual(reopened.connectionOptions(for: host.id), draft.connectionOptions)
-    let document = try XCTUnwrap(
-      store.syncRecords().first { $0.document.identity == .host(host.id) }?.document)
-    XCTAssertEqual(document.schemaVersion, 2)
+    let snapshot = try await ConfigurationSnapshot.capture(from: reopened)
     let other = try HostLibrary(memoryOnly: true)
-    try await other.applySyncRecords(store.syncRecords())
-    XCTAssertEqual(other.connectionOptions(for: host.id), draft.connectionOptions)
-    XCTAssertNil(other.host(host.id)?.credentialRef)
-    let json = String(decoding: try document.encoded(), as: UTF8.self)
+    _ = try await other.importConfiguration(snapshot)
+    let imported = try XCTUnwrap(other.hosts.first { $0.hostname == host.hostname })
+    let importedJump = try XCTUnwrap(other.hosts.first { $0.hostname == jump.hostname })
+    var expected = try XCTUnwrap(draft.connectionOptions)
+    expected.jumpHostID = importedJump.id
+    XCTAssertEqual(other.connectionOptions(for: imported.id), expected)
+    XCTAssertNil(imported.credentialRef)
+    let json = String(decoding: try snapshot.encoded(), as: UTF8.self)
     XCTAssertFalse(json.contains("agentSocket"))
     XCTAssertFalse(json.contains("privateKey"))
-    XCTAssertEqual(other.host(host.id)?.authMethod, .keyboardInteractive)
+    XCTAssertEqual(imported.authMethod, .keyboardInteractive)
   }
 
   func testMissingNestedAndSelfJumpAreRejectedWithoutDirectFallback() async throws {

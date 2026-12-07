@@ -56,6 +56,14 @@ struct TerminalWorkspace: View {
       } else if let tab = workspace.selectedTab {
         TerminalPane(tab: tab, compact: compact)
       }
+      #if os(macOS)
+        if let session = workspace.selectedSession, !session.connectionOptions.filesOnly,
+          !session.isConnectionTest
+        {
+          TerminalCommandBar(tabID: workspace.selection, session: session)
+            .id(session.id)
+        }
+      #endif
     }
     .task(
       id: FocusContext(
@@ -104,6 +112,129 @@ struct TerminalWorkspace: View {
   #endif
 }
 
+#if os(macOS)
+  private struct TerminalCommandBar: View {
+    @Environment(AppPreferences.self) private var preferences
+    @Environment(WorkspaceState.self) private var workspace
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var inputFocused: Bool
+    @State private var command = ""
+    let tabID: UUID
+    let session: TerminalSession
+
+    private var isCurrent: Bool {
+      workspace.selection == tabID && workspace.selectedSession?.id == session.id
+    }
+
+    var body: some View {
+      let palette = WorkspacePalette(scheme: scheme)
+      let hasCommand = TerminalInput.command(command) != nil
+      let invalidCommand =
+        !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        && !hasCommand
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 6) {
+          TextField(
+            preferences.text("terminal.commandInput.title"), text: $command,
+            prompt: Text(
+              verbatim: preferences.text(
+                session.canSendInput ? "terminal.commandInput.prompt" : session.statusKey))
+          )
+          .textFieldStyle(.plain)
+          .autocorrectionDisabled()
+          .font(.system(.callout, design: .monospaced))
+          .padding(.horizontal, 8)
+          .frame(maxWidth: .infinity, minHeight: 27)
+          .background(palette.raised, in: RoundedRectangle(cornerRadius: 6))
+          .focused($inputFocused)
+          .onSubmit(submit)
+          .onKeyPress(.escape) {
+            guard inputFocused, isCurrent else { return .ignored }
+            inputFocused = false
+            workspace.activateTerminal(tabID)
+            return .handled
+          }
+          .disabled(!session.canSendInput)
+          .accessibilityIdentifier("terminalCommandInput")
+
+          if session.isActive {
+            IconButton(
+              key: "terminal.commandInput.send", symbol: "arrow.up.circle.fill", action: submit
+            )
+            .disabled(!session.canSendInput || !hasCommand)
+            .accessibilityIdentifier("terminalCommandSend")
+          } else {
+            Button {
+              guard isCurrent else { return }
+              workspace.requestReconnect()
+            } label: {
+              SymbolLabel(key: "ssh.action.reconnect", symbol: "arrow.clockwise")
+                .lineLimit(1)
+            }
+            .disabled(workspace.openingHostID != nil)
+            .accessibilityIdentifier("terminalReconnect")
+          }
+
+          IconButton(key: "terminal.find.title", symbol: "magnifyingglass") {
+            guard isCurrent else { return }
+            workspace.showTerminalFind()
+          }
+          .disabled(!workspace.canFindTerminal)
+
+          Menu {
+            Button(preferences.text("terminal.commandInput.copy")) {
+              guard isCurrent, session.surface.view.selectionActive else { return }
+              session.surface.view.copy(session.surface.view)
+            }
+            Button(preferences.text("terminal.commandInput.paste")) {
+              guard isCurrent, session.canSendInput else { return }
+              workspace.activateTerminal(tabID)
+              session.surface.view.paste(session.surface.view)
+            }
+            .disabled(!session.canSendInput)
+            Button(preferences.text("terminal.commandInput.latest")) {
+              guard isCurrent else { return }
+              session.surface.view.scrollTo(row: .max)
+            }
+            .disabled(session.receivedBytes == 0)
+          } label: {
+            SymbolLabel(key: "terminal.commandInput.options", symbol: "ellipsis.circle")
+              .labelStyle(.iconOnly)
+          }
+          .menuStyle(.borderlessButton)
+          .menuIndicator(.hidden)
+          .fixedSize()
+          .help(preferences.text("terminal.commandInput.options"))
+        }
+        if invalidCommand {
+          Copy("terminal.commandInput.invalid")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.leading, 8)
+        }
+      }
+      .font(.callout)
+      .controlSize(.small)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 5)
+      .background(palette.panel)
+      .overlay(alignment: .top) { Divider() }
+      .onChange(of: session.canSendInput) { _, canSend in
+        if !canSend { command = "" }
+      }
+    }
+
+    private func submit() {
+      guard isCurrent, session.canSendInput, let bytes = TerminalInput.command(command) else {
+        return
+      }
+      command = ""
+      session.surface.view.scrollTo(row: .max)
+      session.send(bytes)
+    }
+  }
+#endif
+
 struct TerminalSplitMenu: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
@@ -123,9 +254,7 @@ struct TerminalSplitMenu: View {
             workspace.splitSelected(
               with: tab.id, axis: workspace.selectedSplit?.axis ?? .horizontal)
           } label: {
-            if tab.isLocal {
-              Copy("terminal.localShell")
-            } else if let title = tab.title {
+            if let title = tab.title {
               Text(verbatim: title)
             } else if tab.isWelcome {
               Copy("terminal.disconnected")
@@ -152,9 +281,12 @@ private struct TerminalPane: View {
   var body: some View {
     let palette = WorkspacePalette(scheme: scheme)
     let terminalScheme = preferences.terminalTheme.resolvedScheme(appScheme: scheme)
-    let terminalPalette = WorkspacePalette(scheme: terminalScheme)
+    #if os(macOS)
+      let terminalBackground = Color(nsColor: MacTerminalPalette(scheme: terminalScheme).background)
+    #else
+      let terminalBackground = WorkspacePalette(scheme: terminalScheme).terminal
+    #endif
     let session = workspace.session(for: tab.id)
-    let isLocalTab = tab.isLocal
 
     VStack(spacing: 0) {
       if showsPaneHeader { paneHeader }
@@ -175,6 +307,8 @@ private struct TerminalPane: View {
           Copy(session.statusKey)
             .accessibilityIdentifier("connectionStatus")
           Text(verbatim: "\(session.target.username)@\(session.target.host)")
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(.primary)
             .lineLimit(1).truncationMode(.middle)
           Spacer()
           IconButton(key: "action.disconnect", symbol: "stop.fill") {
@@ -203,15 +337,7 @@ private struct TerminalPane: View {
 
       GeometryReader { geometry in
         ZStack {
-          if isLocalTab {
-            #if os(macOS)
-              if let shell = workspace.localShell(for: tab.id) {
-                LocalShellCanvas(
-                  session: shell, scheme: terminalScheme,
-                  fontSize: CGFloat(preferences.terminalFontSize))
-              }
-            #endif
-          } else if session?.connectionOptions.filesOnly == true {
+          if session?.connectionOptions.filesOnly == true {
             VStack(spacing: 14) {
               EmptyPanel(
                 symbol: "folder.badge.gearshape", title: "host.filesOnly",
@@ -234,6 +360,10 @@ private struct TerminalPane: View {
             )
             .id(session?.id.uuidString ?? "empty.\(tab.id.uuidString)")
             .accessibilityIdentifier("sshTerminal")
+            #if os(macOS)
+              .padding(.leading, 12)
+              .padding(.top, 8)
+            #endif
           } else {
             ScrollView {
               VStack(spacing: 16) {
@@ -272,21 +402,6 @@ private struct TerminalPane: View {
                   .tint(palette.accent)
                   .foregroundStyle(palette.onAccent)
                   .accessibilityIdentifier("terminalNewHost")
-
-                  #if os(macOS)
-                    Button {
-                      workspace.openLocalTerminal()
-                    } label: {
-                      HStack(spacing: 5) {
-                        Text(verbatim: ">_").font(.system(size: 11, design: .monospaced))
-                        Text(preferences.text("terminal.openLocalTerminal"))
-                        Text(verbatim: "(⌘T)").font(.caption2).opacity(0.8)
-                      }
-                      .padding(.horizontal, 14).padding(.vertical, 7)
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("terminalOpenLocal")
-                  #endif
                 }
                 Copy("ssh.readyNotice")
                   .font(.caption)
@@ -310,11 +425,11 @@ private struct TerminalPane: View {
           }
         }
       }
-      .background(terminalPalette.terminal)
+      .background(terminalBackground)
       .accessibilityIdentifier(
         terminalScheme == .dark ? "terminalCanvas.dark" : "terminalCanvas.light")
     }
-    .background(palette.terminal)
+    .background(terminalBackground)
   }
 
   private var paneHeader: some View {
@@ -324,9 +439,7 @@ private struct TerminalPane: View {
       } label: {
         HStack(spacing: 5) {
           Image(systemName: workspace.selection == tab.id ? "circle.inset.filled" : "circle")
-          if tab.isLocal {
-            Copy("terminal.localShell")
-          } else if let title = tab.title {
+          if let title = tab.title {
             Text(verbatim: title)
           } else if tab.isWelcome {
             Copy("terminal.disconnected")
@@ -376,11 +489,7 @@ struct TerminalTabBar: View {
                   workspace.activateTerminal(tab.id)
                 } label: {
                   HStack(spacing: 6) {
-                    if tab.isLocal {
-                      Text(verbatim: ">_")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.blue)
-                    } else if let session, session.isConnected {
+                    if let session, session.isConnected {
                       Circle().fill(Color.green).frame(width: 6, height: 6)
                     } else if !tab.isWelcome {
                       Circle().fill(Color.secondary.opacity(0.5)).frame(width: 6, height: 6)
@@ -388,10 +497,7 @@ struct TerminalTabBar: View {
                       Circle().fill(Color.secondary.opacity(0.3)).frame(width: 6, height: 6)
                     }
 
-                    if tab.isLocal {
-                      Text(preferences.text("terminal.localShell"))
-                        .lineLimit(1)
-                    } else if let title = tab.title {
+                    if let title = tab.title {
                       Text(verbatim: title)
                         .lineLimit(1)
                         .frame(maxWidth: toolbarCompact ? 160 : nil)

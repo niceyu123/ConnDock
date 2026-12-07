@@ -2,6 +2,7 @@ import SwiftTerm
 
 #if os(macOS)
   import AppKit
+  import SwiftUI
 
   /// SwiftTerm's macOS becomeFirstResponder override is not open. Observe the
   /// window's native responder updates instead of replacing that implementation.
@@ -30,6 +31,8 @@ import SwiftTerm
   }
 
   final class FocusedTerminalView: TerminalView {
+    var appliedTerminalScheme: ColorScheme?
+    var terminalCaretVisible = false
     var onFocus: (() -> Void)?
     var onWindowAttachment: (() -> Void)?
     private lazy var focusObserver: TerminalFocusObserver = {
@@ -50,26 +53,6 @@ import SwiftTerm
     }
   }
 
-  final class FocusedLocalTerminalView: LocalProcessTerminalView {
-    var onFocus: (() -> Void)?
-    var onWindowAttachment: (() -> Void)?
-    private lazy var focusObserver: TerminalFocusObserver = {
-      let observer = TerminalFocusObserver(view: self)
-      observer.onFocus = { [weak self] in self?.onFocus?() }
-      return observer
-    }()
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      _ = focusObserver
-      if window != nil { onWindowAttachment?() }
-    }
-
-    override func mouseDown(with event: NSEvent) {
-      onFocus?()
-      super.mouseDown(with: event)
-    }
-  }
 #else
   final class FocusedTerminalView: TerminalView {
     var onFocus: (() -> Void)?

@@ -180,7 +180,7 @@
       let palette = WorkspacePalette(scheme: scheme)
       VStack(spacing: 0) {
         HStack {
-          SymbolLabel(key: workspace.storageStatusKey, symbol: "lock.shield")
+          SymbolLabel(key: "hosts.deviceOnly", symbol: "lock.shield")
           Spacer()
           Text(workspace.library?.hosts.count ?? 0, format: .number).monospacedDigit()
         }

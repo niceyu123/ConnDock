@@ -16,14 +16,19 @@ struct NewHostSheet: View {
   @State private var notes = ""
   @State private var tags = ""
   @State private var password = ""
+  #if os(macOS)
+    @State private var showsPassword = false
+  #endif
   @State private var privateKey = ""
   @State private var keyName = ""
   @State private var passphrase = ""
   @State private var saveConfiguration = true
-  @State private var rememberCredential = false
+  @State private var rememberCredential: Bool
   @State private var isSaving = false
   @State private var showKeyImporter = false
   @State private var errorKey: String?
+  @State private var showAdvancedOptions = false
+  @State private var showOrganizationOptions = false
   @State private var filesOnly = false
   @State private var jumpHostID: UUID?
   @State private var allowInteractive = false
@@ -35,6 +40,9 @@ struct NewHostSheet: View {
   private let revision: Int64?
   private let savedIdentity: ConnectionTarget?
   private let hasSavedCredential: Bool
+  #if os(macOS)
+    private let needsPasswordForReconnect: Bool
+  #endif
   private let testOnly: Bool
 
   init(
@@ -46,6 +54,10 @@ struct NewHostSheet: View {
     revision = host?.syncRevision
     savedIdentity = host?.target
     hasSavedCredential = host?.credentialRef != nil && !requireCredential
+    #if os(macOS)
+      needsPasswordForReconnect =
+        requireCredential && host?.target.resolvedAuthenticationMethod == .password
+    #endif
     self.testOnly = testOnly
     let target = host?.target ?? target
     if let target {
@@ -59,8 +71,10 @@ struct NewHostSheet: View {
     _favorite = State(initialValue: host?.favorite ?? false)
     _notes = State(initialValue: host?.notes ?? "")
     _saveConfiguration = State(initialValue: persistenceAvailable && (host != nil || target == nil))
-    _rememberCredential = State(initialValue: host?.credentialRef != nil)
+    _rememberCredential = State(
+      initialValue: host == nil || requireCredential || host?.credentialRef != nil)
     if let connectionOptions {
+      _showAdvancedOptions = State(initialValue: connectionOptions.isAdvanced)
       _filesOnly = State(initialValue: connectionOptions.filesOnly)
       _jumpHostID = State(initialValue: connectionOptions.jumpHostID)
       _allowInteractive = State(initialValue: connectionOptions.allowInteractive)
@@ -148,8 +162,16 @@ struct NewHostSheet: View {
             }
           }.accessibilityIdentifier("connectionAuthentication")
           if authentication == .password {
-            SecureField(preferences.text("host.password"), text: $password).accessibilityIdentifier(
-              "connectionPassword")
+            passwordField
+            #if os(macOS)
+              if needsPasswordForReconnect {
+                Copy("host.passwordRequiredToReconnect")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+                  .fixedSize(horizontal: false, vertical: true)
+                  .accessibilityIdentifier("connectionPasswordReconnectHint")
+              }
+            #endif
           } else if authentication == .ed25519 {
             Button {
               showKeyImporter = true
@@ -196,24 +218,26 @@ struct NewHostSheet: View {
           Copy("host.authentication")
         }
         Section {
-          Toggle(preferences.text("host.filesOnly"), isOn: $filesOnly)
-            .accessibilityIdentifier("connectionFilesOnly")
-          Toggle(preferences.text("host.allowInteractive"), isOn: $allowInteractive)
-            .accessibilityIdentifier("connectionAllowInteractive")
-          Picker(preferences.text("host.jump"), selection: $jumpHostID) {
-            Copy("host.direct").tag(UUID?.none)
-            ForEach(
-              (workspace.library?.hosts ?? []).filter {
-                $0.id != savedID
-                  && workspace.library?.connectionOptions(for: $0.id).jumpHostID == nil
+          disclosureButton("host.advanced", isExpanded: $showAdvancedOptions)
+            .accessibilityIdentifier("advancedConnectionOptions")
+          if showAdvancedOptions {
+            Toggle(preferences.text("host.filesOnly"), isOn: $filesOnly)
+              .accessibilityIdentifier("connectionFilesOnly")
+            Toggle(preferences.text("host.allowInteractive"), isOn: $allowInteractive)
+              .accessibilityIdentifier("connectionAllowInteractive")
+            Picker(preferences.text("host.jump"), selection: $jumpHostID) {
+              Copy("host.direct").tag(UUID?.none)
+              ForEach(
+                (workspace.library?.hosts ?? []).filter {
+                  $0.id != savedID
+                    && workspace.library?.connectionOptions(for: $0.id).jumpHostID == nil
+                }
+              ) { host in
+                Text(verbatim: host.title).tag(Optional(host.id))
               }
-            ) { host in
-              Text(verbatim: host.title).tag(Optional(host.id))
-            }
-          }.accessibilityIdentifier("connectionJumpHost")
-          Copy("host.jumpNotice").font(.caption).foregroundStyle(.secondary)
-        } header: {
-          Copy("host.advanced")
+            }.accessibilityIdentifier("connectionJumpHost")
+            Copy("host.jumpNotice").font(.caption).foregroundStyle(.secondary)
+          }
         }
         Section {
           Toggle(preferences.text("host.saveConfiguration"), isOn: $saveConfiguration)
@@ -223,17 +247,21 @@ struct NewHostSheet: View {
               Toggle(preferences.text("host.rememberCredential"), isOn: $rememberCredential)
                 .accessibilityIdentifier("rememberCredentialToggle")
             }
-            Picker(preferences.text("hosts.groups"), selection: $groupID) {
-              Copy("hosts.ungrouped").tag(UUID?.none)
-              ForEach(workspace.library?.groups ?? []) { group in
-                Text(verbatim: group.name).tag(Optional(group.id))
-              }
-            }.accessibilityIdentifier("hostGroupPicker")
-            Toggle(preferences.text("hosts.favorite"), isOn: $favorite)
-            TextField(preferences.text("host.tags"), text: $tags)
-              .accessibilityIdentifier("hostTags")
-            TextField(preferences.text("host.notes"), text: $notes, axis: .vertical).lineLimit(
-              2...4)
+            disclosureButton("host.organization", isExpanded: $showOrganizationOptions)
+              .accessibilityIdentifier("hostOrganizationOptions")
+            if showOrganizationOptions {
+              Picker(preferences.text("hosts.groups"), selection: $groupID) {
+                Copy("hosts.ungrouped").tag(UUID?.none)
+                ForEach(workspace.library?.groups ?? []) { group in
+                  Text(verbatim: group.name).tag(Optional(group.id))
+                }
+              }.accessibilityIdentifier("hostGroupPicker")
+              Toggle(preferences.text("hosts.favorite"), isOn: $favorite)
+              TextField(preferences.text("host.tags"), text: $tags)
+                .accessibilityIdentifier("hostTags")
+              TextField(preferences.text("host.notes"), text: $notes, axis: .vertical).lineLimit(
+                2...4)
+            }
           }
         } footer: {
           Copy(saveConfiguration ? "host.storageDetail" : "ssh.credentials.memoryOnly")
@@ -286,6 +314,7 @@ struct NewHostSheet: View {
       if let savedID {
         tags = workspace.library?.tags(for: savedID).joined(separator: ", ") ?? ""
         let options = workspace.library?.connectionOptions(for: savedID) ?? HostConnectionOptions()
+        showAdvancedOptions = options.isAdvanced
         filesOnly = options.filesOnly
         jumpHostID = options.jumpHostID
         allowInteractive = options.allowInteractive
@@ -301,6 +330,58 @@ struct NewHostSheet: View {
       privateKey = ""
       passphrase = ""
     }
+  }
+
+  @ViewBuilder
+  private var passwordField: some View {
+    #if os(macOS)
+      HStack(spacing: 8) {
+        Group {
+          if showsPassword {
+            TextField(preferences.text("host.password"), text: $password)
+              .autocorrectionDisabled()
+          } else {
+            SecureField(preferences.text("host.password"), text: $password)
+          }
+        }
+        .accessibilityIdentifier("connectionPassword")
+
+        let action = preferences.text(showsPassword ? "host.hidePassword" : "host.showPassword")
+        Button {
+          showsPassword.toggle()
+        } label: {
+          Image(systemName: showsPassword ? "eye.slash" : "eye")
+            .frame(width: 24, height: 24)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(action)
+        .help(action)
+        .accessibilityIdentifier("connectionPasswordVisibility")
+      }
+      .onDisappear { showsPassword = false }
+    #else
+      SecureField(preferences.text("host.password"), text: $password)
+        .accessibilityIdentifier("connectionPassword")
+    #endif
+  }
+
+  private func disclosureButton(_ key: String, isExpanded: Binding<Bool>) -> some View {
+    Button {
+      isExpanded.wrappedValue.toggle()
+    } label: {
+      HStack {
+        Copy(key)
+        Spacer()
+        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(.secondary)
+          .accessibilityHidden(true)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityValue(
+      preferences.text(isExpanded.wrappedValue ? "groups.expanded" : "groups.collapsed"))
   }
 
   private var cancelButton: some View {

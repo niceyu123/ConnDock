@@ -13,11 +13,11 @@
 ## 内容与合并规则
 
 - 包含主机名称、地址、端口、用户名、认证类型、备注、收藏、排序、分组、标签、文件模式、单跳跳板、交互认证选项、公钥指纹，以及已保存的 SSH 密码、私钥和私钥口令。
-- 不包含 SSH Agent socket 与目录授权、主机信任决定、MCP 授权、会话、终端内容、命令片段、SFTP 收藏及任务、本机语言/主题/字体/布局、iCloud 账号和同步开关。Agent 在目标设备重新配置。
+- 不包含 SSH Agent socket 与目录授权、主机信任决定、MCP 授权、会话、终端内容、命令片段、SFTP 收藏及任务、本机语言/主题/字体/布局。Agent 在目标设备重新配置。
 - 地址（不区分大小写）、端口、用户名相同的主机视为重复，保留本机配置和凭据；同名分组合并。不自动覆盖已有配置。备份内部的重复端点也按此规则跳过。
 - 新导入主机及分组使用新 UUID，引用随之映射。新 UUID 不会继承已有 MCP 白名单；连接仍须正常检查主机指纹。与现有跳板认证类型冲突或造成嵌套跳板时，整个导入拒绝。
 - 凭据写入本机 Keychain，主机/分组和非机密同步 outbox 在同一次 SwiftData 保存中提交。Keychain 写入失败、元数据提交失败或任务取消时回滚本次数据，清理暂存凭据。Keychain 删除暂时失败时沿用原有待删除重试队列。
-- 本机已经开启 iCloud 同步时，新增的非机密配置按现有规则同步。凭据和备份密码不进入同步文档。
+- 导入后的配置和凭据保存在目标设备。
 
 ## 文件协议和边界
 
@@ -29,13 +29,13 @@
 
 系统文件选择器提供 security-scoped URL，读取在后台使用有界 FileHandle；加密、派生和解密在后台执行。明文序列化仅在内存处理，文件导出器仅接收密文。关闭页面及进入后台会取消任务并丢弃界面持有的备份密码和已解密预览；不承诺 Swift 值类型在内存中的所有副本都能物理擦除。
 
-本机 Local 构建和自动化测试不代表发行签名、真机、双设备 iCloud 或 App Store 提交验收。新增文件加密后的发行配置和提交声明需在正式发布流程中重新核对。
+本机 Local 构建和自动化测试不代表发行签名、真机 或 App Store 提交验收。新增文件加密后的发行配置和提交声明需在正式发布流程中重新核对。
 
 ## 本机验证（2026-10-31）
 
 - `MAC_BUILD_DIR=/tmp/ConnDock-DerivedData IOS_DESTINATION='platform=iOS Simulator,name=SSHClient iPhone 17' scripts/verify.sh` exit 0，日志 `build/configuration-backup-verify.log`。包括 Swift strict 格式、双语资源、Python 脚本测试、发布源码检查、Rust fmt/clippy/workspace 测试、生成绑定与三种 arm64 slice、macOS/iOS Local 构建和实际包检查。该轮 macOS 119 项（跳过 6 项）、iOS 105 项（跳过 5 项），均 0 失败。
 - 同名分组补充回归先以 `invalid` 失败，修复后最终数据层单元测试为 macOS 120 项（跳过 6 项）、iOS 106 项（跳过 5 项），0 失败。结果分别在 `build/configuration-backup-mac-final.xcresult` 和 `build/configuration-backup-iphone-final.xcresult` 中的 unit test suite；这些结果包同时包含另列说明的早期 UI 失败，不能把整个结果包当作全部通过。
-- 新增 10 项数据/密码测试在两平台均通过：随机加密往返、错误密码和 tag 篡改、非法 KDF 参数、弱密码与超限输入、密码/私钥/私钥口令恢复后重开数据库、普通数据库和同步文档无明文凭据、重复主机保留本机凭据、同名分组引用合并、跳板重映射/冲突、Keychain 失败与取消回滚、已保存凭据丢失时拒绝导出。
+- 新增 10 项数据/密码测试在两平台均通过：随机加密往返、错误密码和 tag 篡改、非法 KDF 参数、弱密码与超限输入、密码/私钥/私钥口令恢复后重开数据库、普通数据库无明文凭据、重复主机保留本机凭据、同名分组引用合并、跳板重映射/冲突、Keychain 失败与取消回滚、已保存凭据丢失时拒绝导出。
 - 另以临时 Swift harness 与 Python `hashlib.pbkdf2_hmac` / `cryptography.AESGCM` 交叉验证双向解密，中文备份密码通过；不把同一实现自加密/自解密当作唯一密码验证。
 - 最终界面修复后 macOS Local 重新构建 exit 0，日志 `build/configuration-backup-mac-acceptance-build.log`。最终 String Catalog 536 个 key 的 zh-Hans/en 检查、改动文件 strict 格式和 `git diff --check` 通过。
 - iPhone UI 最终 1 项通过，结果 `build/configuration-backup-iphone-ui-complete.xcresult`：中文入口、英文导出、短密码/不匹配时禁用、有效确认密码、原生导入选择器打开/取消、系统保存页实际打开，均有截图附件。该测试未执行保存到系统 Files 后重新选择该文件恢复；数据与凭据恢复由上面的存储测试覆盖。

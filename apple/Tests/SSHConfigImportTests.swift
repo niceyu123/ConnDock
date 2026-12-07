@@ -38,8 +38,8 @@ final class SSHConfigImportTests: XCTestCase {
     XCTAssertEqual(store.hosts.map(\.displayName), ["first", "second"])
     XCTAssertTrue(store.hosts.allSatisfy { $0.credentialRef == nil && $0.lastConnectedAt == nil })
     XCTAssertEqual(store.hosts.first?.authMethod, .ed25519)
-    XCTAssertEqual(try store.syncRecords(pendingOnly: true).count, 2)
-    let payload = try XCTUnwrap(try store.syncRecords().first?.document.encoded())
+    let snapshot = try await ConfigurationSnapshot.capture(from: store)
+    let payload = try snapshot.encoded()
     XCTAssertNil(String(data: payload, encoding: .utf8)?.range(of: "not-read"))
   }
 
@@ -72,10 +72,10 @@ final class SSHConfigImportTests: XCTestCase {
   func testSelectionAndBusyStoreReportExactlyWhatWasNotSaved() async throws {
     let store = try HostLibrary(memoryOnly: true, vault: SSHConfigCredentialTrap())
     let result = try SSHConfigParser.parse("User engineer\nHost first second\n")
-    try store.beginRemoteMerge()
+    try store.beginConfigurationOperation()
     let blocked = await SSHConfigImporter.save(
       result.entries, selectedIDs: ["first"], to: store)
-    store.endRemoteMerge()
+    store.endConfigurationOperation()
     XCTAssertEqual(blocked.importedCount, 0)
     XCTAssertEqual(blocked.remainingCount, 1)
     XCTAssertEqual(blocked.errorKey, "storage.error.busy")

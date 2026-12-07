@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
   name: "ConnDockKit",
   defaultLocalization: "zh-Hans",
-  platforms: [.macOS(.v14), .iOS(.v17)],
+  platforms: [.macOS(.v14)],
   products: [.library(name: "ConnDockKit", targets: ["ConnDockKit"])],
   dependencies: [
     .package(path: "Packages/SSHCoreBridge"),

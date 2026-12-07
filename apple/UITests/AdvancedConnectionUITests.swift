@@ -18,16 +18,39 @@ final class AdvancedConnectionUITests: XCTestCase {
       app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
     #endif
     app.launch()
-    let sidebar = app.buttons["sidebarNewHost"]
-    let phone = app.buttons["phoneNewHost"]
-    if sidebar.waitForExistence(timeout: 3) {
-      press(sidebar)
-    } else {
-      XCTAssertTrue(phone.waitForExistence(timeout: 5))
-      press(phone)
-    }
+    #if os(macOS)
+      let menu = app.descendants(matching: .any)["sidebarCreateMenu"].firstMatch
+      XCTAssertTrue(menu.waitForExistence(timeout: 5))
+      press(menu)
+      menu.menuItems["sidebarNewHost"].click()
+    #else
+      let sidebar = app.buttons["sidebarNewHost"]
+      let phone = app.buttons["phoneNewHost"]
+      if sidebar.waitForExistence(timeout: 3) {
+        press(sidebar)
+      } else {
+        XCTAssertTrue(phone.waitForExistence(timeout: 5))
+        press(phone)
+      }
+    #endif
     let files = app.descendants(matching: .any)["connectionFilesOnly"].firstMatch
     let mfa = app.descendants(matching: .any)["connectionAllowInteractive"].firstMatch
+    XCTAssertTrue(app.textFields["connectionHost"].waitForExistence(timeout: 5))
+    let organization = app.buttons["hostOrganizationOptions"]
+    #if os(iOS)
+      if !organization.isHittable { app.collectionViews.firstMatch.swipeUp() }
+    #endif
+    XCTAssertTrue(app.descendants(matching: .any)["rememberCredentialToggle"].firstMatch.exists)
+    XCTAssertFalse(app.textFields["hostTags"].exists)
+    XCTAssertTrue(organization.exists)
+    XCTAssertEqual(organization.value as? String, "已折叠")
+    press(organization)
+    XCTAssertEqual(organization.value as? String, "已展开")
+    press(organization)
+    XCTAssertFalse(mfa.exists, "A new direct SSH connection starts with advanced options closed")
+    let advancedOptions = app.buttons["advancedConnectionOptions"]
+    XCTAssertTrue(advancedOptions.exists)
+    press(advancedOptions)
     XCTAssertTrue(files.waitForExistence(timeout: 5))
     turnOn(files, in: app)
     turnOn(mfa, in: app)
@@ -58,8 +81,14 @@ final class AdvancedConnectionUITests: XCTestCase {
     #else
       row.tap()
     #endif
-    XCTAssertTrue(files.waitForExistence(timeout: 5))
+    #if os(iOS)
+      if !mfa.exists {
+        app.collectionViews.firstMatch.swipeUp()
+      }
+    #endif
+    XCTAssertTrue(files.exists)
     XCTAssertEqual(String(describing: files.value ?? ""), "1")
+    XCTAssertTrue(mfa.waitForExistence(timeout: 5))
     XCTAssertEqual(String(describing: mfa.value ?? ""), "1")
     app.terminate()
   }

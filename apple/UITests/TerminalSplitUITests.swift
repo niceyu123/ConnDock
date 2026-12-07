@@ -66,10 +66,20 @@ final class TerminalSplitUITests: XCTestCase {
       let entry = app.buttons["importSSHConfig"]
       XCTAssertTrue(entry.waitForExistence(timeout: 8))
       entry.click()
+      let panel = app.sheets["open-panel"]
+      XCTAssertTrue(panel.waitForExistence(timeout: 8))
       app.typeKey("g", modifierFlags: [.command, .shift])
       app.typeText(file.path)
       app.typeKey(.return, modifierFlags: [])
       app.typeKey(.return, modifierFlags: [])
+      // Some system versions leave the selected file in the panel after Return.
+      if panel.exists {
+        let open = panel.buttons["OKButton"]
+        let enabled = XCTNSPredicateExpectation(
+          predicate: NSPredicate(format: "enabled == true"), object: open)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
+        open.click()
+      }
       let save = app.buttons["sshConfigSaveSelected"]
       XCTAssertTrue(save.waitForExistence(timeout: 8))
       XCTAssertTrue(save.isEnabled)
@@ -105,17 +115,11 @@ final class TerminalSplitUITests: XCTestCase {
       app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
       app.launch()
       app.activate()
-      XCTAssertTrue(app.buttons["headerLocalTerminal"].waitForExistence(timeout: 8))
-      app.buttons["headerLocalTerminal"].click()
-      let terminals = app.textViews.matching(
-        NSPredicate(format: "identifier BEGINSWITH %@", "terminalCanvas."))
-      XCTAssertTrue(terminals.firstMatch.waitForExistence(timeout: 8))
       app.typeKey("d", modifierFlags: [.command])
       let panes = app.buttons.matching(
         NSPredicate(format: "identifier BEGINSWITH %@", "terminalPaneFocus."))
       XCTAssertTrue(panes.firstMatch.waitForExistence(timeout: 5))
       XCTAssertEqual(panes.count, 2)
-      XCTAssertEqual(terminals.count, 1)
       panes.element(boundBy: 0).click()
       XCTAssertTrue(panes.element(boundBy: 0).isSelected)
       panes.element(boundBy: 1).click()
@@ -130,12 +134,9 @@ final class TerminalSplitUITests: XCTestCase {
       XCTAssertTrue(join.exists)
       join.click()
       XCTAssertEqual(panes.count, 0)
-      // Both terminal tabs survive joining; the local shell can be selected again.
-      app.buttons["headerLocalTerminal"].click()
-      XCTAssertEqual(terminals.count, 1)
       app.terminate()
     #else
-      throw XCTSkip("macOS native keyboard and local PTY acceptance")
+      throw XCTSkip("macOS native keyboard acceptance")
     #endif
   }
 }

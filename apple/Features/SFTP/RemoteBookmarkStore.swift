@@ -24,7 +24,7 @@ struct RemoteBookmark: Codable, Identifiable {
   }
 }
 
-/// Explicit path favorites stay on this device and never enter CloudKit.
+/// Explicit path favorites stay on this device.
 @MainActor @Observable
 final class RemoteBookmarkStore {
   private(set) var bookmarks: [RemoteBookmark] = []

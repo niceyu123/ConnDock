@@ -29,7 +29,6 @@ final class HostLibrary {
   private(set) var isBusy = false
   private(set) var cleanupPending = false
   private(set) var refreshErrorKey: String?
-  @ObservationIgnored var onSyncChange: (() -> Void)?
   @ObservationIgnored private let container: ModelContainer
   @ObservationIgnored let context: ModelContext
   @ObservationIgnored private let vault: any CredentialStorage
@@ -43,7 +42,7 @@ final class HostLibrary {
   ) throws {
     self.vault = vault
     self.cleanupDefaults = cleanupDefaults
-    let schema = Schema(versionedSchema: HostSchemaV4.self)
+    let schema = Schema(versionedSchema: HostSchemaV5.self)
     let configuration: ModelConfiguration
     if memoryOnly {
       configuration = ModelConfiguration(
@@ -66,7 +65,6 @@ final class HostLibrary {
       for: schema, migrationPlan: HostMigrationPlan.self, configurations: [configuration])
     context = ModelContext(container)
     context.autosaveEnabled = false
-    try prepareSyncStorage()
     try reload()
     cleanupPending = !(cleanupDefaults.stringArray(forKey: cleanupKey) ?? []).isEmpty
   }
@@ -93,9 +91,8 @@ final class HostLibrary {
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }
 
-  func commit(syncChanges: [SyncIdentity] = []) throws {
+  func commit() throws {
     do {
-      try stageSyncChanges(syncChanges)
       try context.save()
     } catch {
       context.rollback()
@@ -108,19 +105,27 @@ final class HostLibrary {
       try reload()
       refreshErrorKey = nil
     } catch { refreshErrorKey = "storage.error.unavailable" }
-    if !syncChanges.isEmpty { onSyncChange?() }
   }
 
+  func setTags(_ tags: [String], for id: UUID) throws {
+    let rows = try context.fetch(FetchDescriptor<StoredHostLabels>()).filter { $0.hostID == id }
+    guard rows.count <= 1 else { throw HostLibraryError.unavailable }
+    if let row = rows.first {
+      row.labels = tags
+    } else if !tags.isEmpty {
+      context.insert(StoredHostLabels(hostID: id, labels: tags))
+    }
+  }
   func refresh() throws {
     try reload()
     refreshErrorKey = nil
   }
 
-  func beginRemoteMerge() throws {
+  func beginConfigurationOperation() throws {
     guard !isBusy else { throw HostLibraryError.busy }
     isBusy = true
   }
-  func endRemoteMerge() { isBusy = false }
+  func endConfigurationOperation() { isBusy = false }
 
   func host(_ id: UUID) -> StoredHost? { hosts.first { $0.id == id } }
   func tags(for id: UUID) -> [String] { hostTags[id] ?? [] }
@@ -223,7 +228,7 @@ final class HostLibrary {
     do {
       if let options = draft.connectionOptions { try setConnectionOptions(options, for: row.id) }
       if let tags { try setTags(tags, for: row.id) }
-      try commit(syncChanges: [.host(row.id)])
+      try commit()
     } catch {
       context.rollback()
       if let createdReference { await retire(createdReference) }
@@ -271,7 +276,7 @@ final class HostLibrary {
     row.credentialRef = nil
     do {
       try setTags([], for: row.id)
-      try commit(syncChanges: [.host(row.id)])
+      try commit()
     } catch {
       context.rollback()
       throw error
@@ -285,7 +290,7 @@ final class HostLibrary {
     row.favorite.toggle()
     row.updatedAt = Date()
     row.syncRevision += 1
-    try commit(syncChanges: [.host(row.id)])
+    try commit()
   }
 
   func markConnected(_ id: UUID) throws {
@@ -310,7 +315,7 @@ final class HostLibrary {
     guard !isBusy else { throw HostLibraryError.busy }
     let row = StoredHostGroup(name: try groupName(name))
     context.insert(row)
-    try commit(syncChanges: [.group(row.id)])
+    try commit()
     return row
   }
 
@@ -321,7 +326,7 @@ final class HostLibrary {
     row.name = try groupName(name, excluding: id)
     row.updatedAt = Date()
     row.syncRevision += 1
-    try commit(syncChanges: [.group(row.id)])
+    try commit()
   }
 
   func deleteGroup(_ id: UUID) throws {
@@ -336,7 +341,7 @@ final class HostLibrary {
     row.deletedAt = Date()
     row.updatedAt = Date()
     row.syncRevision += 1
-    try commit(syncChanges: members.map { .host($0.id) } + [.group(row.id)])
+    try commit()
   }
 
   func retire(_ reference: String) async {
@@ -360,14 +365,14 @@ final class HostLibrary {
     for reference in pending where !referenced.contains(reference) { await retire(reference) }
   }
 
-  /// Stage new Keychain items first, then commit all metadata and sync outbox together.
+  /// Stage new Keychain items first, then commit all local metadata together.
   /// Existing hosts/credentials are never overwritten. New IDs cannot inherit MCP approvals.
   func importConfiguration(_ snapshot: ConfigurationSnapshot) async throws
     -> ConfigurationImportReport
   {
     try snapshot.validate()
-    try beginRemoteMerge()
-    defer { endRemoteMerge() }
+    try beginConfigurationOperation()
+    defer { endConfigurationOperation() }
     var stagedReferences: [String] = []
     do {
       var report = ConfigurationImportReport()
@@ -455,8 +460,7 @@ final class HostLibrary {
         try setConnectionOptions(options, for: row.id)
         try setTags(HostTags.normalized(item.configuration.tags ?? []), for: row.id)
       }
-      try commit(
-        syncChanges: newGroups.map { .group($0.id) } + newHosts.map { .host($0.1.id) })
+      try commit()
       report.importedHosts = newHosts.count
       report.importedGroups = newGroups.count
       return report

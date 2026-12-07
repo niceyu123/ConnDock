@@ -77,7 +77,6 @@ public struct WorkspaceRoot: View {
         workspace.configureMCP(preferences: preferences)
       #endif
       await workspace.library?.retryCredentialCleanup()
-      workspace.cloudSync?.resume()
     }
     .environment(\.locale, preferences.language.locale)
     .preferredColorScheme(preferences.appearance.colorScheme)
@@ -111,33 +110,27 @@ public struct WorkspaceRoot: View {
         // 1. 顶部全局导航 (Header & Tabs) 与上下对齐
         HStack(spacing: 0) {
           // 顶栏左侧固定区 (展开宽度严格与下方左栏一致，折叠自适应 138px，右侧带分割线)
-          HStack(spacing: 4) {
-            Spacer().frame(width: 70)  // 避让原生交通灯
-            BrandIcon(size: 22)
-            if preferences.sidebarVisible {
-              Text(verbatim: "ConnDock")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            Spacer(minLength: 0)
+          HStack(spacing: 0) {
+            Spacer(minLength: 70)  // Native window controls.
             Button {
               withAnimation(.easeInOut(duration: 0.2)) {
                 preferences.sidebarVisible.toggle()
               }
             } label: {
               Image(systemName: "sidebar.left")
-                .font(.system(size: 11))
-                .padding(5)
-                .background(
-                  preferences.sidebarVisible ? palette.raised : Color.clear,
-                  in: RoundedRectangle(cornerRadius: 5)
-                )
-                .foregroundStyle(preferences.sidebarVisible ? palette.accent : .secondary)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
             }
-            .buttonStyle(.plain)
-            .help(preferences.text("layout.sidebar"))
+            .buttonStyle(SidebarButtonStyle())
+            .accessibilityLabel(
+              preferences.text(
+                preferences.sidebarVisible ? "layout.hideSidebar" : "layout.showSidebar")
+            )
+            .help(
+              preferences.text(
+                preferences.sidebarVisible ? "layout.hideSidebar" : "layout.showSidebar")
+            )
             .accessibilityIdentifier("toggleSidebar")
           }
           .padding(.trailing, 8)
@@ -162,21 +155,6 @@ public struct WorkspaceRoot: View {
 
             // 顶栏右侧工具区
             HStack(spacing: 5) {
-              Button {
-                workspace.openLocalTerminal()
-              } label: {
-                HStack(spacing: 4) {
-                  Text(verbatim: ">_").font(.system(size: 10, weight: .bold, design: .monospaced))
-                  Text(preferences.text("terminal.localTerminal"))
-                }
-                .font(.system(size: 11, weight: .medium))
-                .padding(.horizontal, 6).padding(.vertical, 4)
-                .background(palette.raised, in: RoundedRectangle(cornerRadius: 5))
-              }
-              .buttonStyle(.plain)
-              .help(preferences.text("terminal.openLocalTerminal"))
-              .accessibilityIdentifier("headerLocalTerminal")
-
               IconButton(
                 key: preferences.inspectorVisible
                   ? "layout.hideInspector" : "layout.showInspector",
@@ -258,11 +236,6 @@ public struct WorkspaceRoot: View {
               )
               .font(.system(size: 11, weight: .medium))
               .foregroundStyle(.primary)
-            } else if workspace.selectedTab?.isLocal == true {
-              Circle().fill(Color.blue).frame(width: 6, height: 6)
-              Text(preferences.text("terminal.localSession"))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.primary)
             } else {
               Circle().fill(Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
               Text(preferences.text("terminal.disconnected"))
@@ -283,7 +256,7 @@ public struct WorkspaceRoot: View {
               Image(systemName: "shield.fill")
                 .font(.system(size: 9))
                 .foregroundStyle(.secondary)
-              Copy(workspace.storageStatusKey)
+              Copy("hosts.deviceOnly")
             }
           }
           .font(.system(size: 11))

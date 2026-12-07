@@ -94,7 +94,8 @@ final class SSHIntegrationTests: XCTestCase {
     defer { defaults.removePersistentDomain(forName: domain) }
     let preferences = AppPreferences(defaults: defaults)
     preferences.appearance = .dark
-    let workspace = WorkspaceState(trustDefaults: defaults)
+    let library = try HostLibrary(memoryOnly: true, cleanupDefaults: defaults)
+    let workspace = WorkspaceState(library: library, trustDefaults: defaults)
     #if os(macOS)
       let root = WorkspaceRoot().environment(preferences).environment(workspace)
       let window = NSWindow(
@@ -156,6 +157,10 @@ final class SSHIntegrationTests: XCTestCase {
     #endif
     view.send(txt: "stty -echo; printf '\\n__READY__\\n'\n")
     try await waitUntil { self.text(view).contains("\n__READY__\n") }
+    #if os(macOS)
+      session.send(try XCTUnwrap(TerminalInput.command("printf '\\n__COMMAND_BAR__\\n'")))
+      try await waitUntil { self.text(view).contains("\n__COMMAND_BAR__\n") }
+    #endif
     if let directory = configuration.workingDirectory {
       let escaped = directory.replacingOccurrences(of: "'", with: "'\\''")
       view.send(txt: "cd '\(escaped)'\n")
@@ -233,6 +238,9 @@ final class SSHIntegrationTests: XCTestCase {
       window.layoutIfNeeded()
     #endif
     try await Task.sleep(for: .milliseconds(200))
+    #if os(macOS)
+      XCTAssertTrue(self.matchesPalette(.dark, view: view))
+    #endif
     if configuration.captureScreenshots { capture(window, variant: "zh-dark") }
     preferences.language = .english
     preferences.appearance = .light
@@ -403,6 +411,24 @@ final class SSHIntegrationTests: XCTestCase {
       try await waitUntil { self.text(second.surface.view).contains("\n__PERSISTED_LIVE__\n") }
       try await Task.sleep(for: .milliseconds(200))
       if configuration.captureScreenshots { capture(window, variant: "en-light", phase: "phase2") }
+      #if os(macOS)
+        await workspace.connectSavedHost(hostIDs[1], newTab: true)
+        let companionTab = workspace.selection
+        let companion = try XCTUnwrap(workspace.selectedSession)
+        try await waitUntil { companion.isConnected || !companion.isActive }
+        XCTAssertTrue(companion.isConnected)
+        workspace.selection = companionTab
+        companion.surface.view.send(txt: "exit\r")
+        try await waitUntil { !companion.isActive }
+        workspace.requestReconnect()
+        try await waitUntil { workspace.session(for: companionTab)?.id != companion.id }
+        let replacement = try XCTUnwrap(workspace.session(for: companionTab))
+        try await waitUntil { replacement.isConnected || !replacement.isActive }
+        XCTAssertTrue(replacement.isConnected)
+        XCTAssertEqual(workspace.selection, companionTab)
+        XCTAssertTrue(second.isConnected)
+        workspace.closeTab(companionTab)
+      #endif
       // Deleting a saved configuration must not silently close an existing SSH session.
       try await store.deleteHost(hostIDs[0])
       XCTAssertTrue(first.isConnected)
@@ -411,6 +437,14 @@ final class SSHIntegrationTests: XCTestCase {
       XCTAssertTrue(second.isConnected)
       second.disconnect()
       try await waitUntil { !second.isActive }
+      workspace.closeTab(secondTab)
+      await workspace.connectSavedHost(hostIDs[1])
+      let reconnected = try XCTUnwrap(workspace.selectedSession)
+      XCTAssertNotEqual(reconnected.id, second.id)
+      XCTAssertFalse(workspace.showNewHost)
+      try await waitUntil { reconnected.isConnected || !reconnected.isActive }
+      XCTAssertTrue(reconnected.isConnected)
+      XCTAssertNil(workspace.trustPrompt)
     } catch {
       for tab in workspace.tabs { workspace.closeTab(tab.id) }
       for id in hostIDs where store.host(id) != nil { try? await store.deleteHost(id) }
@@ -684,8 +718,16 @@ final class SSHIntegrationTests: XCTestCase {
 
   #if os(macOS)
     private func hasLightBackground(_ view: TerminalView) -> Bool {
-      guard let color = view.nativeBackgroundColor.usingColorSpace(.deviceRGB) else { return false }
-      return abs(color.redComponent - 1) < 0.001
+      matchesPalette(.light, view: view)
+    }
+
+    private func matchesPalette(_ scheme: ColorScheme, view: TerminalView) -> Bool {
+      let palette = MacTerminalPalette(scheme: scheme)
+      return view.nativeBackgroundColor == palette.background
+        && view.layer?.backgroundColor == palette.background.cgColor
+        && view.nativeForegroundColor == palette.foreground
+        && view.caretColor == palette.cursor
+        && view.selectedTextBackgroundColor == palette.selection
     }
     private func attached(_ view: NSView, beneath root: NSView) -> Bool {
       root === view || root.subviews.contains { attached(view, beneath: $0) }

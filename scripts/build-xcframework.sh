@@ -14,6 +14,4 @@ OUTPUT="$ROOT/apple/Packages/SSHCoreBridge/Artifacts/ConnDockFFI.xcframework"
 rm -rf "$OUTPUT"
 xcodebuild -create-xcframework \
     -library "$STAGING/macos/libconndock_ffi.a" -headers "$STAGING/headers" \
-    -library "$ROOT/rust-core/target/aarch64-apple-ios/release/libconndock_ffi.a" -headers "$STAGING/headers" \
-    -library "$ROOT/rust-core/target/aarch64-apple-ios-sim/release/libconndock_ffi.a" -headers "$STAGING/headers" \
     -output "$OUTPUT"

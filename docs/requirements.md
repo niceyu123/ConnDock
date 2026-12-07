@@ -1,10 +1,26 @@
-# Apple 三端 SSH 客户端 — Codex 开发任务书
+# ConnDock SSH 客户端 — Codex 开发任务书
 
 > 状态：V1.2 开发草案（2026-10-26，增加完整简体中文/英文切换与浅色/深色外观切换）
-> 产品名称：**ConnDock**。Xcode 工程为 `ConnDock.xcodeproj`；Target、模块和可执行文件统一使用 `ConnDock`（2026-10-28 用户授权统一内部命名）。用户 2026-10-28 授权新建独立正式 App，Bundle ID 为 `com.ruohai.conndock`，CloudKit 使用独立的 `iCloud.com.ruohai.conndock`；旧 TermAll 身份和数据不会自动迁移。
-> 目标：macOS / iOS / iPadOS 原生 SSH、SFTP 与服务器管理工具。
+> 产品名称：**ConnDock**。Xcode 工程为 `ConnDock.xcodeproj`；Target、模块和可执行文件统一使用 `ConnDock`（2026-10-28 用户授权统一内部命名）。用户 2026-10-28 授权新建独立正式 App，Bundle ID 为 `com.ruohai.conndock`；旧 TermAll 身份和数据不会自动迁移。
+> 目标：macOS 原生 SSH、SFTP 与服务器管理工具。
 > 交付方式：**按阶段迭代，每阶段可编译、可演示、可测试；禁止一次性生成所有功能。**
 > 平台范围更新（2026-10-27）：按用户明确要求，**macOS 正式放弃 Intel，仅支持 Apple Silicon（M 系列，arm64）**。不得生成、宣传或发布 Intel / Universal macOS 包；历史阶段的 Intel 编译记录不代表当前支持承诺。
+
+## 2026-12-07 平台范围更新
+
+- 当前仅开发、构建、测试及发布 macOS App，最低 macOS 14，且仅支持 Apple Silicon（arm64）。
+- iOS 和 iPadOS 共用的 App 和测试目标退出当前 Xcode 工程。开发、归档和 UniFFI 产物仅覆盖 macOS；保留移动端源码和历史记录，供恢复开发时使用。
+- 下文涉及移动端的设计和阶段验收为历史范围，当前验收仅覆盖 macOS。
+
+## 2026-12-02 范围更新
+
+- macOS、iOS 和 iPadOS 移除 iCloud 配置同步，包括设置、CloudKit 权限与后台同步。配置迁移使用「设置 → 通用 → 配置备份」的加密导入和导出。
+- 本机数据库和钥匙串继续保存现有主机、分组、标签、连接选项与凭据。SwiftData V5 仅移除旧同步队列和状态；以往 Phase 4 同步要求及验收为历史记录。
+
+## 2026-12-01 范围更新
+
+- macOS 移除运行本机 shell 的内置终端。保留连接服务器后输入命令的远程 SSH 终端，以及远程分屏、查找和命令片段。
+- 当时以 macOS 为主并保留移动端工程，当前平台范围以 2026-12-07 更新为准。
 
 ## 0. 给 Codex 的执行要求（必须遵守）
 
@@ -12,28 +28,28 @@
 
 1. **先输出 Phase 0 的具体执行计划和待确认的环境限制，然后从 Phase 0 开始实际实现。** 不要在第一次执行时直接实现全部功能。
 2. 每阶段完成后提交：已完成项、改动文件、构建/测试命令与结果、未解决问题、下一阶段建议。无法运行的测试标记“未验证”，不得伪称通过。
-3. 保持项目在各阶段均能独立构建；先打通真正的 SSH 链路，再扩展 UI、SFTP、监控、同步。不能用静态假数据冒充已实现的功能。
+3. 保持项目在各阶段均能独立构建；先打通真正的 SSH 链路，再扩展 UI、SFTP、监控和配置备份。不能用静态假数据冒充已实现的功能。
 4. 使用稳定且兼容的依赖版本并锁定版本；先查阅实际库 API，不要臆造 russh / UniFFI / SwiftTerm 接口。
-5. 不建立自有云后端、用户账号、业务 API、数据库服务器；只使用本地存储和 Apple CloudKit。
+5. 不建立自有云后端、用户账号、业务 API、数据库服务器；配置使用本地存储和手动加密备份。
 6. 遵循 Apple Human Interface Guidelines；如已安装 `apple-design` Skill，读取后用于设计原生 UI。不要把 WebView / Tauri 当作主 UI。
 7. 任何密码、私钥、令牌或用户终端内容都不能写入日志、普通数据库或 Git。默认不开启终端录制与遥测。
-8. 如果某步骤需要 Apple Developer 账号、真实设备、CloudKit Container、签名证书或 SSH 测试服务器，请使用可配置占位符或模拟适配器，列出用户需在 Xcode 完成的配置，**不要捏造账号、凭据或测试结果**。
+8. 如果某步骤需要 Apple Developer 账号、真实设备、签名证书或 SSH 测试服务器，请使用可配置占位符或模拟适配器，列出用户需在 Xcode 完成的配置，**不要捏造账号、凭据或测试结果**。
 9. README 和内部开发文档优先使用简体中文，代码标识符使用清晰英文；**用户界面必须从 Phase 0 即完整支持简体中文、英语可手动切换**，包括菜单、错误、设置、权限提示、空状态及 MCP 审批文案，严禁只预留国际化结构而没有英语翻译。
 10. 每次只处理本阶段范围，不擅自添加 Docker、团队协作或应用内 AI 对话/模型 API。macOS MCP 工具调用属于本任务书明确规定的功能，须在指定阶段实施；不要提前实现。
 
 ## 1. 产品目标与原则
 
-开发一款定位类似 FinalShell 的 SSH 客户端，视觉参考 Termius 的现代 Apple 原生设计、功能布局参考 FinalShell、终端交互参考 iTerm2。支持 Mac、iPhone、iPad，共用 SwiftUI 应用代码和 Rust SSH 核心。
+开发一款定位类似 FinalShell 的 SSH 客户端，视觉参考 Termius 的现代 Apple 原生设计、功能布局参考 FinalShell、终端交互参考 iTerm2。使用 SwiftUI 开发 macOS 界面，由 Rust 提供 SSH 核心。
 
-原则：本地优先、SSH 直连目标服务器、可选 iCloud 配置同步、安全默认、Apple 原生、轻量高效、易于维护、保留未来复用 Rust 核心开发其他平台的可能性。
+原则：本地优先、SSH 直连目标服务器、加密配置备份、安全默认、Apple 原生、轻量高效、易于维护、保留未来复用 Rust 核心开发其他平台的可能性。
 
-建议最低系统版本为 macOS 14、iOS/iPadOS 17（最终以实际依赖、用户设备覆盖和构建验证为准）；macOS 仅适配 Apple Silicon（M 系列，arm64），不支持 Intel，不提供 Universal macOS 包。
+最低系统版本为 macOS 14；macOS 仅适配 Apple Silicon（M 系列，arm64），不支持 Intel，不提供 Universal macOS 包。
 
 ## 2. 技术栈（已确定，不随意替换）
 
 | 层次 | 技术 | 职责 |
 |---|---|---|
-| UI | SwiftUI + SF Symbols + Apple 原生控件 | 三端界面、导航、交互、状态 |
+| UI | SwiftUI + SF Symbols + Apple 原生控件 | macOS 界面、导航、交互、状态 |
 | 国际化 | String Catalog（`.xcstrings`）+ SwiftUI Locale | 简体中文/English，应用内动态切换 |
 | 外观 | SwiftUI ColorScheme + 系统语义颜色 | 跟随系统/浅色/深色，应用内即时切换 |
 | 终端模拟器 | SwiftTerm | ANSI/VT/Xterm、终端输入输出渲染 |
@@ -41,9 +57,8 @@
 | SSH 核心 | Rust + Tokio + russh | TCP、认证、SSH 会话、PTY、Channels |
 | SFTP | russh-sftp | 文件浏览与传输 |
 | 跨语言桥接 | UniFFI | Rust ↔ Swift 类型、方法及事件 |
-| 本地结构化数据 | SwiftData | 服务器、分组、外观设置、同步状态 |
+| 本地结构化数据 | SwiftData | 服务器、分组、标签和连接选项 |
 | 机密信息 | Apple Keychain / Security.framework | 密码、私钥、密钥引用 |
-| iCloud | CloudKit 私有数据库 + CKSyncEngine | 服务器配置的可选增量同步 |
 | 日志/测试 | OSLog、Rust tracing、Swift Testing/XCTest、cargo test | 调试、质量保证 |
 | macOS AI 集成 | MCP stdio + 官方 Rust `rmcp` SDK + 本地 IPC | 供 Codex/Claude Code/Cursor 安全调用 SSH 客户端 |
 | 开发工具 | Xcode + RustRover + Codex | UI、Rust 核心、协同开发 |
@@ -53,24 +68,23 @@
 - https://github.com/AspectUnk/russh-sftp
 - https://github.com/migueldeicaza/SwiftTerm
 - https://github.com/mozilla/uniffi-rs
-- https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5
 
 **特别说明：** SwiftTerm 当前存在较新的 API 演进，应使用选定版本对应文档和示例。UniFFI 与 Swift 并发隔离可能产生 Sendable/Actor 编译问题，桥接层必须有明确的线程与生命周期管理。先完成 PoC 再锁定最终版本。
 
 ## 3. 系统架构与边界
 
 ```text
-macOS / iOS / iPadOS
+macOS
 └── SwiftUI
     ├── Hosts / Groups / Settings
     ├── Localization（zh-Hans / en；应用内切换）
     ├── AppearanceManager（system / light / dark）
-    ├── TerminalView（SwiftTerm 的 AppKit/UIKit 包装）
+    ├── TerminalView（SwiftTerm 的 AppKit 包装）
     ├── SFTP UI / Transfer Queue UI
     ├── Monitor（Swift Charts）
     ├── LocalStore（SwiftData，本地权威数据）
     ├── CredentialVault（Keychain，秘密信息）
-    ├── CloudSyncService（CloudKit + CKSyncEngine，可选）
+    ├── ConfigurationBackup（加密导入和导出）
     └── SSHCoreBridge（UniFFI；明确生命周期、取消、回调）
         └── Rust Core / Tokio Runtime
             ├── SSH Session Manager（russh）
@@ -83,9 +97,9 @@ macOS / iOS / iPadOS
 ```
 
 边界必须清晰：
-- Swift 管界面、Keychain、CloudKit、本地模型及 Apple 特有能力。
+- Swift 管界面、Keychain、本地模型及 Apple 特有能力。
 - Rust 管 SSH 会话、认证、PTY、SFTP、资源采集、异步网络任务。
-- Rust 不直接依赖 SwiftData/CloudKit/SwiftUI；SwiftUI 不直接操作 russh。
+- Rust 不直接依赖 SwiftData/SwiftUI；SwiftUI 不直接操作 russh。
 - 主机配置与会话实例分离；同一 Host 可有多个 TerminalSession。
 - 终端输出用字节数据块与有界缓冲进行传输，避免每字符跨 FFI 回调或频繁触发 SwiftUI 重绘。
 - 通过状态机和可取消任务统一管理连接、重连、超时、关闭与错误。
@@ -96,13 +110,13 @@ macOS / iOS / iPadOS
 
 采用之前确定的组合：**Termius 式简洁现代视觉 + FinalShell 式功能布局 + iTerm2 式终端交互**。**必须支持跟随系统（默认）、浅色、深色三种外观模式，用户可在 App 设置中手动切换，切换立即生效，无需重启。** 主要应用使用系统语义颜色与原生导航。深色界面可采用蓝黑基调和克制的蓝色强调色。终端不使用影响文字可读性的玻璃模糊背景。**必须支持简体中文（默认）和英语的应用内独立切换，且不依赖更改设备系统语言。**
 
-UI 必须包含空数据、加载、连接失败、断网、无权限、同步中和同步错误等状态；无真实监控数据时显示“暂无数据”，不能显示虚构 CPU/内存值。
+UI 必须包含空数据、加载、连接失败、断网、无权限、备份导入或导出错误等状态；无真实监控数据时显示“暂无数据”，不能显示虚构 CPU/内存值。
 
 ### 4.2 macOS 主界面
 
 ```text
 ┌────────────────────── 标题栏 / 工具栏 ────────────────────────┐
-│ [侧栏] [开始][终端标签 …][+]           [本地终端][右栏]  │
+│ [侧栏] [开始][终端标签 …][+]           [右栏]  │
 ├───────────┬─────────────────────────────┬───────────────────┤
 │ 主机侧栏   │ 连接状态                    │ 服务器 Inspector │
 │ 搜索      ├─────────────────────────────┤ 状态 / CPU / 内存  │
@@ -123,18 +137,19 @@ UI 必须包含空数据、加载、连接失败、断网、无权限、同步�
 - 同日标签样式补充：标签直接嵌入顶部，采用平直边框和顶部选中指示，去除外层工具栏玻璃分组背景；新建标签的加号紧跟最后一个标签并随标签一起滚动，不固定在窗口右侧。保留较旧 macOS 的 API 兼容分支。
 - 顶部标签使用靠左工具栏布局，并按实际窗口坐标与下方终端/SFTP 内容区域左边缘对齐；调整窗口或侧栏宽度时保持对齐。侧栏收起时为系统窗口控制按钮保留必要空间。
 - 2026-10-28 品牌图标更新：系统 App 图标使用用户提供的蓝底白色云朵终端图案；应用内左上角使用同款图案的黑灰白单色透明符号，随浅色/深色外观适配。macOS 侧栏收起时保留品牌图标和展开按钮，避免标题拥挤；iPhone/iPad 使用各自原生布局展示。
-- 同日工具栏精简（以用户确认的示意图为准）：macOS 右上角仅保留“本地终端”和图标形式的右侧信息面板开关，后者在面板收起后仍可展开。设置入口固定在主机侧栏左下角，同时保留应用菜单和 `⌘,`；侧栏使用左上角开关及面板内收起箭头，底部使用自身标题栏箭头和标签展开/收起。移除右上角重复的设置、左侧栏和底部面板按钮，隐藏未实现的分屏入口。iPhone/iPad 沿用现有原生布局。
+- 同日工具栏精简（以用户确认的示意图为准）：macOS 右上角仅保留图标形式的右侧信息面板开关，后者在面板收起后仍可展开。设置入口固定在主机侧栏左下角，同时保留应用菜单和 `⌘,`；侧栏使用左上角开关及面板内收起箭头，底部使用自身标题栏箭头和标签展开/收起。移除右上角重复的设置、左侧栏和底部面板按钮，隐藏未实现的分屏入口。iPhone/iPad 沿用现有原生布局。
 - 本次明确启用原 P1 中的常用命令片段：支持添加、编辑、删除，文本仅保存本机 Keychain，不记录终端历史、不进入普通数据库或 CloudKit。执行前显示完整命令和确切目标，用户主动确认后发送到该已连接终端；确认期间目标切换或连接不可用时拒绝发送，不自动重连、切换目标或执行其他命令。此入口属于用户终端操作，不改变 MCP 的授权和审批规则。
 - SFTP 收藏只保存用户显式选择的路径，按主机地址、端口及用户名隔离并仅在本机保存。可收藏当前目录、目录条目或文件所在目录；点击收藏跳转，文件收藏同时选中对应条目。支持取消收藏，收藏失效沿用正常的 SFTP 错误提示。
 - 终端查找只搜索当前窗格的滚动缓冲区，定位并选中匹配，支持上一个、下一个和关闭。macOS 提供 `⌘F`，iPhone/iPad 在终端工具栏提供入口。搜索词和匹配结果仅保留在当前查找界面内存中。
+- macOS 远程终端底部提供单行命令输入栏。按回车或点击发送，将文本提交给当前选中窗格的 SSH PTY。草稿仅在当前输入栏保留，不记录命令历史。会话结束后可在原标签手动重连，复用已有凭据和主机指纹校验流程；断开时丢弃草稿。
 - SFTP 路径栏提供可点击的上级目录、绝对或相对路径输入，以及只按当前目录文件名筛选。相对路径以当前远端目录为基准，由 SFTP 服务端解析。目标目录访问失败时保留原路径，并允许重试或修正刚才输入的目标。
 - 终端字体使用等宽字体，禁止把终端文本通过 SwiftUI 的普通 Text 逐行拼装；应直接嵌入 SwiftTerm 原生视图。
 
-### 4.3 iPhone
+### 4.3 iPhone（历史设计）
 
 主机列表 → 连接详情 → 全屏 SSH 终端；SFTP 与监控使用独立页面/Sheet。终端提供 Esc、Tab、Ctrl、Alt、方向键的快捷工具条和复制粘贴；避开安全区域、键盘遮挡，支持横屏和软/硬键盘。
 
-### 4.4 iPad
+### 4.4 iPad（历史设计）
 
 自适应侧边栏 + 多标签终端，支持外接键盘、触控板与多窗口尺寸变化；不简单把 macOS 界面按比例缩小。
 
@@ -145,7 +160,7 @@ UI 必须包含空数据、加载、连接失败、断网、无权限、同步�
 3. SSH 终端主工作区（连接状态、标签、字体及主题）。
 4. SFTP 文件管理、传输任务列表。
 5. Linux 系统监控。
-6. 设置（外观、终端、iCloud 同步、安全、关于）。
+6. 设置（通用与配置备份、外观、终端、安全、关于）。
 7. macOS 专属“AI 工具接入”设置页（MCP 开关、允许访问的主机、允许的工具、审批及审计日志）。
 
 ### 4.6 国际化与多语言要求（P0，从 Phase 0 落地）
@@ -167,7 +182,7 @@ UI 必须包含空数据、加载、连接失败、断网、无权限、同步�
 - SwiftTerm 终端可独立选择终端配色方案，但至少提供**与应用外观联动**选项：系统浅色时使用可读的浅色终端方案，深色时使用可读的深色终端方案。不要强行翻译或修改 ANSI 终端输出数据。
 - 图标、边框、状态色和图表在两种外观下均需保证可辨识度和足够的文本对比度。Liquid Glass 只用于合适的导航和控件层，不影响终端正文可读性。
 - 外观模式与语言**是两个独立设置项**；切换其中一个不能意外重置另一个。
-- 首版语言和外观偏好按**当前设备本地保存**（例如 AppStorage/UserDefaults），避免在 iCloud 同步后强制其他设备改变语言或外观。若将来增加跨设备偏好同步，须另设开关。
+- 首版语言和外观偏好按**当前设备本地保存**（例如 AppStorage/UserDefaults）。
 
 ### 4.8 设置页面最小交互（P0）
 
@@ -179,11 +194,10 @@ UI 必须包含空数据、加载、连接失败、断网、无权限、同步�
 │   └── 模式 / Mode: [跟随系统 | 浅色 | 深色]
 ├── 终端 / Terminal
 │   └── 终端配色 / Terminal Colors: [跟随应用 | 独立主题]
-├── iCloud 同步 / iCloud Sync
 └── 安全 / Security
 ```
 
-**Phase 0 验收演示**：Mac 与 iPhone/模拟器各演示一次 `简体中文 ↔ English` 和 `跟随系统 ↔ 浅色 ↔ 深色`，并通过重新启动验证配置保持；至少主页、设置页、占位终端界面和 macOS 工具栏均具备两种语言及外观。不得只创建空翻译文件而不实际接线。
+**Phase 0 验收演示**：在 Mac 上演示 `简体中文 ↔ English` 和 `跟随系统 ↔ 浅色 ↔ 深色`，并通过重新启动验证配置保持；至少主页、设置页、占位终端界面和 macOS 工具栏均具备两种语言及外观。不得只创建空翻译文件而不实际接线。
 
 ## 5. 第一版功能范围（MVP）
 
@@ -199,13 +213,13 @@ UI 必须包含空数据、加载、连接失败、断网、无权限、同步�
 
 **本地配置与安全**：SwiftData、Keychain、独立终端字体与主题设置、**应用内简体中文/英语完整切换、跟随系统/浅色/深色三态外观即时切换**、非敏感日志。
 
-**iCloud**：允许手动启用配置同步；正常工作不依赖 iCloud 登录；关闭同步不删除已有本地配置。同步凭据属于单独开关，首版可以先仅支持同步非机密配置并显式提示其他设备重新输入凭据，待验证后添加可同步 Keychain。
+**配置迁移**：通过加密文件导入、导出配置和已保存凭据。
 
 **macOS AI/MCP 集成（V1 必须交付，安排在 Phase 5）**：本地 MCP stdio 服务；用户主动启用并指定授权主机；AI 可列主机、查询资源/服务状态、浏览授权目录；任意 SSH 命令必须在 Mac 端经过操作级用户确认。所有权限由 App/MCP 服务端独立强制校验。
 
 ### P1：首版稳定后追加
 
-终端分屏、SSH 跳板机、keyboard-interactive / MFA、SSH Agent、端口转发、本地和远程双栏 SFTP、远程文件编辑、断点续传、快捷命令片段、SSH Config 导入、可同步凭据。
+终端分屏、SSH 跳板机、keyboard-interactive / MFA、SSH Agent、端口转发、本地和远程双栏 SFTP、远程文件编辑、断点续传、快捷命令片段、SSH Config 导入。
 
 ### P2：后续增强
 
@@ -225,10 +239,10 @@ Phase 8 实现文件与服务模式（仅认证 transport，不请求 PTY/shell�
 
 ### 2026-10-31 用户追加：配置文件导入与导出
 
-- 三端在“设置 → 通用 → 配置备份”通过系统文件选择器导入、导出 ConnDock 配置文件；原有 OpenSSH Config 导入保持独立。
+- 在“设置 → 通用 → 配置备份”通过系统文件选择器导入、导出 ConnDock 配置文件；原有 OpenSSH Config 导入保持独立。
 - 用户明确要求密码也可导出。备份包含主机、分组、标签、连接选项及 Keychain 中已保存的 SSH 密码、私钥和私钥口令，整个文件必须使用独立备份密码加密；不提供明文凭据导出。备份密码至少 12 个字符，不保存到偏好或日志。
-- 导入先验证完整性、解密并预览，再由用户确认。凭据仅写入本机 Keychain；普通数据库和 CloudKit 不包含凭据。重复端点保留本机配置和凭据，同名分组合并；新主机使用新 UUID，重映射分组和单跳跳板引用，不自动连接，不恢复信任或 MCP 授权。
-- 不备份未保存的密码、SSH Agent socket/目录授权、主机信任、MCP 权限、会话、终端内容、命令片段、本机语言/外观/布局偏好、同步账号及同步开关。Agent 导入后需本机重新配置。已启用的 iCloud 同步继续仅同步新增的非机密配置。
+- 导入先验证完整性、解密并预览，再由用户确认。凭据仅写入本机 Keychain，普通数据库只保存引用。重复端点保留本机配置和凭据，同名分组合并；新主机使用新 UUID，重映射分组和单跳跳板引用，不自动连接，不恢复信任或 MCP 授权。
+- 不备份未保存的密码、SSH Agent socket/目录授权、主机信任、MCP 权限、会话、终端内容、命令片段、本机语言/外观/布局偏好。Agent 导入后需本机重新配置。
 - 密码错误、文件损坏、不支持的版本、非法字段、无效跳板或 Keychain 写入失败须明确提示；导入失败和取消不得留下部分主机或分组，已暂存的凭据须清理，清理失败沿用现有待删除重试队列。
 - 使用系统 CryptoKit AES-256-GCM 和 CommonCrypto PBKDF2-HMAC-SHA256（600,000 次，随机 16 字节 salt），限制文件大小及条目数量；明文仅在内存短暂处理，不写入临时文件或测试产物。
 
@@ -242,9 +256,9 @@ Phase 8 实现文件与服务模式（仅认证 transport，不请求 PTY/shell�
 
 **SFTPTransfer（仅本地）**：`id`、`sessionId`、`remotePath`、`localBookmarkOrURL`、`direction`、`bytesTransferred`、`totalBytes?`、`status`、`error?`。
 
-**AppSettings**：默认 TerminalProfile、iCloud 开关、隐藏面板状态等。**应用语言（zh-Hans/en）和外观模式（system/light/dark）在第一版按设备存储于 AppStorage/UserDefaults，不进入 CloudKit 同步模型**，以避免不同设备互相覆盖设置。**不将密码/私钥或认证材料放入这些表中。**
+**AppSettings**：默认 TerminalProfile、隐藏面板状态等。**应用语言（zh-Hans/en）和外观模式（system/light/dark）在第一版按设备存储于 AppStorage/UserDefaults**。**不将密码/私钥或认证材料放入这些表中。**
 
-同步对象使用稳定 UUID 与 CKRecord ID 映射、修改版本以及 tombstone（删除标记）；避免依赖 SwiftData 唯一约束作为跨设备去重机制。数据库迁移按版本管理。
+使用稳定 UUID 建立主机与分组关联，使用本地修订号防止旧表单覆盖新配置。数据库迁移按版本管理。
 
 ## 7. Rust ↔ Swift API 协议（设计目标，不是臆造的现成库 API）
 
@@ -282,16 +296,9 @@ MonitorService
 
 **并发原则**：所有网络工作在 Tokio 中执行；Swift 主线程只负责 UI 更新；FFI 回调限流、批量输出、避免循环引用和数据竞争。
 
-## 8. iCloud 同步与安全设计
+## 8. 本地存储与配置迁移
 
-- **本地权威存储**：SwiftData **不直接开启自动 CloudKit 镜像**，由 `CloudSyncService` 读取本地变更并通过 CKSyncEngine 同步 CloudKit Private Database，避免同时使用两套自动同步机制导致双重写入。
-- **同步内容**：主机名称、主机地址、端口、用户名、分组、收藏、备注、部分终端设置。每项仅限用户开启同步后上传。
-- **不自动同步**：密码、私钥、主机信任决定、终端输出、命令历史、临时文件、正在运行的会话、SFTP 临时任务。
-- **隐私**：IP、域名、用户名、备注等可能敏感的字段使用 `CKRecord.encryptedValues`，不将敏感数据放到 recordName 或明文字段中；先验证 CKRecord Schema 和查询限制。
-- **同步可靠性**：本地更新日志/outbox、版本与删除标记、去重、冲突规则、账号切换检测、断网重试、同步状态展示。关闭同步只停止远程复制，不直接删除本地数据。删除云端副本必须独立确认。
-- **凭据**：默认只存在本机 Keychain；未来用户主动选择后，再使用可同步 Keychain 条目。设备绑定/Secure Enclave 私钥不允许假定可跨设备迁移。
-- **前后台**：严格遵守 iOS 生命周期；普通 SSH 不保证后台永久存活；前台恢复检查连接状态并给出重连选项，可建议用户在服务器使用 tmux。
-- **Entitlements**：macOS App Sandbox Outgoing Connections；本地端口转发后续按需启用 Incoming Connections；iCloud/CloudKit 容器和必要后台能力由 Xcode 配置。所有标识符使用用户项目中的真实值，不填假证书。
+SwiftData 显式关闭 CloudKit，凭据保存在本机 Keychain。配置迁移使用手动加密备份。旧数据库可沿版本迁移到 V5，继续保留主机配置和本机凭据，移除旧同步队列与状态。历史设计和验收见 [Phase 4 记录](PHASE4-VALIDATION.md)。
 
 ## 9. 建议项目目录
 
@@ -308,7 +315,7 @@ ConnDock/
 │   ├── ConnDock.xcodeproj  # 由 XcodeGen 生成
 │   ├── Apps/
 │   │   ├── macOS/
-│   │   └── iOS/
+│   │   └── iOS/                  # 暂停开发，保留源码
 │   ├── Shared/
 │   │   ├── Models/
 │   │   ├── Storage/
@@ -322,7 +329,6 @@ ConnDock/
 │   │   ├── Terminal/
 │   │   ├── SFTP/
 │   │   ├── Monitoring/
-│   │   ├── CloudSync/
 │   │   ├── AIIntegration/   # macOS-only；Phase 5
 │   │   └── Settings/
 │   └── Packages/SSHCoreBridge/
@@ -345,9 +351,9 @@ ConnDock/
 └── .github/workflows/
 ```
 
-配置目标仅覆盖：`aarch64-apple-darwin`、`aarch64-apple-ios`、`aarch64-apple-ios-sim`。macOS App、Rust 库和 XCFramework 的 macOS slice 均仅包含 arm64；不构建 `x86_64-apple-darwin`，不再合并 Universal macOS 静态库，也不支持 Intel iOS 模拟器。通过静态库与 XCFramework 给 Swift 调用，构建流程必须自动化且可重复；发布前检查实际 Mach-O 与 XCFramework 架构。
+当前构建目标仅为 `aarch64-apple-darwin`。macOS App、Rust 库和 XCFramework 的 macOS slice 均仅包含 arm64；不构建 `x86_64-apple-darwin`，不再合并 Universal macOS 静态库，也不支持 Intel iOS 模拟器。通过静态库与 XCFramework 给 Swift 调用，构建流程必须自动化且可重复；发布前检查实际 Mach-O 与 XCFramework 架构。
 
-## 10. 分阶段交付与验收
+## 10. 分阶段交付与验收（含历史平台范围）
 
 ### Phase 0 — 仓库骨架和设计基础
 
@@ -373,7 +379,7 @@ ConnDock/
 
 **验收**：小文件与至少 2GB 测试文件传输；传输过程内存有界、可取消；网络断开给出明确错误；监控指标与服务器端基准命令结果大致一致，非 Linux 清晰提示不支持。
 
-### Phase 4 — iCloud 同步
+### Phase 4 — iCloud 同步（已移除，历史验收）
 
 **实现**：CKSyncEngine、手动开启/关闭、CloudKit 私有库、加密敏感配置字段、变更队列、同步状态、离线重试、跨设备冲突与删除同步。首先**只同步非机密配置**。
 
@@ -389,7 +395,7 @@ ConnDock/
 
 **实现**：单元和集成测试、长连接、多标签、内存泄漏、后台恢复、权限和 Keychain 验证；设置和隐私文案；App 图标占位（名称未定）；构建签名与 TestFlight 准备。
 
-**验收**：编译、自动化测试、静态检查通过，人工验收清单完整；无法验证的 App Store / iCloud 真机步骤显式列为待办。
+**验收**：编译、自动化测试、静态检查通过，人工验收清单完整；无法验证的 App Store 发行步骤显式列为待办。
 
 ## 11. 测试矩阵
 
@@ -398,10 +404,10 @@ ConnDock/
 - SFTP：空目录、中文文件名、特殊字符文件名、小/大文件、同名覆盖、权限不足、取消、网络中断。
 - 监控：Linux 版本差异、`/proc` 权限不足、网卡变化、CPU 两次采样、断开停止采集。
 - 存储与安全：重启持久化、Keychain 存取、主机信任决定、本地数据库不出现明文秘密、日志脱敏。
-- CloudKit：首次启动、未登录 iCloud、跨设备新增/修改/删除、同一记录并发修改、长时间离线、账号切换、关闭同步保留本地数据。
+- 配置备份：正确及错误备份密码、旧库升级、凭据恢复、重复数据合并、跳板引用重映射、写入失败回滚。
 - MCP（macOS）：默认关闭、仅授权主机可见、远程只读预定义采集、任意命令逐次审批、拒绝后无副作用、敏感路径泄露防护、调用日志、并发/超时/输出限制、主 App 退出、Helper 签名/沙盒、Codex stdio 实测。
-- 国际化/外观：在 macOS、iPhone、iPad 上验证 zh-Hans/en 即时切换、手动切换后重启保持、系统语言与应用语言不同、常见按钮/错误/菜单中英文覆盖、长英文文本不截断；验证 system/light/dark 和系统外观变化、终端主题联动、两种主题下的文本对比度。
-- 平台：macOS Apple Silicon（M 系列，arm64）、arm64 iPhone 模拟器/真机、iPad 布局、不同窗口尺寸、iOS 前后台切换；Intel macOS 与 x86_64 模拟器不在支持或发布验收范围。
+- 国际化/外观：在 macOS 上验证 zh-Hans/en 即时切换、手动切换后重启保持、系统语言与应用语言不同、常见按钮/错误/菜单中英文覆盖、长英文文本不截断；验证 system/light/dark 和系统外观变化、终端主题联动、两种主题下的文本对比度。
+- 平台：在 Apple Silicon（M 系列，arm64）上验证 macOS 应用和不同窗口尺寸。
 
 ## 12. 完成标准（Definition of Done）
 
@@ -411,10 +417,10 @@ ConnDock/
 - 每个错误可定位、可提示，不因网络异常直接崩溃。
 - 所有异步任务可以取消，离开页面或断开连接后无明显资源泄漏。
 - 文档、接口及必要配置同步更新；没有密钥、证书或密码进入 Git。
-- 视觉与交互保持三端一致的设计体系，但不牺牲原生交互。全部新增 UI 文案有简体中文和英语翻译，系统/浅色/深色设置可用且切换后不需重启。
+- 视觉与交互遵循 macOS 原生设计。全部新增 UI 文案有简体中文和英语翻译，系统/浅色/深色设置可用且切换后不需重启。
 - macOS MCP 只在用户启用、授权和审批下操作远端；敏感操作不可仅依赖 AI 客户端自身的确认框。
 
-## 13. Codex 第一次执行的具体指令
+## 13. Codex 第一次执行的具体指令（历史记录）
 
 **现在只完成 Phase 0，允许为 Phase 1 提前做最小的依赖与构建验证。不要一次性开发 SSH/SFTP/iCloud/MCP 的完整功能。特别注意：本 V1.2 已将中英文动态切换与三态外观模式升级为 Phase 0 必须验收的正式功能。**
 

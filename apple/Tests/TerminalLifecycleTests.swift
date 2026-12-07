@@ -79,4 +79,15 @@ final class TerminalLifecycleTests: XCTestCase {
     XCTAssertNil(released)
     XCTAssertNotNil(retainedSurface)
   }
+
+  #if os(macOS)
+    func testCommandBarSubmitsExactlyOneLineToThePTY() {
+      XCTAssertEqual(TerminalInput.command(" printf '中文' "), Array(" printf '中文' \r".utf8))
+      XCTAssertNil(TerminalInput.command("   "))
+      XCTAssertNil(TerminalInput.command("pwd\nwhoami"))
+      XCTAssertNil(TerminalInput.command("pwd\rwhoami"))
+      XCTAssertNil(TerminalInput.command("pwd\u{1B}"))
+      XCTAssertNil(TerminalInput.command(String(repeating: "中", count: 6000)))
+    }
+  #endif
 }

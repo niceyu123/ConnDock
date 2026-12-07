@@ -1,16 +1,16 @@
 import Foundation
 
 /// This payload exists only in memory and inside the authenticated ciphertext.
-/// Never write its encoded representation to a file, database, log or sync record.
+/// Never write its encoded representation to a file, database, log.
 struct ConfigurationSnapshot: Codable, Sendable {
   struct Host: Codable, Sendable {
     let id: UUID
-    var configuration: SyncedHost
+    var configuration: BackupHostConfiguration
     var credential: SavedCredential?
   }
   struct Group: Codable, Sendable {
     let id: UUID
-    let configuration: SyncedGroup
+    let configuration: BackupGroupConfiguration
   }
   var version = 1
   var groups: [Group]
@@ -88,12 +88,12 @@ struct ConfigurationSnapshot: Codable, Sendable {
     guard library.hosts.count <= 1000, library.groups.count <= 256 else {
       throw ConfigurationArchiveError.limit
     }
-    try library.beginRemoteMerge()
-    defer { library.endRemoteMerge() }
+    try library.beginConfigurationOperation()
+    defer { library.endConfigurationOperation() }
     var hosts: [Host] = []
     for row in library.hosts {
       try Task.checkCancellation()
-      var configuration = SyncedHost(row)
+      var configuration = BackupHostConfiguration(row)
       configuration.tags = library.tags(for: row.id)
       configuration.connectionOptions = library.connectionOptions(for: row.id)
       let credential = try await library.credential(for: row)
@@ -103,7 +103,9 @@ struct ConfigurationSnapshot: Codable, Sendable {
     }
     let result = Self(
       groups: library.groups.map {
-        Group(id: $0.id, configuration: SyncedGroup(name: $0.name, sortIndex: $0.sortIndex))
+        Group(
+          id: $0.id, configuration: BackupGroupConfiguration(name: $0.name, sortIndex: $0.sortIndex)
+        )
       }, hosts: hosts)
     try result.validate()
     return result
@@ -115,4 +117,47 @@ struct ConfigurationImportReport {
   var importedGroups = 0
   var importedCredentials = 0
   var skippedHosts = 0
+}
+
+struct BackupHostConfiguration: Codable, Equatable, Sendable {
+  var displayName: String
+  var hostname: String
+  var port: Int
+  var username: String
+  var authMethod: HostAuthMethod
+  var groupID: UUID?
+  var notes: String
+  var favorite: Bool
+  var sortIndex: Int
+  var tags: [String]? = nil
+  var connectionOptions: HostConnectionOptions? = nil
+
+  @MainActor init(_ host: StoredHost) {
+    displayName = host.displayName
+    hostname = host.hostname
+    port = host.port
+    username = host.username
+    authMethod = host.authMethod
+    groupID = host.groupID
+    notes = host.notes
+    favorite = host.favorite
+    sortIndex = host.sortIndex
+  }
+
+  func validate() throws {
+    guard !hostname.isEmpty, hostname.utf8.count <= 253,
+      !hostname.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "@" }),
+      !hostname.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+      (1...65535).contains(port), !username.isEmpty, username.utf8.count <= 256,
+      !username.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+      displayName.count <= 256, notes.count <= 4096
+    else { throw ConfigurationArchiveError.invalid }
+    if let tags { _ = try HostTags.normalized(tags) }
+    try connectionOptions?.validate()
+  }
+}
+
+struct BackupGroupConfiguration: Codable, Equatable, Sendable {
+  var name: String
+  var sortIndex: Int
 }

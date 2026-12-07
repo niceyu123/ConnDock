@@ -33,41 +33,6 @@ final class SSHTrustTests: XCTestCase {
     XCTAssertEqual(workspace.trustPrompt?.id, second.id)
   }
 
-  #if os(macOS)
-    func testLocalShellRunsCommandsAndSurvivesTabSwitch() async throws {
-      let domain = "ConnDock.LocalShellTests.\(UUID().uuidString)"
-      let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-      defer { defaults.removePersistentDomain(forName: domain) }
-      let library = try HostLibrary(memoryOnly: true, cleanupDefaults: defaults)
-      let workspace = WorkspaceState(library: library, trustDefaults: defaults)
-      workspace.openLocalTerminal()
-      let tab = workspace.selection
-      let shell = try XCTUnwrap(workspace.selectedLocalShell)
-      defer { workspace.closeTab(tab) }
-      XCTAssertTrue(shell.view.process.running)
-      workspace.addTerminal()
-      workspace.selection = tab
-      XCTAssertTrue(workspace.selectedLocalShell === shell)
-      let command = "printf 'CONNDOCK_LOCAL_%s\\n' OK\n"
-      shell.view.process.send(data: Array(command.utf8)[...])
-      var output = ""
-      for _ in 0..<250 {
-        let terminal = shell.view.getTerminal()
-        let count = terminal.getBufferAsData().reduce(0) { $1 == 10 ? $0 + 1 : $0 }
-        output = (0..<count).compactMap { row in
-          terminal.getScrollInvariantLine(row: row)?.translateToString(
-            trimRight: true, skipNullCellsFollowingWide: true,
-            characterProvider: { terminal.getCharacter(for: $0) })
-        }.joined(separator: "\n")
-        if output.contains("CONNDOCK_LOCAL_OK") { break }
-        try await Task.sleep(for: .milliseconds(20))
-      }
-      XCTAssertTrue(output.contains("CONNDOCK_LOCAL_OK"))
-      workspace.closeTab(tab)
-      XCTAssertFalse(shell.view.process.running)
-    }
-  #endif
-
   func testArrowsRespectTheRemoteApplicationCursorMode() {
     XCTAssertEqual(TerminalInput.arrow("arrow.up", applicationCursor: false), [27, 91, 65])
     XCTAssertEqual(TerminalInput.arrow("arrow.left", applicationCursor: true), [27, 79, 68])

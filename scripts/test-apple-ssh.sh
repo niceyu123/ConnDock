@@ -6,7 +6,7 @@ cd "$ROOT"
 AUTH_METHOD="${CONNDOCK_TEST_AUTH_METHOD:-ed25519}"
 TEST_METHOD="${CONNDOCK_TEST_METHOD:-testRealSSHThroughNativeTerminal}"
 PHASE="${CONNDOCK_TEST_PHASE:-phase1}"
-PLATFORM="${CONNDOCK_TEST_PLATFORM:-all}"
+PLATFORM="${CONNDOCK_TEST_PLATFORM:-macos}"
 [[ "$PLATFORM" == all || "$PLATFORM" == macos ]] || { echo 'Unsupported test platform' >&2; exit 1; }
 [[ "$PHASE" == phase1 || "$PHASE" == phase2 || "$PHASE" == phase3 || "$PHASE" == phase5 || "$PHASE" == phase6 || "$PHASE" == phase8 ]] || { echo 'Unsupported test phase' >&2; exit 1; }
 [[ "$TEST_METHOD" == testRealSSHThroughNativeTerminal || "$TEST_METHOD" == testSavedHostsUseKeychainAndSwitchLiveSessions || "$TEST_METHOD" == testRealSSHConnectionFormAndScreenshots || "$TEST_METHOD" == testSFTPAndLinuxMonitorThroughBridge || "$TEST_METHOD" == testMCPThroughHelperAndRealSSH || "$TEST_METHOD" == testSessionLifecycleRecoveryAndRepeatedTabs || "$TEST_METHOD" == testAdvancedTransportThroughBridge || "$TEST_METHOD" == testAgentConnectionThroughForm ]] || { echo 'Unsupported test method' >&2; exit 1; }
@@ -36,11 +36,8 @@ COMMON=(-project apple/ConnDock.xcodeproj -configuration Local ENABLE_TESTABILIT
 MAC_BUILD_DIR="${MAC_BUILD_DIR:-${TMPDIR:-/tmp}/ConnDock-DerivedData}"
 APPLE_LOCK="${TMPDIR:-/tmp}/ConnDock-Apple-Verification.lock"
 mkdir "$APPLE_LOCK" 2>/dev/null || { echo 'Another Apple verification is running; run these checks sequentially.' >&2; exit 1; }
-IOS_DEVICE="${IOS_DEVICE:-ConnDock iPhone 17}"
-IPAD_DEVICE="${IPAD_DEVICE:-ConnDock iPad Pro 11}"
 CONFIG_FILES=()
 CONFIG_DIRECTORIES=()
-CONFIG_DEVICES=()
 export CONNDOCK_TEST_RUN_ID="$(uuidgen)"
 remove_configuration() {
     python3 - "$1" <<'PY'
@@ -59,13 +56,6 @@ cleanup() {
     done
     for directory in "${CONFIG_DIRECTORIES[@]-}"; do
         if [[ -n "$directory" ]]; then rmdir "$directory"; fi
-    done
-    # Xcode may migrate simulator Documents to a new data-container UUID.
-    for device in "${CONFIG_DEVICES[@]-}"; do
-        if [[ -n "$device" ]]; then
-            container="$(xcrun simctl get_app_container "$device" local.SSHClient.iOS data 2>/dev/null || true)"
-            if [[ -n "$container" ]]; then remove_configuration "$container/Documents/ConnDockIntegration.json"; fi
-        fi
     done
     rmdir "$APPLE_LOCK"
 }
@@ -141,23 +131,4 @@ install_configuration "$HOME/Library/Containers/local.SSHClient.macOS/Data/Docum
 xcodebuild "${COMMON[@]}" -scheme ConnDock-macOS -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$MAC_BUILD_DIR" "-only-testing:ConnDockTests-macOS/SSHIntegrationTests/$TEST_METHOD" \
     -resultBundlePath "build/$PHASE-mac-ssh-$STAMP.xcresult" test-without-building > "build/$PHASE-mac-ssh.log" 2>&1
-if [[ "$PLATFORM" == macos ]]; then
-    echo "Real SSH integration finished on macOS. Result: build/$PHASE-mac-ssh-$STAMP.xcresult"
-    exit
-fi
-
-xcodebuild "${COMMON[@]}" -scheme ConnDock-iOS -destination "platform=iOS Simulator,name=$IOS_DEVICE" \
-    -derivedDataPath build/iOS CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES -only-testing:ConnDockTests-iOS build-for-testing > "build/$PHASE-ios-test-build.log" 2>&1
-for device in "$IOS_DEVICE" "$IPAD_DEVICE"; do
-    xcrun simctl boot "$device" 2>/dev/null || true
-    xcrun simctl bootstatus "$device" -b > "build/$PHASE-simulator-boot.log" 2>&1
-    xcrun simctl install "$device" build/iOS/Build/Products/Local-iphonesimulator/ConnDock.app
-    CONTAINER="$(xcrun simctl get_app_container "$device" local.SSHClient.iOS data)"
-    install_configuration "$CONTAINER/Documents"
-    CONFIG_DEVICES+=("$device")
-    if [[ "$device" == "$IOS_DEVICE" ]]; then LABEL=iphone; else LABEL=ipad; fi
-    xcodebuild "${COMMON[@]}" -scheme ConnDock-iOS -destination "platform=iOS Simulator,name=$device" \
-        -derivedDataPath build/iOS CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES "-only-testing:ConnDockTests-iOS/SSHIntegrationTests/$TEST_METHOD" \
-        -resultBundlePath "build/$PHASE-$LABEL-ssh-$STAMP.xcresult" test-without-building > "build/$PHASE-$LABEL-ssh.log" 2>&1
-done
-echo "Real SSH → Rust → UniFFI → SwiftTerm integration finished on macOS, iPhone and iPad. Results: build/$PHASE-*-ssh-*.xcresult"
+echo "Real SSH integration finished on macOS. Result: build/$PHASE-mac-ssh-$STAMP.xcresult"

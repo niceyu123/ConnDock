@@ -3,7 +3,6 @@ import SwiftUI
 
 @main
 struct ConnDockApp: App {
-  @Environment(\.scenePhase) private var scenePhase
   @State private var preferences = AppPreferences.forCurrentProcess()
   @State private var workspace = WorkspaceState()
 
@@ -18,9 +17,6 @@ struct ConnDockApp: App {
     .defaultPosition(.center)
     .windowResizability(.contentMinSize)
     .commands { WorkspaceCommands(preferences: preferences, workspace: workspace) }
-    .onChange(of: scenePhase, initial: true) { _, phase in
-      workspace.setApplicationActive(phase == .active)
-    }
 
     Settings {
       SettingsScreen()

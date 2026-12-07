@@ -91,12 +91,10 @@ def validate_entitlements(values, platform, helper, mode):
                  'com.apple.security.cs.disable-library-validation',
                  'com.apple.security.cs.allow-unsigned-executable-memory',
                  'com.apple.security.cs.allow-dyld-environment-variables', 'com.apple.security.inherit']
+    require(not any(key.startswith(('com.apple.developer.icloud', 'com.apple.developer.ubiquity'))
+                    for key in values), 'UNEXPECTED_ICLOUD_ENTITLEMENT')
     if mode == 'distribution':
         require(not any(values.get(key) for key in forbidden), 'DISTRIBUTION_ENTITLEMENT')
-        if not helper:
-            require(values.get('com.apple.developer.icloud-container-identifiers') == ['iCloud.com.ruohai.conndock']
-                    and values.get('com.apple.developer.icloud-container-environment') == 'Production'
-                    and values.get('com.apple.developer.icloud-services') == ['CloudKit'], 'DISTRIBUTION_CLOUDKIT')
     if platform == 'macOS':
         require(values.get('com.apple.security.app-sandbox') is True
                 and values.get('com.apple.security.network.client') is True, 'DISTRIBUTION_ENTITLEMENT')
@@ -104,8 +102,7 @@ def validate_entitlements(values, platform, helper, mode):
             require(values.get('com.apple.security.application-groups') == [GROUP], 'DISTRIBUTION_ENTITLEMENT')
         if helper:
             require(not values.get('com.apple.security.network.server')
-                    and not values.get('keychain-access-groups')
-                    and not any(key.startswith('com.apple.developer.icloud') for key in values), 'DISTRIBUTION_ENTITLEMENT')
+                    and not values.get('keychain-access-groups'), 'DISTRIBUTION_ENTITLEMENT')
         else:
             require(values.get('com.apple.security.network.server') is True, 'DISTRIBUTION_ENTITLEMENT')
     else:
@@ -113,7 +110,7 @@ def validate_entitlements(values, platform, helper, mode):
                 and not values.get('com.apple.security.network.server'), 'DISTRIBUTION_ENTITLEMENT')
 
 
-def validate_profile(profile, bundle, platform, signed_entitlements=None, certificate=None):
+def validate_profile(profile, bundle, platform, certificate=None):
     require(isinstance(profile, dict), 'DISTRIBUTION_PROFILE')
     values = profile.get('Entitlements', {})
     require(isinstance(values, dict), 'DISTRIBUTION_PROFILE')
@@ -128,18 +125,6 @@ def validate_profile(profile, bundle, platform, signed_entitlements=None, certif
             and not profile.get('ProvisionedDevices') and not profile.get('ProvisionsAllDevices')
             and not values.get('get-task-allow') and not values.get('com.apple.security.get-task-allow')
             and any(item in platforms for item in (['OSX', 'macOS'] if platform == 'macOS' else ['iOS'])), 'DISTRIBUTION_PROFILE')
-    if signed_entitlements is not None:
-        for key in ['com.apple.developer.icloud-container-identifiers',
-                    'com.apple.developer.icloud-services', 'com.apple.developer.icloud-container-environment']:
-            signed = signed_entitlements.get(key)
-            allowed = values.get(key)
-            require(signed is not None and allowed is not None, 'PROFILE_CLOUDKIT')
-            requested = signed if isinstance(signed, list) else [signed]
-            authorized = allowed if isinstance(allowed, list) else [allowed]
-            # App Store profiles can wildcard the service even when the app claims only CloudKit.
-            if key == 'com.apple.developer.icloud-services' and authorized == ['*'] and requested == ['CloudKit']:
-                continue
-            require(all(item in authorized for item in requested), 'PROFILE_CLOUDKIT')
     if certificate is not None:
         certificates = profile.get('DeveloperCertificates')
         require(isinstance(certificates, list) and all(isinstance(item, bytes) for item in certificates)
@@ -167,15 +152,14 @@ def check_source(root):
     require(options.get('method') == 'app-store-connect' and options.get('destination') == 'export'
             and options.get('teamID') == TEAM and options.get('manageAppVersionAndBuildNumber') is False,
             'EXPORT_OPTIONS_MUST_BE_LOCAL_ONLY')
-    for directory in ['apple/Shared', 'apple/Features', 'apple/Apps', 'rust-core/crates', 'scripts']:
+    for directory in ['apple/Shared', 'apple/Features', 'apple/Apps/macOS', 'rust-core/crates', 'scripts']:
         for path in (root / directory).rglob('*'):
             if path.is_file() and path.suffix in {'.swift', '.rs', '.sh', '.py', '.plist', '.json', '.toml', '.xcprivacy'}:
                 reject_secret_file(path)
-    for platform in ['macOS', 'iOS']:
-        icon = root / 'apple/Apps' / platform / 'Assets.xcassets/AppIcon.appiconset'
-        contents = json.loads((icon / 'Contents.json').read_text(encoding='utf-8'))
-        require(all((icon / item['filename']).is_file() for item in contents['images'] if 'filename' in item), 'APP_ICON_MISSING')
-        require((icon / 'AppIcon-1024.png').is_file(), 'APP_ICON_1024_MISSING')
+    icon = root / 'apple/Apps' / 'macOS' / 'Assets.xcassets/AppIcon.appiconset'
+    contents = json.loads((icon / 'Contents.json').read_text(encoding='utf-8'))
+    require(all((icon / item['filename']).is_file() for item in contents['images'] if 'filename' in item), 'APP_ICON_MISSING')
+    require((icon / 'AppIcon-1024.png').is_file(), 'APP_ICON_1024_MISSING')
 
 
 def signature(bundle):
@@ -235,7 +219,7 @@ def check_app(app, mode):
         profile = base / ('embedded.provisionprofile' if platform == 'macOS' else 'embedded.mobileprovision')
         require(profile.is_file() and profile.stat().st_size <= 2 * 1024 * 1024, 'DISTRIBUTION_PROFILE')
         raw, _ = command(['/usr/bin/security', 'cms', '-D', '-i', str(profile)])
-        validate_profile(plistlib.loads(raw), info['CFBundleIdentifier'], platform, entitlements, certificate)
+        validate_profile(plistlib.loads(raw), info['CFBundleIdentifier'], platform, certificate)
     if platform == 'macOS':
         helper = base / 'Helpers/ConnDockMCP.app'
         helper_info = read_plist(helper / 'Contents/Info.plist')

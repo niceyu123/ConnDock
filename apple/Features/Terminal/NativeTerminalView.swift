@@ -44,7 +44,7 @@ extension TerminalFont {
 /// One native terminal per live session preserves its screen when tabs change.
 @MainActor
 final class TerminalSurface: NSObject, @preconcurrency TerminalViewDelegate {
-  let view: TerminalView
+  let view: FocusedTerminalView
   private weak var session: TerminalSession?
 
   init(session: TerminalSession) {
@@ -88,6 +88,18 @@ final class TerminalSurface: NSObject, @preconcurrency TerminalViewDelegate {
 }
 
 enum TerminalInput {
+  #if os(macOS)
+    static func command(_ text: String) -> [UInt8]? {
+      guard text.utf8.count < 16 * 1024,
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        !text.unicodeScalars.contains(where: {
+          $0.value < 32 || (127...159).contains($0.value) || CharacterSet.newlines.contains($0)
+        })
+      else { return nil }
+      return Array(text.utf8) + [13]
+    }
+  #endif
+
   static func arrow(_ symbol: String, applicationCursor: Bool) -> [UInt8] {
     let suffix: UInt8
     switch symbol {
@@ -110,28 +122,84 @@ struct NativeTerminalView {
 }
 
 #if os(macOS)
-  import AppKit
+  struct MacTerminalPalette {
+    let background: NSColor
+    let foreground: NSColor
+    let cursor: NSColor
+    let selection: NSColor
+    let ansi: [SwiftTerm.Color]
+
+    init(scheme: ColorScheme) {
+      if scheme == .dark {
+        background = Self.native(0x111820)
+        foreground = Self.native(0xDDE6EF)
+        cursor = Self.native(0x8FB9FF)
+        selection = Self.native(0x2C4765)
+        ansi = Self.ansiColors([
+          0x111820, 0xFF9298, 0x89D7AD, 0xECD084, 0x94B9F7, 0xC7A9F0, 0x82D7E0, 0xD2DEEA,
+          0x8493A5, 0xFFADB0, 0xA7E9C1, 0xF9E1A6, 0xB4CCFF, 0xDDC1FF, 0xA2E9F0, 0xF6FAFF,
+        ])
+      } else {
+        background = Self.native(0xF6F8FB)
+        foreground = Self.native(0x172637)
+        cursor = Self.native(0x265CB2)
+        selection = Self.native(0xCDDEFA)
+        ansi = Self.ansiColors([
+          0x172637, 0x9E2E3F, 0x216044, 0x745200, 0x244F97, 0x6F3885, 0x1B5D6D, 0xD8E1ED,
+          0x57667A, 0xB13648, 0x28734E, 0x855900, 0x2B60B0, 0x804498, 0x216F80, 0xFFFFFF,
+        ])
+      }
+    }
+
+    private static func native(_ rgb: UInt32) -> NSColor {
+      NSColor(
+        srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
+        green: CGFloat((rgb >> 8) & 0xFF) / 255,
+        blue: CGFloat(rgb & 0xFF) / 255,
+        alpha: 1)
+    }
+
+    private static func ansiColors(_ colors: [UInt32]) -> [SwiftTerm.Color] {
+      // SwiftTerm uses 16-bit channels, with standard colors followed by bright colors.
+      colors.map { rgb in
+        SwiftTerm.Color(
+          red: UInt16((rgb >> 16) & 0xFF) * 257,
+          green: UInt16((rgb >> 8) & 0xFF) * 257,
+          blue: UInt16(rgb & 0xFF) * 257)
+      }
+    }
+  }
 
   extension NativeTerminalView: NSViewRepresentable {
-    func makeNSView(context: Context) -> TerminalView {
+    func makeNSView(context: Context) -> FocusedTerminalView {
       session?.surface.view
-        ?? TerminalView(
+        ?? FocusedTerminalView(
           frame: .zero, font: .monospacedSystemFont(ofSize: 13, weight: .regular))
     }
 
-    func updateNSView(_ view: TerminalView, context: Context) {
+    func updateNSView(_ view: FocusedTerminalView, context: Context) {
       let desiredFont = font.nativeFont(size: fontSize)
       if view.font != desiredFont {
         view.font = desiredFont
       }
-      let palette = WorkspacePalette(scheme: scheme)
-      view.nativeBackgroundColor = NSColor(palette.terminal)
-      view.nativeForegroundColor = NSColor(palette.terminalText)
-      view.caretColor = NSColor(
-        session?.isConnected == true ? palette.terminalText : palette.terminal)
+      let isConnected = session?.isConnected == true
+      let schemeChanged = view.appliedTerminalScheme != scheme
+      if schemeChanged || view.terminalCaretVisible != isConnected {
+        let palette = MacTerminalPalette(scheme: scheme)
+        if schemeChanged {
+          view.nativeBackgroundColor = palette.background
+          view.nativeForegroundColor = palette.foreground
+          view.selectedTextBackgroundColor = palette.selection
+          view.selectedTextForegroundColor = palette.foreground
+          view.caretTextColor = palette.background
+          view.installColors(palette.ansi)
+          view.appliedTerminalScheme = scheme
+        }
+        view.caretColor = isConnected ? palette.cursor : palette.background
+        view.terminalCaretVisible = isConnected
+      }
       view.setAccessibilityLabel(accessibilityText)
-      view.setAccessibilityEnabled(session?.isConnected == true)
-      view.needsDisplay = true
+      view.setAccessibilityEnabled(isConnected)
     }
   }
 #else

@@ -236,16 +236,6 @@ private struct RemoteFileBrowser: View {
       .disabled(!model.isConnected || model.isLoading || model.path == nil || pathDraft != nil)
       if showsFilter, pathDraft == nil { filterEditor }
       Divider()
-      #if os(macOS)
-        if model.isConnected {
-          HStack(spacing: 6) {
-            Image(systemName: "arrow.down.doc").accessibilityHidden(true)
-            Copy("sftp.dropHint")
-          }
-          .font(.caption).foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity).padding(.vertical, 4)
-        }
-      #endif
       if let error = model.errorKey {
         HStack {
           Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -255,6 +245,24 @@ private struct RemoteFileBrowser: View {
         }
         .padding(12).accessibilityIdentifier("sftp.error")
       }
+      #if os(macOS)
+        if model.isConnected, model.path != nil {
+          fileColumns([
+            preferences.text("sftp.columnSize"),
+            preferences.text("sftp.columnType"),
+            preferences.text("sftp.columnModified"),
+            preferences.text("sftp.columnPermissions"),
+            preferences.text("sftp.columnOwner"),
+          ]) {
+            Copy("sftp.columnName").lineLimit(1)
+          }
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 6)
+          Divider()
+        }
+      #endif
       if !model.isConnected {
         EmptyPanel(
           symbol: "network.slash", title: "ssh.state.disconnected", detail: "sftp.emptyDetail",
@@ -273,6 +281,9 @@ private struct RemoteFileBrowser: View {
         List {
           ForEach(visibleEntries, id: \.name) { entry in
             fileRow(entry)
+              #if os(macOS)
+                .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+              #endif
               .listRowBackground(
                 model.selectedName == entry.name ? Color.primary.opacity(0.07) : .clear)
           }
@@ -604,35 +615,85 @@ private struct RemoteFileBrowser: View {
     } catch { model.errorKey = "sftp.bookmarkError" }
   }
 
-  private func fileRow(_ entry: RemoteFileEntry) -> some View {
-    let directory = model.path
-    return HStack(spacing: 10) {
+  private func fileName(_ entry: RemoteFileEntry) -> some View {
+    HStack(spacing: 10) {
       Image(
         systemName: entry.kind == .directory
           ? "folder.fill" : entry.kind == .symlink ? "link" : "doc"
       )
       .foregroundStyle(entry.kind == .directory ? .blue : .secondary).accessibilityHidden(true)
       Text(verbatim: entry.name).lineLimit(1).truncationMode(.middle)
-      Spacer(minLength: 8)
-      if let size = entry.size, entry.kind != .directory {
-        Text(
-          verbatim: Int64(clamping: size).formatted(
-            .byteCount(style: .file).locale(preferences.language.locale))
-        )
-        .foregroundStyle(.secondary).font(.caption.monospacedDigit())
-      }
-      #if os(macOS)
-        if let modified = entry.modifiedSeconds {
-          Text(
-            Date(timeIntervalSince1970: Double(modified)),
-            format: .dateTime.month(.abbreviated).day().hour().minute().locale(
-              preferences.language.locale)
-          )
-          .font(.caption).foregroundStyle(.secondary).frame(width: 115, alignment: .trailing)
+    }
+  }
+
+  private func fileSize(_ entry: RemoteFileEntry) -> String? {
+    guard let size = entry.size, entry.kind != .directory else { return nil }
+    return Int64(clamping: size).formatted(
+      .byteCount(style: .file).locale(preferences.language.locale))
+  }
+
+  #if os(macOS)
+    private func fileColumns<Name: View>(
+      _ details: [String], @ViewBuilder name: () -> Name
+    ) -> some View {
+      let widths: [CGFloat] = [64, 68, 140, 68, 82]
+      return HStack(spacing: 4) {
+        name().frame(maxWidth: .infinity, alignment: .leading)
+        ForEach(details.indices, id: \.self) { index in
+          Text(verbatim: details[index])
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .help(details[index])
+            .frame(width: widths[index], alignment: index == 0 ? .trailing : .center)
         }
-        if let permissions = entry.permissions {
-          Text(verbatim: String(format: "%03o", permissions & 0o7777)).font(.caption.monospaced())
-            .foregroundStyle(.secondary).frame(width: 36)
+      }
+    }
+
+    private func fileTypeKey(_ kind: RemoteEntryKind) -> String {
+      switch kind {
+      case .directory: "sftp.typeFolder"
+      case .regular: "sftp.typeFile"
+      case .symlink: "sftp.typeLink"
+      case .other: "sftp.typeOther"
+      }
+    }
+  #endif
+
+  private func fileRow(_ entry: RemoteFileEntry) -> some View {
+    let directory = model.path
+    return Group {
+      #if os(macOS)
+        let missing = preferences.text("common.unavailable")
+        let modified =
+          entry.modifiedSeconds.map {
+            Date(timeIntervalSince1970: Double($0)).formatted(
+              .dateTime.year().month(.abbreviated).day().hour().minute().locale(
+                preferences.language.locale))
+          } ?? missing
+        let permissions = entry.permissions.map { String(format: "%03o", $0 & 0o7777) } ?? missing
+        let user = entry.ownerName ?? entry.uid.map(String.init)
+        let group = entry.groupName ?? entry.gid.map(String.init)
+        let owner =
+          user == nil && group == nil
+          ? missing
+          : "\(user ?? missing)/\(group ?? missing)"
+        fileColumns([
+          fileSize(entry) ?? missing,
+          preferences.text(fileTypeKey(entry.kind)),
+          modified,
+          permissions,
+          owner,
+        ]) {
+          fileName(entry)
+        }
+      #else
+        HStack(spacing: 10) {
+          fileName(entry)
+          Spacer(minLength: 8)
+          if let size = fileSize(entry) {
+            Text(verbatim: size).foregroundStyle(.secondary).font(.caption.monospacedDigit())
+          }
         }
       #endif
     }

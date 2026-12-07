@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "SSHCoreBridge",
-  platforms: [.macOS(.v14), .iOS(.v17)],
+  platforms: [.macOS(.v14)],
   products: [.library(name: "SSHCoreBridge", targets: ["SSHCoreBridge"])],
   targets: [
     .binaryTarget(name: "ConnDockFFI", path: "Artifacts/ConnDockFFI.xcframework"),

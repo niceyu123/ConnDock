@@ -136,6 +136,10 @@ pub struct RemoteFileEntry {
     pub size: Option<u64>,
     pub modified_seconds: Option<u32>,
     pub permissions: Option<u32>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub owner_name: Option<String>,
+    pub group_name: Option<String>,
 }
 #[derive(uniffi::Record)]
 pub struct RemoteDirectoryListing {
@@ -160,6 +164,10 @@ impl From<sftp::RemoteDirectory> for RemoteDirectoryListing {
                     size: entry.size,
                     modified_seconds: entry.modified_seconds,
                     permissions: entry.permissions,
+                    uid: entry.uid,
+                    gid: entry.gid,
+                    owner_name: entry.owner_name,
+                    group_name: entry.group_name,
                 })
                 .collect(),
         }

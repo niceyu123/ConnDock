@@ -3,10 +3,10 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-usage() { echo 'Usage: archive-release.sh macos|ios [--unsigned] [--export]'; }
+usage() { echo 'Usage: archive-release.sh macos [--unsigned] [--export]'; }
 if [[ "${1:-}" == --help ]]; then usage; exit 0; fi
 PLATFORM_KIND="${1:-}"
-[[ "$PLATFORM_KIND" == macos || "$PLATFORM_KIND" == ios ]] || { usage >&2; exit 2; }
+[[ "$PLATFORM_KIND" == macos ]] || { usage >&2; exit 2; }
 shift
 UNSIGNED=0
 EXPORT_AFTER=0
@@ -24,15 +24,8 @@ mkdir -p "$ROOT/build/archives"
 python3 scripts/check-release.py --source-only
 scripts/build-xcframework.sh
 xcodegen generate --spec apple/project.yml
-if [[ "$PLATFORM_KIND" == macos ]]; then
-    SCHEME=ConnDock-macOS
-    DESTINATION='generic/platform=macOS'
-else
-    SCHEME=ConnDock-iOS
-    DESTINATION='generic/platform=iOS'
-fi
-ARGS=(-project apple/ConnDock.xcodeproj -scheme "$SCHEME" -configuration Release
-    -destination "$DESTINATION" -archivePath "$ARCHIVE_PATH"
+ARGS=(-project apple/ConnDock.xcodeproj -scheme ConnDock-macOS -configuration Release
+    -destination 'generic/platform=macOS' -archivePath "$ARCHIVE_PATH"
     -derivedDataPath "$ROOT/build/Release-DerivedData" ARCHS=arm64
     -skipPackagePluginValidation -disableAutomaticPackageResolution)
 if [[ -n "${CONNDOCK_BUILD_NUMBER:-}" ]]; then
@@ -48,8 +41,7 @@ if ! xcodebuild "${ARGS[@]}" archive > "$LOG" 2>&1; then
     exit 1
 fi
 APP="$ARCHIVE_PATH/Products/Applications/ConnDock.app"
-APP_EXECUTABLE="$APP/ConnDock"
-if [[ "$PLATFORM_KIND" == macos ]]; then APP_EXECUTABLE="$APP/Contents/MacOS/ConnDock"; fi
+APP_EXECUTABLE="$APP/Contents/MacOS/ConnDock"
 xcrun swift scripts/check-apple-architectures.swift "$APP_EXECUTABLE"
 if [[ "$UNSIGNED" == 1 ]]; then
     echo '{"scope":"unsigned-build-validation","distribution_accepted":false}' > "$ARCHIVE_PATH/ConnDock-Validation.json"

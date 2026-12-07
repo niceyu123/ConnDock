@@ -49,6 +49,20 @@ final class RemoteServicesTests: XCTestCase {
     }
   }
 
+  func testSFTPPathEntryPreservesServerPathSemantics() throws {
+    XCTAssertEqual(
+      try RemotePaths.navigationPath("../ 中文 /", relativeTo: "/var/log/"),
+      "/var/log/../ 中文 /")
+    XCTAssertEqual(try RemotePaths.navigationPath("logs", relativeTo: "/"), "/logs")
+    XCTAssertEqual(try RemotePaths.navigationPath("/var//log", relativeTo: "/home"), "/var//log")
+    XCTAssertEqual(try RemotePaths.navigationPath("logs", relativeTo: nil), "logs")
+    for path in ["", "a\0b", String(repeating: "界", count: 6000)] {
+      XCTAssertThrowsError(try RemotePaths.navigationPath(path, relativeTo: "/"))
+    }
+    XCTAssertEqual(RemotePaths.breadcrumbs("/"), ["/"])
+    XCTAssertEqual(RemotePaths.breadcrumbs("/var/中文 /"), ["/", "/var", "/var/中文 "])
+  }
+
   func testDiskTransferReadsBoundedChunksAndCleansItsOwnDownload() async throws {
     let manager = FileManager.default
     let source = manager.temporaryDirectory.appendingPathComponent(

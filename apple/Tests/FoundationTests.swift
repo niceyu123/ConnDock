@@ -92,6 +92,22 @@ final class FoundationTests: XCTestCase {
     XCTAssertEqual(AppPreferences(defaults: defaults).terminalFontSize, 13)
   }
 
+  func testTerminalFontPersistsAndInvalidChoiceFallsBack() {
+    let (preferences, defaults, domain) = isolatedPreferences()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    XCTAssertEqual(preferences.terminalFont, .system)
+    preferences.terminalFont = .courier
+    XCTAssertEqual(AppPreferences(defaults: defaults).terminalFont, .courier)
+    defaults.set("invalid", forKey: "terminal.font")
+    XCTAssertEqual(AppPreferences(defaults: defaults).terminalFont, .system)
+  }
+
+  func testBundledJetBrainsMonoIsAvailable() {
+    XCTAssertTrue(TerminalFont.available.contains(.jetBrainsMono))
+    XCTAssertEqual(
+      TerminalFont.jetBrainsMono.nativeFont(size: 16).fontName, "JetBrainsMono-Regular")
+  }
+
   func testLayoutResetDoesNotResetLanguageOrTheme() {
     let (preferences, defaults, domain) = isolatedPreferences()
     defer { defaults.removePersistentDomain(forName: domain) }

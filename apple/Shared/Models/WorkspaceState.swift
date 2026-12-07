@@ -11,14 +11,12 @@ public struct WorkspaceTab: Identifiable, Equatable {
   public let id: UUID
   public let ordinal: Int
   public var title: String?
-  public var isLocal: Bool
-  public var isWelcome: Bool { ordinal == 0 && title == nil && !isLocal }
+  public var isWelcome: Bool { ordinal == 0 && title == nil }
 
-  public init(id: UUID, ordinal: Int, title: String? = nil, isLocal: Bool = false) {
+  public init(id: UUID, ordinal: Int, title: String? = nil) {
     self.id = id
     self.ordinal = ordinal
     self.title = title
-    self.isLocal = isLocal
   }
 }
 
@@ -51,16 +49,12 @@ public final class WorkspaceState {
   private(set) var openingHostID: UUID?
   private(set) var library: HostLibrary?
   private(set) var libraryErrorKey: String?
-  private(set) var cloudSync: CloudSyncService?
   #if os(macOS)
     private(set) var mcp: MCPService?
     public func configureMCP(preferences: AppPreferences) {
       mcp?.configureUI(preferences: preferences)
     }
   #endif
-  var storageStatusKey: String {
-    cloudSync?.isEnabled == true ? "cloud.storageEnabled" : "hosts.deviceOnly"
-  }
   private(set) var trustPrompt: HostKeyChallenge?
   private(set) var isBackgrounded = false
   private var applicationRevision = 0
@@ -73,10 +67,6 @@ public final class WorkspaceState {
     for session in sessions.values {
       if backgrounded { session.enterBackground() } else { session.restoreForeground() }
     }
-  }
-  public func setApplicationActive(_ active: Bool) {
-    cloudSync?.setForeground(active)
-    if active { cloudSync?.resume() }
   }
   private var queuedTrust: [HostKeyChallenge] = []
   var reconnectTarget: ConnectionTarget?
@@ -96,10 +86,6 @@ public final class WorkspaceState {
     guard let session = ownedSessions.first(where: { $0.id == prompt.sessionID }) else { return }
     session.respondAuthentication(prompt, responses: responses)
   }
-  #if os(macOS)
-    private var localShells: [UUID: LocalShellSession] = [:]
-    var selectedLocalShell: LocalShellSession? { localShells[selection] }
-  #endif
   @ObservationIgnored private let trustStore: HostTrustStore
   @ObservationIgnored private var nextOrdinal = 1
 
@@ -117,7 +103,6 @@ public final class WorkspaceState {
   init(library: HostLibrary, trustDefaults: UserDefaults) {
     trustStore = HostTrustStore(defaults: trustDefaults)
     self.library = library
-    cloudSync = CloudSyncService(library: library)
     #if os(macOS)
       mcp = MCPService(
         library: library, defaults: trustDefaults,
@@ -152,17 +137,16 @@ public final class WorkspaceState {
         library = try HostLibrary()
       }
       libraryErrorKey = nil
-      if let library {
-        cloudSync = CloudSyncService(library: library)
-        #if os(macOS)
+      #if os(macOS)
+        if let library {
           let isolated =
             ProcessInfo.processInfo.environment["CONNDOCK_UI_TESTING"] == "1"
             ? UserDefaults(suiteName: "ConnDock.UITesting") : nil
           mcp = MCPService(
             library: library, defaults: isolated ?? .standard,
             executor: MCPRemoteExecutor(trustStore: trustStore))
-        #endif
-      }
+        }
+      #endif
     } catch { libraryErrorKey = "storage.error.unavailable" }
   }
 
@@ -211,23 +195,22 @@ public final class WorkspaceState {
     guard tabs.contains(where: { $0.id == id }) else { return }
     selection = id
     #if os(macOS)
-      let view: NSView? = localShells[id]?.view ?? sessions[id]?.surface.view
+      let view: NSView? = sessions[id]?.surface.view
       if let view {
         let restore: () -> Void = { [weak self, weak view] in
           guard let self, let view, self.selection == id,
             self.tabs.contains(where: { $0.id == id }),
             !self.showNewHost, !self.showGroupEditor, self.trustPrompt == nil,
             self.authenticationPrompt == nil,
-            self.localShells[id]?.view === view || self.sessions[id]?.surface.view === view
+            self.sessions[id]?.surface.view === view
           else { return }
           view.window?.makeFirstResponder(view)
         }
         // SwiftUI may reparent a native surface after its layout task runs.
         // Keep the guarded request until the actual window attachment occurs.
         (view as? FocusedTerminalView)?.onWindowAttachment = restore
-        (view as? FocusedLocalTerminalView)?.onWindowAttachment = restore
         restore()
-      } else if sessions[id] == nil && localShells[id] == nil {
+      } else if sessions[id] == nil {
         NSApp.keyWindow?.makeFirstResponder(nil)
       }
     #else
@@ -239,30 +222,12 @@ public final class WorkspaceState {
     tabs.first(where: { $0.id == selection })
   }
 
-  public func openLocalTerminal() {
-    #if os(macOS)
-      if let existing = tabs.first(where: { $0.isLocal }) {
-        selection = existing.id
-        return
-      }
-      let tab = WorkspaceTab(id: UUID(), ordinal: nextOrdinal, isLocal: true)
-      nextOrdinal += 1
-      localShells[tab.id] = LocalShellSession()
-      localShells[tab.id]?.onFocus = { [weak self] in self?.focusTerminal(tab.id) }
-      tabs.append(tab)
-      selection = tab.id
-    #endif
-  }
-
   public func closeTab(_ id: UUID) {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
     let companion = terminalSplits.first(where: { $0.contains(id) })?.companion(of: id)
     terminalSplits.removeAll { $0.contains(id) }
     if let sessionID = sessions[id]?.id { removeTrustPrompt(for: sessionID) }
     sessions.removeValue(forKey: id)?.close()
-    #if os(macOS)
-      localShells.removeValue(forKey: id)?.close()
-    #endif
     tabs.remove(at: index)
     if tabs.isEmpty {
       let welcome = WorkspaceTab(id: UUID(), ordinal: 0)
@@ -276,18 +241,12 @@ public final class WorkspaceState {
   var selectedSession: TerminalSession? { sessions[selection] }
 
   var canFindTerminal: Bool {
-    #if os(macOS)
-      if localShells[selection] != nil { return true }
-    #endif
     guard let session = selectedSession, !session.connectionOptions.filesOnly else { return false }
     return session.isConnected || session.receivedBytes > 0
   }
 
   var terminalFindView: TerminalView? {
     guard terminalFindRequest != nil, canFindTerminal else { return nil }
-    #if os(macOS)
-      if let shell = localShells[selection] { return shell.view }
-    #endif
     return selectedSession?.surface.view
   }
 
@@ -300,10 +259,6 @@ public final class WorkspaceState {
     terminalFindRequest = nil
     activateTerminal(selection)
   }
-
-  #if os(macOS)
-    func localShell(for tabID: UUID) -> LocalShellSession? { localShells[tabID] }
-  #endif
 
   func connect(
     target: ConnectionTarget, authentication: AuthenticationRequest,
@@ -319,7 +274,6 @@ public final class WorkspaceState {
       operationErrorKey = "ssh.error.jumpFailed"
       return
     }
-    if selectedTab?.isLocal == true { addTerminal() }
     if let current = sessions[selection] {
       if current.isActive { addTerminal() } else { current.close() }
     }
@@ -389,6 +343,9 @@ public final class WorkspaceState {
   }
 
   func requestReconnect() {
+    guard openingHostID == nil, !isBackgrounded, !showNewHost,
+      selectedSession?.isActive != true
+    else { return }
     if let selectedHostID, selectedSession == nil {
       Task { await connectSavedHost(selectedHostID) }
       return
@@ -396,12 +353,18 @@ public final class WorkspaceState {
     if let session = selectedSession, let hostID = session.sourceHostID,
       let host = library?.host(hostID), host.target.hasSameIdentity(as: session.target)
     {
-      Task { await connectSavedHost(hostID, testOnly: session.isConnectionTest) }
+      let tab = selection
+      Task {
+        guard selection == tab else { return }
+        await connectSavedHost(
+          hostID, testOnly: session.isConnectionTest, replacingSessionID: session.id)
+      }
       return
     }
     editingHostID = nil
     reconnectTarget = selectedSession?.target
     reconnectOptions = selectedSession?.connectionOptions
+    editorTestOnly = selectedSession?.isConnectionTest ?? false
     showNewHost = true
   }
 
@@ -444,16 +407,27 @@ public final class WorkspaceState {
     editorTestOnly = false
   }
 
-  func connectSavedHost(_ id: UUID, newTab: Bool = false, testOnly: Bool = false) async {
+  func connectSavedHost(
+    _ id: UUID, newTab: Bool = false, testOnly: Bool = false, replacingSessionID: UUID? = nil
+  ) async {
     guard openingHostID == nil, !isBackgrounded else { return }
+    if let replacingSessionID {
+      guard selectedSession?.id == replacingSessionID, selectedSession?.isActive == false else {
+        return
+      }
+    }
     guard let library, let host = library.host(id) else {
       operationErrorKey = "storage.error.notFound"
       return
     }
     let target = host.target
+    if replacingSessionID != nil, selectedSession?.target.hasSameIdentity(as: target) != true {
+      operationErrorKey = "storage.error.conflict"
+      return
+    }
     let hostRevision = host.syncRevision
     let options = library.connectionOptions(for: id)
-    if !newTab && !testOnly,
+    if replacingSessionID == nil && !newTab && !testOnly,
       let active = sessions.first(where: {
         $0.value.sourceHostID == id && $0.value.target.hasSameIdentity(as: target)
           && $0.value.isActive && !$0.value.isConnectionTest
@@ -473,6 +447,7 @@ public final class WorkspaceState {
       guard selection == originatingTab, tabs.contains(where: { $0.id == originatingTab }) else {
         return
       }
+      if let replacingSessionID, selectedSession?.id != replacingSessionID { return }
       guard revision == applicationRevision, !isBackgrounded else {
         operationErrorKey = "ssh.error.backgroundCancelled"
         return
@@ -488,11 +463,13 @@ public final class WorkspaceState {
       }
       try await connectPrepared(
         target: target, authentication: authentication, sourceHostID: id,
-        testOnly: testOnly, options: options, newTab: newTab)
+        testOnly: testOnly, options: options, newTab: newTab, replacingSessionID: replacingSessionID
+      )
     } catch {
       guard selection == originatingTab, tabs.contains(where: { $0.id == originatingTab }) else {
         return
       }
+      if let replacingSessionID, selectedSession?.id != replacingSessionID { return }
       guard revision == applicationRevision, !isBackgrounded else {
         operationErrorKey = "ssh.error.backgroundCancelled"
         return
@@ -505,7 +482,7 @@ public final class WorkspaceState {
   func connectPrepared(
     target: ConnectionTarget, authentication: AuthenticationRequest,
     sourceHostID: UUID?, testOnly: Bool, options: HostConnectionOptions, newTab: Bool = false,
-    agentDirectory: URL? = nil
+    agentDirectory: URL? = nil, replacingSessionID: UUID? = nil
   ) async throws {
     let origin = selection
     let revision = applicationRevision
@@ -551,7 +528,10 @@ public final class WorkspaceState {
     }
     guard selection == origin, tabs.contains(where: { $0.id == origin }),
       revision == applicationRevision,
-      !isBackgrounded
+      !isBackgrounded,
+      replacingSessionID == nil
+        || (selectedSession?.id == replacingSessionID
+          && selectedSession?.isActive == false)
     else {
       jumpSession?.close()
       throw HostLibraryError.conflict

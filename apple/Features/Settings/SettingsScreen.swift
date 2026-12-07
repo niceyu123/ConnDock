@@ -2,7 +2,7 @@ import SSHCoreBridge
 import SwiftUI
 
 private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
-  case general, appearance, terminal, iCloud, security, mcp, about
+  case general, appearance, terminal, security, mcp, about
   var id: String { rawValue }
   var titleKey: String { "settings.\(rawValue)" }
   var symbol: String {
@@ -10,7 +10,6 @@ private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
     case .general: "gearshape"
     case .appearance: "circle.lefthalf.filled"
     case .terminal: "terminal"
-    case .iCloud: "icloud"
     case .security: "lock.shield"
     case .mcp: "point.3.connected.trianglepath.dotted"
     case .about: "info.circle"
@@ -204,8 +203,6 @@ public struct SettingsScreen: View {
       } footer: {
         Copy("settings.terminalDetail")
       }
-    case .iCloud:
-      CloudSyncSettings()
     case .security:
       Section {
         LabeledContent {
@@ -229,7 +226,6 @@ public struct SettingsScreen: View {
       Section {
         Copy("privacy.localDetail").fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("privacyLocalData")
-        Copy("privacy.cloudDetail").fixedSize(horizontal: false, vertical: true)
         Copy("privacy.filesDetail").fixedSize(horizontal: false, vertical: true)
       } header: {
         Copy("privacy.title")
@@ -238,8 +234,6 @@ public struct SettingsScreen: View {
         Copy("privacy.directDetail").fixedSize(horizontal: false, vertical: true)
         #if os(macOS)
           Copy("privacy.mcpDetail").fixedSize(horizontal: false, vertical: true)
-        #else
-          Copy("privacy.backgroundDetail").fixedSize(horizontal: false, vertical: true)
         #endif
       } header: {
         Copy("privacy.connections")

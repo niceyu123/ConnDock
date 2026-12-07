@@ -24,7 +24,7 @@ final class PhaseZeroUITests: XCTestCase {
     #endif
   }
 
-  private func launch(reset: Bool) {
+  private func launch(reset: Bool, placeOnPrimaryDisplay: Bool = true) {
     continueAfterFailure = false
     app.launchEnvironment["CONNDOCK_UI_TESTING"] = "1"
     app.launchEnvironment["CONNDOCK_RESET_PREFERENCES"] = reset ? "1" : "0"
@@ -37,7 +37,7 @@ final class PhaseZeroUITests: XCTestCase {
     app.launch()
     app.activate()
     #if os(macOS)
-      placeWindowOnPrimaryDisplay()
+      if placeOnPrimaryDisplay { placeWindowOnPrimaryDisplay() }
     #endif
   }
 
@@ -241,7 +241,7 @@ final class PhaseZeroUITests: XCTestCase {
   func testLanguageAppearancePersistenceAndScreenshots() {
     launch(reset: true)
     #if os(macOS)
-      XCTAssertTrue(app.buttons["sidebarNewHost"].waitForExistence(timeout: 5))
+      XCTAssertTrue(sidebarCreateMenu.waitForExistence(timeout: 5))
       XCTAssertTrue(visibleText("未连接").exists)
     #else
       XCTAssertTrue(app.staticTexts["服务器"].firstMatch.waitForExistence(timeout: 5))
@@ -293,38 +293,29 @@ final class PhaseZeroUITests: XCTestCase {
     #endif
   }
 
-  func testCloudSyncSettingsStayLocalWithoutSigningAndSupportBothThemes() {
+  func testSettingsOfferLocalBackupWithoutCloudSync() {
     launch(reset: true)
     openSettings(chinese: true)
-    choose("appearancePicker", "浅色")
-    showSettingsCategory("iCloud")
-    let toggle = app.descendants(matching: .any)["cloudSyncToggle"].firstMatch
-    XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-    XCTAssertFalse(toggle.isEnabled)
-    XCTAssertTrue(visibleText("密码和私钥").exists)
-    capture("phase4-zh-light-cloud-settings")
-    choose("languagePicker", "English")
-    choose("appearancePicker", "Dark")
-    showSettingsCategory("iCloud")
-    XCTAssertTrue(visibleText("Passwords and private keys").waitForExistence(timeout: 5))
-    XCTAssertFalse(app.descendants(matching: .any)["cloudSyncToggle"].firstMatch.isEnabled)
-    capture("phase4-en-dark-cloud-settings")
-    closeSettings(chinese: false)
+    let cloudCategory = app.descendants(matching: .any)["settingsCategory.iCloud"].firstMatch
+    XCTAssertFalse(cloudCategory.exists)
+    showSettingsCategory("general")
+    XCTAssertTrue(app.buttons["exportConfiguration"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["exportConfiguration"].isEnabled)
+    XCTAssertTrue(app.buttons["importConfiguration"].isEnabled)
   }
 
   func testNavigationDoesNotCreateFakeConnections() {
     launch(reset: true)
+    XCTAssertFalse(app.buttons["headerLocalTerminal"].exists)
+    XCTAssertFalse(app.buttons["terminalOpenLocal"].exists)
     #if os(macOS)
       app.buttons["newTerminalTab"].click()
       app.buttons["newTerminalTab"].click()
       XCTAssertTrue(visibleText("未连接").exists)
-      let groups = app.buttons["hostGroupsDisclosure"]
-      press(groups)
-      press(app.buttons["newHostGroup"])
+      openNewGroup(chinese: true)
       XCTAssertTrue(app.textFields["groupName"].waitForExistence(timeout: 5))
       press(app.buttons["取消"])
-      press(groups)
-      app.buttons["sidebarNewHost"].click()
+      openDesktopCreationItem()
     #else
       if platformName == "ipad" {
         app.buttons["sidebarNewHost"].tap()
@@ -350,7 +341,7 @@ final class PhaseZeroUITests: XCTestCase {
     capture("phase2-zh-light-group-form")
     press(app.buttons["groupSave"])
     #if os(macOS)
-      press(app.buttons["sidebarNewHost"])
+      openDesktopCreationItem()
     #else
       press(app.buttons[platformName == "ipad" ? "sidebarNewHost" : "phoneNewHost"])
     #endif
@@ -364,6 +355,11 @@ final class PhaseZeroUITests: XCTestCase {
       press(field)
       field.typeText(value)
     }
+    #if os(macOS)
+      press(app.buttons["hostOrganizationOptions"])
+      press(app.descendants(matching: .any)["hostGroupPicker"].firstMatch)
+      app.menuItems["Persistence Group"].click()
+    #endif
     if ProcessInfo.processInfo.environment["CONNDOCK_UI_DIAGNOSTICS"] == "1" {
       let hierarchy = XCTAttachment(string: app.debugDescription)
       hierarchy.name = "SavedHostForm-Accessibility"
@@ -375,6 +371,32 @@ final class PhaseZeroUITests: XCTestCase {
     capture("phase2-zh-light-host-form")
     press(app.buttons["connectionSave"])
     XCTAssertTrue(visibleText("Persistence Validation").waitForExistence(timeout: 5))
+    #if os(macOS)
+      let group = app.buttons["Persistence Group"]
+      let host = app.buttons.matching(
+        NSPredicate(format: "identifier BEGINSWITH %@", "savedHost.")
+      ).firstMatch
+      XCTAssertTrue(group.exists)
+      XCTAssertTrue(host.exists)
+      press(group)
+      XCTAssertFalse(host.exists)
+      press(group)
+      XCTAssertTrue(host.exists)
+      host.rightClick()
+      app.menuItems["收藏"].click()
+      let favorites = app.buttons["sidebarFavorites"]
+      XCTAssertTrue(favorites.waitForExistence(timeout: 5))
+      let favoriteHost = app.buttons.matching(
+        NSPredicate(format: "identifier BEGINSWITH %@", "favoriteHost.")
+      ).firstMatch
+      capture("phase2-zh-light-favorites")
+      XCTAssertTrue(favoriteHost.waitForExistence(timeout: 5))
+      press(favorites)
+      XCTAssertFalse(favoriteHost.exists)
+      XCTAssertTrue(host.exists)
+      press(favorites)
+      XCTAssertTrue(favoriteHost.exists)
+    #endif
     capture("phase2-zh-light-saved-hosts")
     app.terminate()
     launch(reset: false)
@@ -387,7 +409,7 @@ final class PhaseZeroUITests: XCTestCase {
     XCTAssertTrue(visibleText("Persistence Validation").exists)
     capture("phase2-en-dark-saved-hosts")
     #if os(macOS)
-      press(app.buttons["sidebarNewHost"])
+      openDesktopCreationItem()
     #else
       press(app.buttons[platformName == "ipad" ? "sidebarNewHost" : "phoneNewHost"])
     #endif
@@ -398,17 +420,55 @@ final class PhaseZeroUITests: XCTestCase {
     XCTAssertTrue(app.textFields["groupName"].waitForExistence(timeout: 5))
     capture("phase2-en-dark-group-form")
     press(app.buttons["Cancel"])
+    #if os(macOS)
+      group.rightClick()
+      app.menuItems["Rename Group"].click()
+      XCTAssertTrue(groupName.waitForExistence(timeout: 5))
+      press(groupName)
+      groupName.typeKey("a", modifierFlags: .command)
+      groupName.typeText("Renamed Group")
+      press(app.buttons["groupSave"])
+
+      let renamed = app.buttons["Renamed Group"]
+      XCTAssertTrue(renamed.waitForExistence(timeout: 5))
+      renamed.rightClick()
+      app.windows["workspace"].menuItems["Delete"].click()
+      let confirmDelete = app.buttons["Delete"]
+      XCTAssertTrue(confirmDelete.waitForExistence(timeout: 5))
+      press(confirmDelete)
+      XCTAssertFalse(renamed.exists)
+      XCTAssertTrue(host.exists)
+    #endif
   }
 
+  #if os(macOS)
+    private var sidebarCreateMenu: XCUIElement {
+      app.descendants(matching: .any)["sidebarCreateMenu"].firstMatch
+    }
+
+    private func openDesktopCreationItem(
+      _ identifier: String = "sidebarNewHost", expectedTitle: String? = nil
+    ) {
+      XCTAssertTrue(sidebarCreateMenu.waitForExistence(timeout: 5))
+      press(sidebarCreateMenu)
+      let item = sidebarCreateMenu.menuItems[identifier]
+      XCTAssertTrue(item.waitForExistence(timeout: 5))
+      if let expectedTitle { XCTAssertTrue(sidebarCreateMenu.menuItems[expectedTitle].exists) }
+      item.click()
+    }
+  #endif
+
   private func openNewGroup(chinese: Bool) {
-    #if os(iOS)
+    #if os(macOS)
+      openDesktopCreationItem("newHostGroup", expectedTitle: chinese ? "新建分组" : "New Group")
+    #else
       if platformName == "iphone" {
         press(app.buttons["phoneGroups"])
         press(app.buttons[chinese ? "新建分组" : "New Group"])
         return
       }
+      press(app.buttons["newHostGroup"])
     #endif
-    press(app.buttons["newHostGroup"])
   }
 
   func testSystemAppearanceFollowsDevice() {
@@ -474,6 +534,66 @@ final class PhaseZeroUITests: XCTestCase {
   }
 
   #if os(macOS)
+    func testSavedHostWithoutPasswordExplainsWhyItPromptsAgain() {
+      launch(reset: true)
+      openDesktopCreationItem()
+      let hint = app.staticTexts["connectionPasswordReconnectHint"]
+      XCTAssertFalse(hint.exists)
+      let remember = app.descendants(matching: .any)["rememberCredentialToggle"].firstMatch
+      XCTAssertTrue(remember.exists)
+      XCTAssertTrue(visibleText("记住凭据").exists)
+      XCTAssertEqual(String(describing: remember.value ?? ""), "1")
+      press(remember)
+      XCTAssertEqual(String(describing: remember.value ?? ""), "0")
+      for (identifier, value) in [
+        ("connectionName", "No Password Fixture"),
+        ("connectionHost", "example.invalid"),
+        ("connectionUsername", "tester"),
+      ] {
+        let field = app.textFields[identifier]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        press(field)
+        field.typeText(value)
+      }
+      press(app.buttons["connectionSave"])
+      let host = app.buttons.matching(
+        NSPredicate(format: "identifier BEGINSWITH %@", "savedHost.")
+      ).firstMatch
+      XCTAssertTrue(host.waitForExistence(timeout: 5))
+      host.doubleClick()
+      XCTAssertTrue(hint.waitForExistence(timeout: 5))
+      XCTAssertTrue(remember.exists)
+      XCTAssertEqual(String(describing: remember.value ?? ""), "1")
+      XCTAssertFalse(app.buttons["connectionConnect"].isEnabled)
+    }
+
+    func testNewConnectionPasswordCanBeRevealedAndHidden() {
+      launch(reset: true)
+      openDesktopCreationItem()
+      let masked = app.secureTextFields["connectionPassword"]
+      let revealed = app.textFields["connectionPassword"]
+      let visibility = app.buttons["connectionPasswordVisibility"]
+      XCTAssertTrue(masked.waitForExistence(timeout: 5))
+      XCTAssertEqual(visibility.label, "显示密码")
+      let sample = "fixture-only"
+      press(masked)
+      masked.typeText(sample)
+      press(visibility)
+      XCTAssertTrue(revealed.waitForExistence(timeout: 5))
+      XCTAssertTrue((revealed.value as? String) == sample)
+      XCTAssertEqual(visibility.label, "隐藏密码")
+      press(visibility)
+      XCTAssertTrue(masked.waitForExistence(timeout: 5))
+      XCTAssertFalse(revealed.exists)
+      press(visibility)
+      XCTAssertTrue(revealed.waitForExistence(timeout: 5))
+      XCTAssertTrue((revealed.value as? String) == sample)
+      press(app.buttons["取消"])
+      openDesktopCreationItem()
+      XCTAssertTrue(masked.waitForExistence(timeout: 5))
+      XCTAssertEqual(visibility.label, "显示密码")
+    }
+
     private struct SSHUIConfiguration: Decodable {
       let host: String
       let port: UInt16
@@ -499,7 +619,7 @@ final class PhaseZeroUITests: XCTestCase {
       let fingerprint = try XCTUnwrap(configuration.agentFingerprint)
       guard configuration.host == "127.0.0.1" else { throw SSHUIError.invalidConfiguration }
       launch(reset: true)
-      press(app.buttons["sidebarNewHost"])
+      openDesktopCreationItem()
       for (identifier, value) in [
         ("connectionName", "Agent Fixture"), ("connectionHost", configuration.host),
         ("connectionPort", String(configuration.port)),
@@ -513,6 +633,7 @@ final class PhaseZeroUITests: XCTestCase {
       }
       // Set this before the longer Agent setup section moves it below the
       // macOS sheet viewport. It stays selected when the auth form changes.
+      press(app.buttons["advancedConnectionOptions"])
       let filesOnly = app.descendants(matching: .any)["connectionFilesOnly"].firstMatch
       press(filesOnly)
       XCTAssertEqual(String(describing: filesOnly.value ?? ""), "1")
@@ -574,11 +695,11 @@ final class PhaseZeroUITests: XCTestCase {
         FileManager.default.fileExists(atPath: configuration.privateKeyPath),
         FileManager.default.fileExists(atPath: configuration.workingDirectory)
       else { throw SSHUIError.invalidConfiguration }
-      launch(reset: true)
+      launch(reset: true, placeOnPrimaryDisplay: false)
       openSettings(chinese: true)
       choose("appearancePicker", "浅色")
       closeSettings(chinese: true)
-      press(app.buttons["sidebarNewHost"])
+      openDesktopCreationItem()
       for (identifier, value) in [
         ("connectionName", "OpenSSH UI Validation"), ("connectionHost", configuration.host),
         ("connectionPort", String(configuration.port)),
@@ -637,8 +758,22 @@ final class PhaseZeroUITests: XCTestCase {
       choose("appearancePicker", "Dark")
       closeSettings(chinese: false)
       XCTAssertTrue(visibleText("Connected").waitForExistence(timeout: 5))
-      sendSSHUICommand(configuration: configuration, scheme: "dark", marker: "ui-dark-ready")
+      sendSSHUICommand(
+        configuration: configuration, scheme: "dark", marker: "ui-dark-ready", usingCommandBar: true
+      )
       capture("\(phase)-en-dark-ssh-ui")
+      let command = app.textFields["terminalCommandInput"]
+      press(command)
+      command.typeText("exit")
+      command.typeKey(.return, modifierFlags: [])
+      let reconnect = app.buttons["terminalReconnect"]
+      XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
+      XCTAssertFalse(command.isEnabled)
+      press(reconnect)
+      XCTAssertTrue(visibleText("Connected").waitForExistence(timeout: 10))
+      sendSSHUICommand(
+        configuration: configuration, scheme: "dark", marker: "ui-reconnected-ready",
+        usingCommandBar: true)
       press(app.buttons["terminalDisconnect"])
       XCTAssertTrue(visibleText("Disconnected").waitForExistence(timeout: 10))
     }
@@ -661,6 +796,32 @@ final class PhaseZeroUITests: XCTestCase {
           && (currentPath.label == configuration.workingDirectory
             || (currentPath.value as? String) == configuration.workingDirectory)
       }
+      press(app.buttons["sftp.editPath"])
+      let pathField = app.textFields["sftp.pathField"]
+      XCTAssertTrue(pathField.waitForExistence(timeout: 5))
+      pathField.click()
+      app.typeKey("a", modifierFlags: .command)
+      pathField.typeText("missing-\(UUID().uuidString)")
+      press(app.buttons["sftp.pathSubmit"])
+      XCTAssertTrue(
+        app.descendants(matching: .any)["sftp.error"].firstMatch.waitForExistence(timeout: 5))
+      XCTAssertEqual(
+        currentPath.value as? String ?? currentPath.label, configuration.workingDirectory)
+      press(app.buttons["sftp.editPath"])
+      pathField.click()
+      app.typeKey("a", modifierFlags: .command)
+      pathField.typeText(".")
+      app.typeKey(.return, modifierFlags: [])
+      let createDirectory = app.buttons["sftp.newDirectory"]
+      waitForUI { !pathField.exists && createDirectory.isEnabled }
+      press(app.buttons["sftp.filterToggle"])
+      let filter = app.textFields["sftp.filterField"]
+      XCTAssertTrue(filter.waitForExistence(timeout: 5))
+      press(filter)
+      filter.typeText("readme")
+      XCTAssertTrue(app.descendants(matching: .any)["sftp.entry.README.txt"].firstMatch.exists)
+      XCTAssertFalse(link.exists)
+      press(app.buttons["sftp.filterToggle"])
       if configuration.expectLinux != false {
         XCTAssertTrue(
           app.descendants(matching: .any)["monitor.value.cpu"].firstMatch.waitForExistence(
@@ -781,19 +942,29 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertEqual(result, .completed)
     }
 
-    private func sendSSHUICommand(configuration: SSHUIConfiguration, scheme: String, marker: String)
-    {
+    private func sendSSHUICommand(
+      configuration: SSHUIConfiguration, scheme: String, marker: String,
+      usingCommandBar: Bool = false
+    ) {
       // SwiftUI folds the native view into the canvas and supplies its final AX identifier.
       let canvas = app.textViews["terminalCanvas.\(scheme)"]
       XCTAssertTrue(canvas.waitForExistence(timeout: 5))
       XCTAssertTrue(canvas.isEnabled)
-      press(canvas)
       let directory = configuration.workingDirectory.replacingOccurrences(of: "'", with: "'\\''")
       // The marker is written by the remote shell on the loopback SSH service,
       // proving that keyboard input traversed the actual UI/PTY/network path.
-      app.typeText(
-        "stty -echo; cd '\(directory)'; printf '\\033[32mConnDock \\344\\270\\255\\346\\226\\207 \\360\\237\\231\\202\\033[0m\\n'; pwd; ls -la; touch '\(marker)'\n"
-      )
+      let input =
+        "stty -echo; cd '\(directory)'; printf '\\033[32mConnDock \\344\\270\\255\\346\\226\\207 \\360\\237\\231\\202\\033[0m\\n'; pwd; ls -la; touch '\(marker)'"
+      if usingCommandBar {
+        let command = app.textFields["terminalCommandInput"]
+        XCTAssertTrue(command.waitForExistence(timeout: 5))
+        press(command)
+        command.typeText(input)
+        press(app.buttons["terminalCommandSend"])
+      } else {
+        press(canvas)
+        app.typeText(input + "\n")
+      }
       let markerPath = URL(fileURLWithPath: configuration.workingDirectory).appendingPathComponent(
         marker
       ).path
@@ -805,6 +976,54 @@ final class PhaseZeroUITests: XCTestCase {
     }
 
     private enum SSHUIError: Error { case invalidConfiguration }
+
+    func testEnglishNewConnectionFitsNarrowSidebar() {
+      launch(reset: true)
+      openSettings(chinese: true)
+      choose("languagePicker", "English")
+      closeSettings(chinese: false)
+
+      let divider = app.descendants(matching: .any)["layout.resizeSidebar"].firstMatch
+      XCTAssertTrue(divider.waitForExistence(timeout: 5))
+      let start = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      start.click(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -40, dy: 0)))
+      XCTAssertEqual(divider.value as? String, "200")
+
+      let search = app.textFields["hostSearch"]
+      XCTAssertEqual(search.placeholderValue, "Search")
+      XCTAssertLessThanOrEqual(sidebarCreateMenu.frame.width, 36)
+      XCTAssertTrue(app.buttons["importSSHConfig"].isHittable)
+      XCTAssertTrue(app.buttons["openSettings"].isHittable)
+      XCTAssertFalse(app.buttons["sidebarFavorites"].exists)
+      XCTAssertFalse(app.buttons["filter.recent"].exists)
+      capture("en-narrow-sidebar")
+      openDesktopCreationItem(expectedTitle: "New Connection")
+      XCTAssertTrue(app.textFields["connectionHost"].waitForExistence(timeout: 5))
+    }
+
+    func testSidebarSearchAndCreationShortcuts() {
+      launch(reset: true)
+      let list = app.scrollViews["savedHostList"]
+      XCTAssertTrue(list.waitForExistence(timeout: 5))
+      list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).rightClick()
+      let newGroup = app.menuItems["新建分组"]
+      XCTAssertTrue(newGroup.waitForExistence(timeout: 5))
+      XCTAssertTrue(app.menuItems["新建连接"].exists)
+      newGroup.click()
+      XCTAssertTrue(app.textFields["groupName"].waitForExistence(timeout: 5))
+      press(app.buttons["取消"])
+
+      let toggle = app.buttons["toggleSidebar"]
+      press(toggle)
+      let search = app.textFields["hostSearch"]
+      XCTAssertFalse(search.exists)
+      app.typeKey("k", modifierFlags: .command)
+      XCTAssertTrue(search.waitForExistence(timeout: 5))
+      app.typeText("fixture")
+      XCTAssertEqual(search.value as? String, "fixture")
+      app.typeKey("n", modifierFlags: .command)
+      XCTAssertTrue(app.textFields["connectionHost"].waitForExistence(timeout: 5))
+    }
 
     func testLayoutResizeAndVisibilityPersist() {
       launch(reset: true)

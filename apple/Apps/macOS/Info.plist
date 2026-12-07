@@ -27,12 +27,6 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ConnDockBuildConfiguration</key>
 	<string>$(CONFIGURATION)</string>
-	<key>ConnDockCloudKitContainer</key>
-	<string>iCloud.com.ruohai.conndock</string>
-	<key>ConnDockCloudKitEnabled</key>
-	<string>$(CONNDOCK_CLOUDKIT_ENABLED)</string>
-	<key>ConnDockCloudKitTeam</key>
-	<string>86HC8YA388</string>
 	<key>ConnDockMCPUseAppGroup</key>
 	<string>$(CONNDOCK_MCP_USE_APP_GROUP)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>

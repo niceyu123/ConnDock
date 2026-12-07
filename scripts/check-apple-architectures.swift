@@ -31,7 +31,7 @@ func check(_ binary: URL) throws {
     "Unsupported binary architecture: \(binary.lastPathComponent) (\(architectures))")
   print("PASS arm64 only: \(binary.path)")
 }
-require(libraries.count == 3, "Expected only macOS arm64, iOS arm64 and iOS Simulator arm64 slices")
+require(libraries.count == 1, "Expected one macOS arm64 slice")
 var platforms: Set<String> = []
 for library in libraries {
   let identifier = library["LibraryIdentifier"] as! String
@@ -46,6 +46,6 @@ for library in libraries {
       library["LibraryPath"] as! String))
 }
 require(
-  platforms == ["macos-device", "ios-device", "ios-simulator"], "Unexpected XCFramework platforms")
+  platforms == ["macos-device"], "Unexpected XCFramework platforms")
 for path in CommandLine.arguments.dropFirst() { try check(URL(fileURLWithPath: path)) }
 print("Intel / Universal macOS artifacts are not supported.")

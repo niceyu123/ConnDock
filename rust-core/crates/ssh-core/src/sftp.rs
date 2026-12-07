@@ -154,7 +154,46 @@ pub struct RemoteEntry {
     pub size: Option<u64>,
     pub modified_seconds: Option<u32>,
     pub permissions: Option<u32>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub owner_name: Option<String>,
+    pub group_name: Option<String>,
 }
+// Some SFTP v3 servers include display names in a Unix-style longname.
+fn directory_owner_names(longname: &str) -> (Option<String>, Option<String>) {
+    let mut fields = longname.split_whitespace();
+    let Some(mode) = fields.next() else {
+        return (None, None);
+    };
+    let mode = mode.as_bytes();
+    if mode.len() != 10
+        || !b"-dlbcps".contains(&mode[0])
+        || !mode[1..].iter().all(|byte| b"rwxstST-".contains(byte))
+        || fields
+            .next()
+            .and_then(|field| field.parse::<u64>().ok())
+            .is_none()
+    {
+        return (None, None);
+    }
+    let user = fields.next();
+    let group = fields.next();
+    if fields
+        .next()
+        .and_then(|field| field.parse::<u64>().ok())
+        .is_none()
+    {
+        return (None, None);
+    }
+    let display_name = |field: &str| {
+        (field.len() <= 128
+            && !field.chars().any(char::is_control)
+            && !field.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| field.to_owned())
+    };
+    (user.and_then(display_name), group.and_then(display_name))
+}
+
 #[derive(Clone, Debug)]
 pub struct RemoteDirectory {
     pub path: String,
@@ -508,12 +547,18 @@ impl SftpClient {
                                     FileType::Symlink => RemoteFileKind::Symlink,
                                     FileType::Other => RemoteFileKind::Other,
                                 };
+                                let (owner_name, group_name) =
+                                    directory_owner_names(&file.longname);
                                 entries.push(RemoteEntry {
                                     name: file.filename,
                                     kind,
                                     size: file.attrs.size,
                                     modified_seconds: file.attrs.mtime,
                                     permissions: file.attrs.permissions,
+                                    uid: file.attrs.uid,
+                                    gid: file.attrs.gid,
+                                    owner_name,
+                                    group_name,
                                 });
                             }
                         }

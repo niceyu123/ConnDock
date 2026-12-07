@@ -16,7 +16,6 @@ struct ConnDockApp: App {
     .onChange(of: scenePhase, initial: true) { _, phase in
       if phase == .background { workspace.setApplicationBackgrounded(true) }
       if phase == .active { workspace.setApplicationBackgrounded(false) }
-      workspace.setApplicationActive(phase == .active)
     }
   }
 }

@@ -9,7 +9,6 @@ options:
   knownRegions: [zh-Hans, en, Base]
   deploymentTarget:
     macOS: '14.0'
-    iOS: '17.0'
   createIntermediateGroups: true
 settings:
   base:
@@ -19,21 +18,15 @@ settings:
     EXCLUDED_ARCHS: x86_64
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: 86HC8YA388
-    CONNDOCK_CLOUDKIT_ENABLED: YES
-    CONNDOCK_CLOUDKIT_ENVIRONMENT: Development
     MARKETING_VERSION: 0.1.1
     CURRENT_PROJECT_VERSION: 1
     GENERATE_INFOPLIST_FILE: YES
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
-    'EXCLUDED_ARCHS[sdk=iphonesimulator*]': x86_64
   configs:
-    Release:
-      CONNDOCK_CLOUDKIT_ENVIRONMENT: Production
     Local:
       DEVELOPMENT_TEAM: ''
       CODE_SIGN_IDENTITY: '-'
-      CONNDOCK_CLOUDKIT_ENABLED: NO
 packages:
   ConnDockKit:
     path: .
@@ -44,6 +37,7 @@ packages:
     exactVersion: 1.19.0
 targets:
   ConnDock-macOS:
+    productName: ConnDock
     type: application
     platform: macOS
     sources:
@@ -89,67 +83,14 @@ targets:
         CFBundleLocalizations: [zh-Hans, en]
         ConnDockBuildConfiguration: '$(CONFIGURATION)'
         NSLocalNetworkUsageDescription: NSLocalNetworkUsageDescription
-        ConnDockCloudKitEnabled: '$(CONNDOCK_CLOUDKIT_ENABLED)'
-        ConnDockCloudKitContainer: iCloud.com.ruohai.conndock
-        ConnDockCloudKitTeam: 86HC8YA388
         LSApplicationCategoryType: public.app-category.developer-tools
         ConnDockMCPUseAppGroup: '$(CONNDOCK_MCP_USE_APP_GROUP)'
-  ConnDock-iOS:
-    type: application
-    platform: iOS
-    sources:
-      - path: Apps/iOS
-      - path: Privacy/PrivacyInfo.xcprivacy
-        buildPhase: resources
-      - path: Generated/PermissionLocalizations
-        buildPhase: resources
-    dependencies:
-      - package: ConnDockKit
-    settings:
-      base:
-        PRODUCT_NAME: ConnDock
-        PRODUCT_MODULE_NAME: ConnDock
-        EXECUTABLE_NAME: ConnDock
-        PRODUCT_BUNDLE_IDENTIFIER: com.ruohai.conndock
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        TARGETED_DEVICE_FAMILY: '1,2'
-        SUPPORTS_MACCATALYST: NO
-        CODE_SIGN_ENTITLEMENTS: Apps/iOS/ConnDock.entitlements
-      configs:
-        Local:
-          PRODUCT_BUNDLE_IDENTIFIER: local.SSHClient.iOS
-          CODE_SIGN_ENTITLEMENTS: Apps/iOS/ConnDock-Local.entitlements
-    info:
-      path: Apps/iOS/Info.plist
-      properties:
-        CFBundleDisplayName: ConnDock
-        CFBundleName: ConnDock
-        CFBundleShortVersionString: '$(MARKETING_VERSION)'
-        CFBundleVersion: '$(CURRENT_PROJECT_VERSION)'
-        ITSAppUsesNonExemptEncryption: false
-        CFBundleDevelopmentRegion: zh-Hans
-        CFBundleLocalizations: [zh-Hans, en]
-        ConnDockBuildConfiguration: '$(CONFIGURATION)'
-        NSLocalNetworkUsageDescription: NSLocalNetworkUsageDescription
-        ConnDockCloudKitEnabled: '$(CONNDOCK_CLOUDKIT_ENABLED)'
-        ConnDockCloudKitContainer: iCloud.com.ruohai.conndock
-        ConnDockCloudKitTeam: 86HC8YA388
-        UILaunchScreen: {}
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
-        UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
   ConnDockTests-macOS:
     type: bundle.unit-test
     platform: macOS
-    sources: [Tests]
+    sources:
+      - path: Tests
+        excludes: [UIKitThemeTests.swift]
     dependencies:
       - target: ConnDock-macOS
       - package: ConnDockKit
@@ -163,23 +104,6 @@ targets:
       configs:
         Local:
           PRODUCT_BUNDLE_IDENTIFIER: local.SSHClient.macOS.tests
-  ConnDockTests-iOS:
-    type: bundle.unit-test
-    platform: iOS
-    sources: [Tests]
-    dependencies:
-      - target: ConnDock-iOS
-      - package: ConnDockKit
-      - package: SSHCoreBridge
-      - package: SwiftTerm
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.ruohai.conndock.iOS.tests
-        TEST_HOST: '$(BUILT_PRODUCTS_DIR)/ConnDock.app/ConnDock'
-        BUNDLE_LOADER: '$(TEST_HOST)'
-      configs:
-        Local:
-          PRODUCT_BUNDLE_IDENTIFIER: local.SSHClient.iOS.tests
   ConnDockUITests-macOS:
     type: bundle.ui-testing
     platform: macOS
@@ -192,18 +116,6 @@ targets:
       configs:
         Local:
           PRODUCT_BUNDLE_IDENTIFIER: local.SSHClient.macOS.uitests
-  ConnDockUITests-iOS:
-    type: bundle.ui-testing
-    platform: iOS
-    sources: [UITests]
-    dependencies:
-      - target: ConnDock-iOS
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.ruohai.conndock.iOS.uitests
-      configs:
-        Local:
-          PRODUCT_BUNDLE_IDENTIFIER: local.SSHClient.iOS.uitests
 schemes:
   ConnDock-macOS:
     build:
@@ -211,15 +123,6 @@ schemes:
         ConnDock-macOS: all
     test:
       targets: [ConnDockTests-macOS, ConnDockUITests-macOS]
-      gatherCoverageData: true
-      captureScreenshotsAutomatically: false
-      preferredScreenCaptureFormat: screenshots
-  ConnDock-iOS:
-    build:
-      targets:
-        ConnDock-iOS: all
-    test:
-      targets: [ConnDockTests-iOS, ConnDockUITests-iOS]
       gatherCoverageData: true
       captureScreenshotsAutomatically: false
       preferredScreenCaptureFormat: screenshots
