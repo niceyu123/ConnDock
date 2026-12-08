@@ -750,13 +750,24 @@ async fn run(
                 let key =
                     keys::decode_secret_key(&private_key, passphrase.as_ref().map(|p| p.as_str()))
                         .map_err(|_| ErrorCode::InvalidPrivateKey)?;
-                if key.algorithm() != keys::Algorithm::Ed25519 {
-                    return Err(ErrorCode::UnsupportedPrivateKey);
-                }
+                let hash = match key.algorithm() {
+                    keys::Algorithm::Ed25519 | keys::Algorithm::Ecdsa { .. } => None,
+                    keys::Algorithm::Rsa { .. } => {
+                        let negotiated = handle
+                            .best_supported_rsa_hash()
+                            .await
+                            .ok()
+                            .flatten()
+                            .flatten()
+                            .unwrap_or(keys::HashAlg::Sha512);
+                        Some(negotiated)
+                    }
+                    _ => return Err(ErrorCode::UnsupportedPrivateKey),
+                };
                 handle
                     .authenticate_publickey(
                         &options.username,
-                        keys::PrivateKeyWithHashAlg::new(Arc::new(key), None),
+                        keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash),
                     )
                     .await
                     .map_err(|_| ErrorCode::ConnectionLost)
@@ -779,7 +790,7 @@ async fn run(
     let authenticated = if result.success() {
         true
     } else if options.allow_interactive
-        && matches!(result, client::AuthResult::Failure { partial_success: true, ref remaining_methods } if remaining_methods.contains(&russh::MethodKind::KeyboardInteractive))
+        && matches!(result, client::AuthResult::Failure { ref remaining_methods, .. } if remaining_methods.contains(&russh::MethodKind::KeyboardInteractive))
     {
         authenticate_interactive(&mut handle, &options, &control, &events).await?
     } else {
@@ -999,6 +1010,16 @@ async fn authenticate_interactive(
                     || prompts.iter().any(|p| p.prompt.len() > 4096)
                 {
                     return Err(ErrorCode::AuthenticationFailed);
+                }
+                if prompts.is_empty() && name.trim().is_empty() && instructions.trim().is_empty() {
+                    response = timed(options.timeout, async {
+                        handle
+                            .authenticate_keyboard_interactive_respond(Vec::new())
+                            .await
+                            .map_err(|_| ErrorCode::ConnectionLost)
+                    })
+                    .await?;
+                    continue;
                 }
                 let (tx, rx) = oneshot::channel();
                 *lock(&control.auth_reply) = Some(PendingAuthentication {

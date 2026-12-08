@@ -25,7 +25,10 @@ final class ServerMonitorModel {
   @ObservationIgnored private var collector: RemoteMonitor?
   @ObservationIgnored private var task: Task<Void, Never>?
 
-  init(connection: SshConnection) { self.connection = connection }
+  init(connection: SshConnection, pausedByDefault: Bool = false) {
+    self.connection = connection
+    self.isPaused = pausedByDefault
+  }
 
   func setConnected(_ connected: Bool) {
     self.connected = connected

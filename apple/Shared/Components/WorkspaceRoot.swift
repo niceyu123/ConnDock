@@ -30,6 +30,11 @@ public struct WorkspaceRoot: View {
         testOnly: workspace.editorTestOnly, persistenceAvailable: workspace.library != nil,
         connectionOptions: workspace.reconnectOptions)
     }
+    .sheet(isPresented: $workspace.showQuickConnect) {
+      #if os(macOS)
+        QuickConnectSheet()
+      #endif
+    }
     .sheet(
       isPresented: $workspace.showGroupEditor,
       onDismiss: {
@@ -158,6 +163,19 @@ public struct WorkspaceRoot: View {
 
             // 顶栏右侧工具区
             HStack(spacing: 4) {
+              Button {
+                workspace.showQuickConnect = true
+              } label: {
+                Image(systemName: "bolt.horizontal")
+                  .font(.system(size: 13))
+                  .foregroundStyle(.secondary)
+                  .frame(width: 28, height: 28)
+              }
+              .buttonStyle(SidebarButtonStyle())
+              .accessibilityLabel(preferences.text("quickConnect.title"))
+              .help("\(preferences.text("quickConnect.title")) (⌘P)")
+              .accessibilityIdentifier("openQuickConnect")
+
               Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
                   preferences.inspectorVisible.toggle()
@@ -309,6 +327,9 @@ public struct WorkspaceRoot: View {
           preferences.sidebarVisible = true
           workspace.searchFocused = true
         }.keyboardShortcut("k")
+        Button(preferences.text("quickConnect.title")) {
+          workspace.showQuickConnect = true
+        }.keyboardShortcut("p")
         Button(preferences.text("action.newTerminal")) { workspace.addTerminal() }.keyboardShortcut(
           "t")
       }

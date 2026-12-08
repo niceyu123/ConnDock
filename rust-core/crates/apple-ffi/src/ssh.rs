@@ -278,6 +278,14 @@ impl SshConnection {
                 .await?,
         }))
     }
+    pub async fn start_socks5_forward(
+        &self,
+        local_port: u16,
+    ) -> Result<Arc<crate::LocalTunnel>, crate::RemoteFailure> {
+        Ok(Arc::new(crate::LocalTunnel {
+            inner: self.inner.start_socks5_forward(local_port).await?,
+        }))
+    }
 }
 
 #[uniffi::export]

@@ -434,3 +434,75 @@ async fn local_port_forward_relays_tcp_and_releases_port_on_stop() {
     finished(&session).await;
     echo_server.abort();
 }
+
+#[tokio::test]
+#[ignore = "requires isolated OpenSSH forwarding"]
+async fn socks5_dynamic_forward_relays_tcp_and_releases_port_on_stop() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let echo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = echo_listener.local_addr().unwrap().port();
+    let echo_server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = echo_listener.accept().await {
+            let mut buf = [0u8; 256];
+            if let Ok(n) = stream.read(&mut buf).await
+                && n > 0
+            {
+                let _ = stream.write_all(&buf[..n]).await;
+            }
+        }
+    });
+
+    let mut o = options();
+    o.mode = SessionMode::Transport;
+    let session = SshSession::start(o, key()).unwrap();
+    connected(&session).await;
+
+    let proxy = session.start_socks5_forward(0).await.unwrap();
+    let proxy_port = proxy.bound_port();
+    assert!(proxy_port > 0);
+
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", proxy_port))
+        .await
+        .unwrap();
+    // SOCKS5 greeting: version 5, 1 method (NO AUTH = 0x00)
+    client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+    let mut method_reply = [0u8; 2];
+    client.read_exact(&mut method_reply).await.unwrap();
+    assert_eq!(method_reply, [0x05, 0x00]);
+
+    // SOCKS5 CONNECT to IPv4 127.0.0.1:echo_port
+    let mut req = vec![0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
+    req.extend_from_slice(&echo_port.to_be_bytes());
+    client.write_all(&req).await.unwrap();
+    let mut connect_reply = [0u8; 10];
+    client.read_exact(&mut connect_reply).await.unwrap();
+    assert_eq!(connect_reply[0], 0x05);
+    assert_eq!(connect_reply[1], 0x00);
+
+    let payload = b"conndock-socks5-ok";
+    client.write_all(payload).await.unwrap();
+    let mut reply = vec![0u8; payload.len()];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(reply, payload);
+    drop(client);
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let stats = proxy.stats();
+    assert!(stats.total_connections >= 1);
+    assert_eq!(stats.bytes_sent, payload.len() as u64);
+    assert_eq!(stats.bytes_received, payload.len() as u64);
+
+    proxy.stop();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(!proxy.stats().is_active);
+    assert!(
+        tokio::net::TcpListener::bind(("127.0.0.1", proxy_port))
+            .await
+            .is_ok()
+    );
+
+    session.disconnect();
+    finished(&session).await;
+    echo_server.abort();
+}

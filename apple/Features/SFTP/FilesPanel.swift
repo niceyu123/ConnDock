@@ -107,7 +107,8 @@ struct FilesPanel: View {
         } else if let session = workspace.selectedSession, let model = session.files {
           if selected == "files" {
             RemoteFileBrowser(
-              model: model, target: session.target, terminalDirectory: session.remoteDirectory
+              model: model, target: session.target, terminalDirectory: session.remoteDirectory,
+              bastionMode: session.connectionOptions.bastionMode
             )
             .id(session.id)
             if let transfer = model.transfers.first(where: {
@@ -169,15 +170,24 @@ struct FilesPanel: View {
   }
 }
 
+private struct ChmodRequest: Identifiable {
+  let id = UUID()
+  let entry: RemoteFileEntry
+  let directory: String
+}
+
 private struct RemoteFileBrowser: View {
   @Environment(AppPreferences.self) private var preferences
+  @Environment(WorkspaceState.self) private var workspace
   @Environment(\.colorScheme) private var scheme
   @Bindable var model: RemoteFilesModel
   let target: ConnectionTarget
   var terminalDirectory: String? = nil
+  var bastionMode = false
   @State private var showNameEditor = false
   @State private var editingEntry: RemoteFileEntry?
   @State private var editRequest: RemoteEditRequest?
+  @State private var chmodRequest: ChmodRequest?
   @State private var deletingEntry: RemoteFileEntry?
   @State private var uploadCollision: URL?
   @State private var editingDirectory: String?
@@ -444,7 +454,9 @@ private struct RemoteFileBrowser: View {
           .allowsHitTesting(false)
       }
     }
-    .task(id: model.isConnected) { if model.isConnected { model.browse() } }
+    .task(id: model.isConnected) {
+      if model.isConnected && !bastionMode { model.browse() }
+    }
     .onDisappear {
       model.suspendBrowser()
       pendingUploads = []
@@ -465,6 +477,12 @@ private struct RemoteFileBrowser: View {
     }
     .sheet(item: $editRequest) { request in
       RemoteFileEditorSheet(model: model, request: request)
+    }
+    .sheet(item: $chmodRequest) { request in
+      FilePermissionsSheet(request: request) { mode in
+        chmodRequest = nil
+        Task { await model.setPermissions(request.entry, mode: mode, in: request.directory) }
+      }
     }
     .sheet(isPresented: $showNameEditor) {
       FileNameEditor(
@@ -809,6 +827,17 @@ private struct RemoteFileBrowser: View {
         EmptyPanel(
           symbol: "network.slash", title: "ssh.state.disconnected", detail: "sftp.emptyDetail",
           compact: true)
+      } else if bastionMode && !model.isLoading && model.path == nil && model.errorKey == nil {
+        VStack(spacing: 10) {
+          EmptyPanel(
+            symbol: "shield.lefthalf.filled", title: "sftp.bastionDeferred",
+            detail: "sftp.bastionDeferredDetail", compact: true)
+          Button(preferences.text("sftp.connectNow")) { model.browse() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("sftp.bastionConnect")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if model.isLoading && model.entries.isEmpty {
         ProgressView(preferences.text("sftp.loading")).frame(
           maxWidth: .infinity, maxHeight: .infinity)
@@ -906,6 +935,17 @@ private struct RemoteFileBrowser: View {
         EmptyPanel(
           symbol: "network.slash", title: "ssh.state.disconnected", detail: "sftp.emptyDetail",
           compact: true)
+      } else if bastionMode && !model.isLoading && model.path == nil && model.errorKey == nil {
+        VStack(spacing: 10) {
+          EmptyPanel(
+            symbol: "shield.lefthalf.filled", title: "sftp.bastionDeferred",
+            detail: "sftp.bastionDeferredDetail", compact: true)
+          Button(preferences.text("sftp.connectNow")) { model.browse() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("sftp.bastionConnect")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if model.isLoading && model.entries.isEmpty {
         ProgressView(preferences.text("sftp.loading")).frame(
           maxWidth: .infinity, maxHeight: .infinity)
@@ -1032,6 +1072,27 @@ private struct RemoteFileBrowser: View {
         if entry.kind == .directory || entry.kind == .symlink {
           Button(preferences.text("sftp.openDirectory")) { model.open(entry) }
         }
+        #if os(macOS)
+          if let directory, let fullPath = try? RemotePaths.child(directory, name: entry.name) {
+            if workspace.selectedSession?.canSendInput == true {
+              if entry.kind == .directory || entry.kind == .symlink {
+                Button(preferences.text("sftp.openInTerminal")) {
+                  sendTerminalCommand("cd \(RemotePaths.shellSingleQuoted(fullPath) ?? "")")
+                }
+              }
+              if entry.kind == .regular || entry.kind == .symlink {
+                Button(preferences.text("sftp.tailInTerminal")) {
+                  sendTerminalCommand("tail -f \(RemotePaths.shellSingleQuoted(fullPath) ?? "")")
+                }
+              }
+            }
+            Button(preferences.text("sftp.copyFullPath")) {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(fullPath, forType: .string)
+            }
+            Divider()
+          }
+        #endif
         if entry.kind == .regular || entry.kind == .symlink {
           #if os(macOS)
             Button(preferences.text("sftp.editFile")) { beginEdit(entry, in: directory) }
@@ -1040,6 +1101,12 @@ private struct RemoteFileBrowser: View {
             }
           #endif
           Button(preferences.text("action.download")) { model.download(entry, from: directory) }
+        }
+        if let directory {
+          Button(preferences.text("sftp.chmod")) {
+            chmodRequest = ChmodRequest(entry: entry, directory: directory)
+          }
+          .disabled(model.uploadDestination == nil)
         }
         Button(preferences.text("sftp.rename")) {
           editingEntry = entry
@@ -1065,6 +1132,15 @@ private struct RemoteFileBrowser: View {
   }
 
   #if os(macOS)
+    private func sendTerminalCommand(_ command: String) {
+      guard let session = workspace.selectedSession, session.canSendInput,
+        let bytes = TerminalInput.command(command)
+      else { return }
+      session.surface.view.scrollTo(row: .max)
+      session.send(bytes)
+      workspace.activateTerminal(workspace.selection)
+    }
+
     @MainActor
     private func downloadToPanel(_ entry: RemoteFileEntry, from directory: String?) async {
       let panel = NSSavePanel()
@@ -1074,6 +1150,160 @@ private struct RemoteFileBrowser: View {
       model.download(entry, from: directory, to: destination)
     }
   #endif
+}
+
+private struct FilePermissionsSheet: View {
+  @Environment(AppPreferences.self) private var preferences
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dismiss) private var dismiss
+  let request: ChmodRequest
+  let submit: (UInt32) -> Void
+
+  @State private var mode: UInt32 = 0o644
+  @State private var octalText = "0644"
+
+  private var parsedOctal: UInt32? {
+    let trimmed = octalText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.count <= 4,
+      let value = UInt32(trimmed, radix: 8), value <= 0o7777
+    else { return nil }
+    return value
+  }
+
+  private var symbolicPreview: String {
+    let bits: [(UInt32, Character)] = [
+      (0o400, "r"), (0o200, "w"), (0o100, "x"),
+      (0o040, "r"), (0o020, "w"), (0o010, "x"),
+      (0o004, "r"), (0o002, "w"), (0o001, "x"),
+    ]
+    return String(bits.map { (mode & $0.0) != 0 ? $0.1 : "-" })
+  }
+
+  var body: some View {
+    let palette = WorkspacePalette(scheme: scheme)
+    NavigationStack {
+      Form {
+        Section {
+          LabeledContent(preferences.text("sftp.name")) {
+            Text(verbatim: request.entry.name).font(.callout.monospaced())
+          }
+          HStack {
+            TextField(preferences.text("sftp.chmod.octal"), text: $octalText)
+              .font(.callout.monospaced())
+              .autocorrectionDisabled()
+              .onChange(of: octalText) { _, value in
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, trimmed.count <= 4,
+                  let parsed = UInt32(trimmed, radix: 8), parsed <= 0o7777
+                {
+                  mode = parsed
+                }
+              }
+              .accessibilityIdentifier("sftp.chmod.octalField")
+            Text(verbatim: symbolicPreview)
+              .font(.callout.monospaced())
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(palette.raised, in: RoundedRectangle(cornerRadius: 5))
+          }
+        } header: {
+          Copy("sftp.chmod")
+        }
+
+        Section {
+          permissionRow("sftp.chmod.owner", read: 0o400, write: 0o200, execute: 0o100)
+          permissionRow("sftp.chmod.group", read: 0o040, write: 0o020, execute: 0o010)
+          permissionRow("sftp.chmod.other", read: 0o004, write: 0o002, execute: 0o001)
+        } header: {
+          Copy("sftp.chmod.matrix")
+        }
+
+        Section {
+          HStack(spacing: 8) {
+            presetButton("0644", value: 0o644)
+            presetButton("0755", value: 0o755)
+            presetButton("0600", value: 0o600)
+            presetButton("0700", value: 0o700)
+          }
+        } header: {
+          Copy("tunnels.quickPresets")
+        }
+      }
+      .formStyle(.grouped)
+      .navigationTitle(preferences.text("sftp.chmod"))
+      #if os(macOS)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+          VStack(spacing: 0) {
+            Divider()
+            HStack {
+              Button(preferences.text("action.cancel")) { dismiss() }
+              .buttonStyle(.bordered)
+              .keyboardShortcut(.cancelAction)
+              Spacer()
+              Button(preferences.text("action.save")) {
+                if let value = parsedOctal { submit(value) }
+              }
+              .buttonStyle(.borderedProminent)
+              .keyboardShortcut(.defaultAction)
+              .disabled(parsedOctal == nil)
+              .accessibilityIdentifier("sftp.chmod.save")
+            }
+            .padding(14)
+          }
+          .background(.bar)
+        }
+      #endif
+    }
+    #if os(macOS)
+      .frame(width: 420, height: 390)
+    #endif
+    .tint(palette.accent)
+    .preferredColorScheme(preferences.appearance.colorScheme)
+    .onAppear {
+      let initial =
+        (request.entry.permissions ?? (request.entry.kind == .directory ? 0o755 : 0o644)) & 0o7777
+      mode = initial
+      octalText = String(format: "%04o", initial)
+    }
+  }
+
+  private func permissionRow(
+    _ labelKey: String, read: UInt32, write: UInt32, execute: UInt32
+  ) -> some View {
+    HStack {
+      Copy(labelKey).frame(width: 74, alignment: .leading)
+      Spacer()
+      bitToggle("sftp.chmod.read", bit: read)
+      bitToggle("sftp.chmod.write", bit: write)
+      bitToggle("sftp.chmod.execute", bit: execute)
+    }
+  }
+
+  private func bitToggle(_ key: String, bit: UInt32) -> some View {
+    Toggle(
+      preferences.text(key),
+      isOn: Binding(
+        get: { (mode & bit) != 0 },
+        set: { enabled in
+          if enabled { mode |= bit } else { mode &= ~bit }
+          octalText = String(format: "%04o", mode)
+        }
+      )
+    )
+    #if os(macOS)
+      .toggleStyle(.checkbox)
+    #endif
+  }
+
+  private func presetButton(_ label: String, value: UInt32) -> some View {
+    Button(label) {
+      mode = value
+      octalText = label
+    }
+    .buttonStyle(.bordered)
+    .controlSize(.small)
+  }
 }
 
 private struct FileNameEditor: View {

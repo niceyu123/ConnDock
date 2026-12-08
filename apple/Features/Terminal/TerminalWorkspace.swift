@@ -73,7 +73,8 @@ struct TerminalWorkspace: View {
       let selected = workspace.selection
       await Task.yield()
       guard !Task.isCancelled, workspace.selection == selected,
-        !workspace.showNewHost, !workspace.showGroupEditor, workspace.trustPrompt == nil,
+        !workspace.showNewHost, !workspace.showQuickConnect, !workspace.showGroupEditor,
+        workspace.trustPrompt == nil,
         workspace.terminalFindRequest == nil
       else { return }
       workspace.activateTerminal(selected)
@@ -327,59 +328,90 @@ private struct TerminalPane: View {
       }
 
       if let session, session.isActive {
-        HStack(spacing: 8) {
-          Circle()
-            .fill(session.isConnected ? Color.green : Color.orange)
-            .frame(width: 6.5, height: 6.5)
-          Copy(session.statusKey)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(session.isConnected ? Color.secondary : Color.orange)
-            .accessibilityIdentifier("connectionStatus")
-          Text(verbatim: "\(session.target.username)@\(session.target.host):\(session.target.port)")
+        let envBadge = session.connectionOptions.environmentBadge
+        VStack(spacing: 0) {
+          if envBadge == .production {
+            Rectangle().fill(Color.red).frame(height: 2)
+          }
+          HStack(spacing: 8) {
+            Circle()
+              .fill(session.isConnected ? Color.green : Color.orange)
+              .frame(width: 6.5, height: 6.5)
+            Copy(session.statusKey)
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(session.isConnected ? Color.secondary : Color.orange)
+              .accessibilityIdentifier("connectionStatus")
+            if let envBadge {
+              Copy(envBadge.titleKey)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(envBadge.tintColor)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(
+                  envBadge.tintColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4)
+                )
+                .accessibilityIdentifier("terminalEnvironmentBadge")
+            }
+            if session.connectionOptions.bastionMode {
+              HStack(spacing: 3) {
+                Image(systemName: "shield.lefthalf.filled")
+                  .font(.system(size: 9.5))
+                Copy("host.bastionMode.badge")
+                  .font(.system(size: 10, weight: .medium))
+              }
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 5.5)
+              .padding(.vertical, 1.5)
+              .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
+            }
+            Text(
+              verbatim: "\(session.target.username)@\(session.target.host):\(session.target.port)"
+            )
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(.primary)
             .lineLimit(1).truncationMode(.middle)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
-          if let remoteTitle = session.remoteTitle, remoteTitle != session.target.title {
-            Text(verbatim: remoteTitle)
-              .font(.system(size: 11))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-              .truncationMode(.middle)
-          }
-          Spacer(minLength: 4)
-          #if os(macOS)
-            Menu {
-              TerminalSplitMenu()
-            } label: {
-              Image(systemName: "rectangle.split.2x1")
-                .font(.system(size: 11.5))
+            if let remoteTitle = session.remoteTitle, remoteTitle != session.target.title {
+              Text(verbatim: remoteTitle)
+                .font(.system(size: 11))
                 .foregroundStyle(.secondary)
-                .frame(width: 22, height: 22)
-                .modifier(SidebarHighlight())
+                .lineLimit(1)
+                .truncationMode(.middle)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel(preferences.text("terminal.split.title"))
-            .help(preferences.text("terminal.split.title"))
-          #endif
-          IconButton(key: "action.disconnect", symbol: "stop.fill") {
-            workspace.selection = tab.id
-            workspace.disconnectSelected()
+            Spacer(minLength: 4)
+            #if os(macOS)
+              Menu {
+                TerminalSplitMenu()
+              } label: {
+                Image(systemName: "rectangle.split.2x1")
+                  .font(.system(size: 11.5))
+                  .foregroundStyle(.secondary)
+                  .frame(width: 22, height: 22)
+                  .modifier(SidebarHighlight())
+              }
+              .menuStyle(.borderlessButton)
+              .menuIndicator(.hidden)
+              .fixedSize()
+              .accessibilityLabel(preferences.text("terminal.split.title"))
+              .help(preferences.text("terminal.split.title"))
+            #endif
+            IconButton(key: "action.disconnect", symbol: "stop.fill") {
+              workspace.selection = tab.id
+              workspace.disconnectSelected()
+            }
+            #if os(macOS)
+              .buttonStyle(SidebarButtonStyle())
+            #endif
+            .font(.system(size: 10))
+            .foregroundStyle(.red.opacity(0.85))
+            .accessibilityIdentifier("terminalDisconnect")
           }
-          #if os(macOS)
-            .buttonStyle(SidebarButtonStyle())
-          #endif
-          .font(.system(size: 10))
-          .foregroundStyle(.red.opacity(0.85))
-          .accessibilityIdentifier("terminalDisconnect")
+          .padding(.horizontal, 10)
+          .frame(height: 28)
+          .background(palette.panel)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(palette.panel)
         Rectangle().fill(palette.border).frame(height: 1)
       } else if let session, !session.isConnectionTest {
         HStack(spacing: 8) {
@@ -668,7 +700,9 @@ private struct TerminalTabItem<ContextContent: View>: View {
     let palette = WorkspacePalette(scheme: scheme)
     let isSelected = workspace.selection == tab.id
     let session = workspace.session(for: tab.id)
+    let envBadge = session?.connectionOptions.environmentBadge
     let dotColor: Color = {
+      if let envBadge { return envBadge.tintColor }
       if let session, session.isConnected { return .green }
       if let session, session.isActive { return .orange }
       return .secondary.opacity(tab.isWelcome ? 0.35 : 0.5)
@@ -725,7 +759,7 @@ private struct TerminalTabItem<ContextContent: View>: View {
     .overlay(alignment: .top) {
       if isSelected {
         Capsule()
-          .fill(palette.accent)
+          .fill(envBadge?.tintColor ?? palette.accent)
           .frame(height: 2)
           .padding(.horizontal, 8)
       }

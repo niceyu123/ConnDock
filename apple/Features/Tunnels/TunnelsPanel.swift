@@ -109,13 +109,29 @@ struct TunnelsPanel: View {
           Text(verbatim: rule.title)
             .font(.system(size: 12, weight: .medium))
             .lineLimit(1)
-          Text(verbatim: "127.0.0.1:\(localPortDisplay) → \(rule.remoteHost):\(rule.remotePort)")
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
-            .lineLimit(1)
+          if rule.mode == .socks5 {
+            Text(verbatim: "SOCKS5")
+              .font(.system(size: 9.5, weight: .semibold))
+              .foregroundStyle(palette.accent)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 1)
+              .background(palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+            Text(verbatim: "socks5://127.0.0.1:\(localPortDisplay)")
+              .font(.system(size: 11, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 1.5)
+              .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
+              .lineLimit(1)
+          } else {
+            Text(verbatim: "127.0.0.1:\(localPortDisplay) → \(rule.remoteHost):\(rule.remotePort)")
+              .font(.system(size: 11, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 1.5)
+              .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
+              .lineLimit(1)
+          }
         }
 
         if let active {
@@ -142,7 +158,10 @@ struct TunnelsPanel: View {
             symbol: copiedRuleID == rule.id ? "checkmark" : "doc.on.doc"
           ) {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString("127.0.0.1:\(active.boundPort)", forType: .string)
+            let address =
+              rule.mode == .socks5
+              ? "socks5://127.0.0.1:\(active.boundPort)" : "127.0.0.1:\(active.boundPort)"
+            NSPasteboard.general.setString(address, forType: .string)
             copiedRuleID = rule.id
             Task {
               try? await Task.sleep(for: .seconds(1.4))
@@ -197,6 +216,7 @@ private struct TunnelRuleEditor: View {
   let store: TunnelRuleStore
 
   @State private var name = ""
+  @State private var mode: TunnelMode = .local
   @State private var localPort = ""
   @State private var remoteHost = "127.0.0.1"
   @State private var remotePort = ""
@@ -212,11 +232,16 @@ private struct TunnelRuleEditor: View {
     } else {
       return nil
     }
+    if mode == .socks5 {
+      return TunnelRule(
+        id: initial.id, server: initial.server, name: name, mode: .socks5,
+        localPort: parsedLocal, remoteHost: "", remotePort: 0)
+    }
     guard let parsedRemote = UInt16(remotePort.trimmingCharacters(in: .whitespacesAndNewlines)),
       parsedRemote > 0
     else { return nil }
     let rule = TunnelRule(
-      id: initial.id, server: initial.server, name: name, localPort: parsedLocal,
+      id: initial.id, server: initial.server, name: name, mode: .local, localPort: parsedLocal,
       remoteHost: remoteHost.replacingOccurrences(of: "。", with: "."), remotePort: parsedRemote)
     return rule.isValid ? rule : nil
   }
@@ -226,25 +251,41 @@ private struct TunnelRuleEditor: View {
     NavigationStack {
       Form {
         Section {
+          Picker(preferences.text("tunnels.mode"), selection: $mode) {
+            ForEach(TunnelMode.allCases) { item in
+              Copy(item.titleKey).tag(item)
+            }
+          }
+          .pickerStyle(.segmented)
+          .accessibilityIdentifier("tunnels.modePicker")
           TextField(preferences.text("tunnels.name"), text: $name)
           TextField(preferences.text("tunnels.localPort"), text: $localPort)
             .autocorrectionDisabled()
-          TextField(preferences.text("tunnels.remoteHost"), text: $remoteHost)
-            .autocorrectionDisabled()
-          TextField(preferences.text("tunnels.remotePort"), text: $remotePort)
-            .autocorrectionDisabled()
+          if mode == .local {
+            TextField(preferences.text("tunnels.remoteHost"), text: $remoteHost)
+              .autocorrectionDisabled()
+            TextField(preferences.text("tunnels.remotePort"), text: $remotePort)
+              .autocorrectionDisabled()
+          }
         } header: {
-          Copy("tunnels.localForward")
+          Copy(mode == .socks5 ? "tunnels.mode.socks5" : "tunnels.localForward")
         } footer: {
-          Copy("tunnels.localPortHint")
+          Copy(mode == .socks5 ? "tunnels.socks5Hint" : "tunnels.localPortHint")
         }
 
         Section {
-          HStack(spacing: 8) {
-            quickPreset("MySQL", port: "3306")
-            quickPreset("Redis", port: "6379")
-            quickPreset("PostgreSQL", port: "5432")
-            quickPreset("HTTP", port: "8080")
+          if mode == .socks5 {
+            HStack(spacing: 8) {
+              socksPreset("SOCKS5 :1080", port: "1080")
+              socksPreset("SOCKS5 :10808", port: "10808")
+            }
+          } else {
+            HStack(spacing: 8) {
+              quickPreset("MySQL", port: "3306")
+              quickPreset("Redis", port: "6379")
+              quickPreset("PostgreSQL", port: "5432")
+              quickPreset("HTTP", port: "8080")
+            }
           }
         } header: {
           Copy("tunnels.quickPresets")
@@ -277,16 +318,26 @@ private struct TunnelRuleEditor: View {
       #endif
     }
     #if os(macOS)
-      .frame(width: 440, height: 390)
+      .frame(width: 440, height: 430)
     #endif
     .tint(palette.accent)
     .preferredColorScheme(preferences.appearance.colorScheme)
     .onAppear {
       name = initial.name
+      mode = initial.mode
       localPort = initial.localPort == 0 ? "" : String(initial.localPort)
-      remoteHost = initial.remoteHost
-      remotePort = String(initial.remotePort)
+      remoteHost = initial.remoteHost.isEmpty ? "127.0.0.1" : initial.remoteHost
+      remotePort = initial.remotePort == 0 ? "3306" : String(initial.remotePort)
     }
+  }
+
+  private func socksPreset(_ title: String, port: String) -> some View {
+    Button(title) {
+      if name.isEmpty { name = title }
+      localPort = port
+    }
+    .buttonStyle(.bordered)
+    .controlSize(.small)
   }
 
   private func quickPreset(_ title: String, port: String) -> some View {

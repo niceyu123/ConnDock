@@ -2,20 +2,67 @@ import Foundation
 import Observation
 import SSHCoreBridge
 
+enum TunnelMode: String, Codable, CaseIterable, Identifiable, Sendable {
+  case local
+  case socks5
+
+  var id: String { rawValue }
+  var titleKey: String {
+    switch self {
+    case .local: "tunnels.mode.local"
+    case .socks5: "tunnels.mode.socks5"
+    }
+  }
+}
+
 struct TunnelRule: Codable, Identifiable, Equatable {
   let id: UUID
   let server: RemoteServerIdentity
   var name: String
+  var mode: TunnelMode
   var localPort: UInt16
   var remoteHost: String
   var remotePort: UInt16
 
+  init(
+    id: UUID, server: RemoteServerIdentity, name: String, mode: TunnelMode = .local,
+    localPort: UInt16, remoteHost: String = "127.0.0.1", remotePort: UInt16 = 0
+  ) {
+    self.id = id
+    self.server = server
+    self.name = name
+    self.mode = mode
+    self.localPort = localPort
+    self.remoteHost = remoteHost
+    self.remotePort = remotePort
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, server, name, mode, localPort, remoteHost, remotePort
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(UUID.self, forKey: .id)
+    server = try container.decode(RemoteServerIdentity.self, forKey: .server)
+    name = try container.decode(String.self, forKey: .name)
+    mode = try container.decodeIfPresent(TunnelMode.self, forKey: .mode) ?? .local
+    localPort = try container.decode(UInt16.self, forKey: .localPort)
+    remoteHost = try container.decodeIfPresent(String.self, forKey: .remoteHost) ?? ""
+    remotePort = try container.decodeIfPresent(UInt16.self, forKey: .remotePort) ?? 0
+  }
+
   var title: String {
     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? "\(remoteHost):\(remotePort)" : trimmed
+    if !trimmed.isEmpty { return trimmed }
+    if mode == .socks5 {
+      return localPort == 0 ? "SOCKS5" : "SOCKS5 (:\(localPort))"
+    }
+    return "\(remoteHost):\(remotePort)"
   }
 
   var isValid: Bool {
+    if mode == .socks5 { return true }
     let host = remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
     return !host.isEmpty && host.utf8.count <= 253
       && !host.contains(where: { $0.isWhitespace || $0.isNewline || $0 == "/" || $0 == "@" })
@@ -132,8 +179,14 @@ final class TunnelSessionModel {
     startingIDs.insert(rule.id)
     errorKey = nil
     do {
-      let handle = try await connection.startLocalForward(
-        localPort: rule.localPort, remoteHost: rule.remoteHost, remotePort: rule.remotePort)
+      let handle: LocalTunnel
+      switch rule.mode {
+      case .local:
+        handle = try await connection.startLocalForward(
+          localPort: rule.localPort, remoteHost: rule.remoteHost, remotePort: rule.remotePort)
+      case .socks5:
+        handle = try await connection.startSocks5Forward(localPort: rule.localPort)
+      }
       guard isConnected, revision == generation else {
         handle.stop()
         startingIDs.remove(rule.id)

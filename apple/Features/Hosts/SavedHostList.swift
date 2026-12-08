@@ -376,13 +376,33 @@ struct SavedHostList: View {
           .frame(width: 18)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 1.5) {
-          Text(verbatim: host.title)
+          HStack(spacing: 5) {
+            Text(verbatim: host.title)
+              #if os(macOS)
+                .font(.system(size: 12.5, weight: .medium))
+              #else
+                .font(.body.weight(.medium))
+              #endif
+              .lineLimit(1)
             #if os(macOS)
-              .font(.system(size: 12.5, weight: .medium))
-            #else
-              .font(.body.weight(.medium))
+              if let options = workspace.library?.connectionOptions(for: host.id) {
+                if let env = options.environmentBadge {
+                  Copy(env.shortKey)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(env.tintColor)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1)
+                    .background(env.tintColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                }
+                if options.bastionMode {
+                  Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .help(preferences.text("host.bastionMode"))
+                }
+              }
             #endif
-            .lineLimit(1)
+          }
           Text(verbatim: "\(host.username)@\(host.hostname):\(host.port)")
             #if os(macOS)
               .font(.system(size: 10.5, design: .monospaced))

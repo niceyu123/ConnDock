@@ -215,6 +215,16 @@ impl RemoteFiles {
     pub async fn remove(&self, path: String) -> Result<(), RemoteFailure> {
         self.inner.remove(path).await.map_err(Into::into)
     }
+    pub async fn set_permissions(
+        &self,
+        path: String,
+        permissions: u32,
+    ) -> Result<(), RemoteFailure> {
+        self.inner
+            .set_permissions(path, permissions)
+            .await
+            .map_err(Into::into)
+    }
     pub async fn open_reader(&self, path: String) -> Result<Arc<RemoteFile>, RemoteFailure> {
         Ok(Arc::new(RemoteFile {
             inner: self.inner.open_reader(path).await?,

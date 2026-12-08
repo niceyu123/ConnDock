@@ -32,6 +32,12 @@ struct NewHostSheet: View {
   @State private var filesOnly = false
   @State private var jumpHostID: UUID?
   @State private var allowInteractive = false
+  @State private var bastionMode = false
+  @State private var environmentBadge: HostEnvironmentBadge?
+  @State private var showJumpServerHelper = false
+  @State private var jumpServerUser = ""
+  @State private var jumpServerAssetAccount = ""
+  @State private var jumpServerAssetHost = ""
   @State private var agentSocket = ""
   @State private var agentFingerprint = ""
   @State private var showAgentDirectoryImporter = false
@@ -74,10 +80,12 @@ struct NewHostSheet: View {
     _rememberCredential = State(
       initialValue: host == nil || requireCredential || host?.credentialRef != nil)
     if let connectionOptions {
-      _showAdvancedOptions = State(initialValue: connectionOptions.isAdvanced)
+      _showAdvancedOptions = State(initialValue: connectionOptions.hasAdvancedConnectionSettings)
       _filesOnly = State(initialValue: connectionOptions.filesOnly)
       _jumpHostID = State(initialValue: connectionOptions.jumpHostID)
       _allowInteractive = State(initialValue: connectionOptions.allowInteractive)
+      _bastionMode = State(initialValue: connectionOptions.bastionMode)
+      _environmentBadge = State(initialValue: connectionOptions.environmentBadge)
       _agentFingerprint = State(initialValue: connectionOptions.agentFingerprint ?? "")
     }
   }
@@ -103,7 +111,8 @@ struct NewHostSheet: View {
     value.connectionOptions = HostConnectionOptions(
       filesOnly: filesOnly, jumpHostID: jumpHostID,
       allowInteractive: allowInteractive || authentication == .keyboardInteractive,
-      agentFingerprint: authentication == .agent ? agentFingerprint : nil)
+      agentFingerprint: authentication == .agent ? agentFingerprint : nil,
+      bastionMode: bastionMode, environmentBadge: environmentBadge)
     return value
   }
 
@@ -153,6 +162,17 @@ struct NewHostSheet: View {
             "connectionPort")
           TextField(preferences.text("host.username"), text: $username).autocorrectionDisabled()
             .accessibilityIdentifier("connectionUsername")
+          Picker(preferences.text("host.environment"), selection: $environmentBadge) {
+            Copy("host.env.none").tag(HostEnvironmentBadge?.none)
+            ForEach(HostEnvironmentBadge.allCases) { badge in
+              HStack(spacing: 6) {
+                Circle().fill(badge.tintColor).frame(width: 8, height: 8)
+                Copy(badge.titleKey)
+              }
+              .tag(Optional(badge))
+            }
+          }
+          .accessibilityIdentifier("connectionEnvironment")
         } header: {
           Copy("host.connection")
         }
@@ -230,6 +250,30 @@ struct NewHostSheet: View {
           disclosureButton("host.advanced", isExpanded: $showAdvancedOptions)
             .accessibilityIdentifier("advancedConnectionOptions")
           if showAdvancedOptions {
+            Toggle(preferences.text("host.bastionMode"), isOn: $bastionMode)
+              .accessibilityIdentifier("connectionBastionMode")
+            Copy("host.bastionModeNotice").font(.caption).foregroundStyle(.secondary)
+            disclosureButton("host.jumpserver.helper", isExpanded: $showJumpServerHelper)
+              .accessibilityIdentifier("jumpServerHelperToggle")
+            if showJumpServerHelper {
+              TextField(preferences.text("host.jumpserver.user"), text: $jumpServerUser)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("jumpServerUser")
+              TextField(
+                preferences.text("host.jumpserver.assetAccount"), text: $jumpServerAssetAccount
+              )
+              .autocorrectionDisabled()
+              .accessibilityIdentifier("jumpServerAssetAccount")
+              TextField(preferences.text("host.jumpserver.assetHost"), text: $jumpServerAssetHost)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("jumpServerAssetHost")
+              Button(preferences.text("host.jumpserver.apply")) {
+                applyJumpServerDirectFormat()
+              }
+              .disabled(!canApplyJumpServerHelper)
+              .accessibilityIdentifier("jumpServerApply")
+              Copy("host.jumpserver.hint").font(.caption).foregroundStyle(.secondary)
+            }
             Toggle(preferences.text("host.filesOnly"), isOn: $filesOnly)
               .accessibilityIdentifier("connectionFilesOnly")
             Toggle(preferences.text("host.allowInteractive"), isOn: $allowInteractive)
@@ -323,10 +367,12 @@ struct NewHostSheet: View {
       if let savedID {
         tags = workspace.library?.tags(for: savedID).joined(separator: ", ") ?? ""
         let options = workspace.library?.connectionOptions(for: savedID) ?? HostConnectionOptions()
-        showAdvancedOptions = options.isAdvanced
+        showAdvancedOptions = options.hasAdvancedConnectionSettings
         filesOnly = options.filesOnly
         jumpHostID = options.jumpHostID
         allowInteractive = options.allowInteractive
+        bastionMode = options.bastionMode
+        environmentBadge = options.environmentBadge
         agentFingerprint = options.agentFingerprint ?? ""
         agentSocket = workspace.library?.agentSocket(for: savedID) ?? ""
       }
@@ -471,6 +517,31 @@ struct NewHostSheet: View {
     }
   }
 
+  private var canApplyJumpServerHelper: Bool {
+    !jumpServerUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !jumpServerAssetAccount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !jumpServerAssetHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private func applyJumpServerDirectFormat() {
+    let user = jumpServerUser.trimmingCharacters(in: .whitespacesAndNewlines)
+    let assetAccount = jumpServerAssetAccount.trimmingCharacters(in: .whitespacesAndNewlines)
+    let assetHost =
+      jumpServerAssetHost
+      .replacingOccurrences(of: "。", with: ".")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !user.isEmpty, !assetAccount.isEmpty, !assetHost.isEmpty else { return }
+    username = "\(user)@\(assetAccount)@\(assetHost)"
+    if port.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || port == "22" {
+      port = "2222"
+    }
+    if displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      displayName = "\(assetHost) (JumpServer)"
+    }
+    allowInteractive = true
+    bastionMode = true
+  }
+
   private func importKey(_ result: Result<URL, Error>) {
     do {
       let url = try result.get()
@@ -479,8 +550,14 @@ struct NewHostSheet: View {
       let handle = try FileHandle(forReadingFrom: url)
       defer { try? handle.close() }
       let data = try handle.read(upToCount: 128 * 1024 + 1) ?? Data()
+      let supportedHeaders = [
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN EC PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----",
+      ]
       guard data.count <= 128 * 1024, let content = String(data: data, encoding: .utf8),
-        content.contains("-----BEGIN OPENSSH PRIVATE KEY-----")
+        supportedHeaders.contains(where: { content.contains($0) })
       else {
         errorKey = "ssh.error.invalidPrivateKey"
         return

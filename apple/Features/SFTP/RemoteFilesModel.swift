@@ -42,6 +42,15 @@ enum RemotePaths {
     }
     return ancestors
   }
+
+  static func shellSingleQuoted(_ value: String) -> String? {
+    guard !value.isEmpty,
+      !value.unicodeScalars.contains(where: {
+        $0.value < 32 || (127...159).contains($0.value)
+      })
+    else { return nil }
+    return "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
+  }
 }
 
 extension String {
@@ -267,6 +276,13 @@ final class RemoteFilesModel {
   func remove(_ entry: RemoteFileEntry, in directory: String? = nil) async {
     await mutate(in: directory) { client, parent in
       try await client.remove(path: RemotePaths.child(parent, name: entry.name))
+    }
+  }
+
+  func setPermissions(_ entry: RemoteFileEntry, mode: UInt32, in directory: String? = nil) async {
+    await mutate(in: directory) { client, parent in
+      try await client.setPermissions(
+        path: RemotePaths.child(parent, name: entry.name), permissions: mode & 0o7777)
     }
   }
 

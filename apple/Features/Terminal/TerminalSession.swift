@@ -164,7 +164,8 @@ final class TerminalSession {
       self.connection = connection
       if !isConnectionTest {
         files = RemoteFilesModel(connection: connection)
-        monitor = ServerMonitorModel(connection: connection)
+        monitor = ServerMonitorModel(
+          connection: connection, pausedByDefault: connectionOptions.bastionMode)
         tunnels = TunnelSessionModel(connection: connection)
       }
       startPolling(connection)

@@ -224,4 +224,50 @@ final class AdvancedConnectionTests: XCTestCase {
       XCTFail("nested jump")
     } catch {}
   }
+
+  func testHostConnectionOptionsBackwardCompatibleDecodingAndBastionFields() throws {
+    let legacyJSON = Data(#"{"filesOnly":true,"allowInteractive":true}"#.utf8)
+    let legacy = try JSONDecoder().decode(HostConnectionOptions.self, from: legacyJSON)
+    XCTAssertTrue(legacy.filesOnly)
+    XCTAssertTrue(legacy.allowInteractive)
+    XCTAssertFalse(legacy.bastionMode)
+    XCTAssertNil(legacy.environmentBadge)
+
+    let bastion = HostConnectionOptions(
+      allowInteractive: true, bastionMode: true, environmentBadge: .production)
+    let encoded = try JSONEncoder().encode(bastion)
+    let decoded = try JSONDecoder().decode(HostConnectionOptions.self, from: encoded)
+    XCTAssertEqual(decoded, bastion)
+    XCTAssertTrue(decoded.isAdvanced)
+  }
+
+  func testQuickConnectParserSupportsStandardSSHAndJumpServerFormats() throws {
+    let basic = try XCTUnwrap(QuickConnectSpec.parse("root@10.0.0.5"))
+    XCTAssertEqual(basic.username, "root")
+    XCTAssertEqual(basic.host, "10.0.0.5")
+    XCTAssertEqual(basic.port, 22)
+    XCTAssertFalse(basic.isJumpServerFormat)
+
+    let withFlag = try XCTUnwrap(QuickConnectSpec.parse("ssh -p 2222 ops@prod.example.com"))
+    XCTAssertEqual(withFlag.username, "ops")
+    XCTAssertEqual(withFlag.host, "prod.example.com")
+    XCTAssertEqual(withFlag.port, 2222)
+
+    let ipv6 = try XCTUnwrap(QuickConnectSpec.parse("admin@[::1]:2200"))
+    XCTAssertEqual(ipv6.host, "::1")
+    XCTAssertEqual(ipv6.port, 2200)
+
+    let jumpServer = try XCTUnwrap(
+      QuickConnectSpec.parse("alice@root@10.0.1.25@jump.corp.com:2222"))
+    XCTAssertEqual(jumpServer.username, "alice@root@10.0.1.25")
+    XCTAssertEqual(jumpServer.host, "jump.corp.com")
+    XCTAssertEqual(jumpServer.port, 2222)
+    XCTAssertTrue(jumpServer.isJumpServerFormat)
+    XCTAssertTrue(jumpServer.suggestedOptions.bastionMode)
+    XCTAssertTrue(jumpServer.suggestedOptions.allowInteractive)
+
+    XCTAssertNil(QuickConnectSpec.parse("just-a-hostname"))
+    XCTAssertNil(QuickConnectSpec.parse("user@host:0"))
+    XCTAssertNil(QuickConnectSpec.parse("ssh -o StrictHostKeyChecking=no user@host"))
+  }
 }

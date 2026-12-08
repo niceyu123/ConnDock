@@ -659,6 +659,24 @@ impl SftpClient {
         })
         .await
     }
+    pub async fn set_permissions(&self, path: String, permissions: u32) -> Result<(), RemoteError> {
+        validate_remote_path(&path)?;
+        let mode = permissions & 0o7777;
+        let client = self.clone();
+        on_runtime(async move {
+            client
+                .request(client.0.raw.setstat(
+                    path,
+                    FileAttributes {
+                        permissions: Some(mode),
+                        ..Default::default()
+                    },
+                ))
+                .await
+                .map(|_| ())
+        })
+        .await
+    }
 
     pub async fn open_reader(&self, path: String) -> Result<SftpFile, RemoteError> {
         validate_remote_path(&path)?;

@@ -145,4 +145,41 @@ final class RemoteServicesTests: XCTestCase {
       committing.errorKey, "remote.error.commitUnknown",
       "Disconnecting during a commit must never claim the remote change was undone")
   }
+
+  func testShellSingleQuotedEscapesQuotesAndRejectsControlChars() {
+    XCTAssertEqual(RemotePaths.shellSingleQuoted("/var/log/app.log"), "'/var/log/app.log'")
+    XCTAssertEqual(
+      RemotePaths.shellSingleQuoted("/tmp/it's $(id).log"), "'/tmp/it'\\''s $(id).log'")
+    XCTAssertNil(RemotePaths.shellSingleQuoted(""))
+    XCTAssertNil(RemotePaths.shellSingleQuoted("/tmp/bad\nline"))
+    XCTAssertNil(RemotePaths.shellSingleQuoted("/tmp/bad\0nul"))
+  }
+
+  func testTunnelRuleSupportsSocks5AndLegacyLocalDecoding() throws {
+    let suiteName = "ConnDock.TunnelTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let id = UUID()
+    let legacyJSON = Data(
+      """
+      [{"id":"\(id.uuidString)","server":{"host":"db.internal","port":22,"username":"ops"},"name":"DB","localPort":3306,"remoteHost":"127.0.0.1","remotePort":3306}]
+      """.utf8)
+    let decoded = try JSONDecoder().decode([TunnelRule].self, from: legacyJSON)
+    XCTAssertEqual(decoded.count, 1)
+    XCTAssertEqual(decoded[0].mode, .local)
+    XCTAssertTrue(decoded[0].isValid)
+
+    let store = TunnelRuleStore(defaults: defaults)
+    let target = ConnectionTarget(
+      displayName: "Jump", host: "jump.internal", port: 2222, username: "ops",
+      usesPrivateKey: false)
+    let socks = TunnelRule(
+      id: UUID(), server: RemoteServerIdentity(target), name: "", mode: .socks5, localPort: 1080)
+    XCTAssertTrue(socks.isValid)
+    XCTAssertEqual(socks.title, "SOCKS5 (:1080)")
+    try store.save(socks)
+    let reloaded = TunnelRuleStore(defaults: defaults)
+    XCTAssertEqual(reloaded.items(for: target), [socks])
+  }
 }

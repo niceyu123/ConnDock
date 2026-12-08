@@ -56,3 +56,14 @@ struct WorkspacePalette {
     )
   }
 }
+
+extension HostEnvironmentBadge {
+  var tintColor: Color {
+    switch self {
+    case .production: .red
+    case .staging: .orange
+    case .testing: .green
+    case .development: .blue
+    }
+  }
+}

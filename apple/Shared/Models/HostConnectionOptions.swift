@@ -2,13 +2,57 @@ import Foundation
 import SSHCoreBridge
 import SwiftData
 
+enum HostEnvironmentBadge: String, CaseIterable, Codable, Identifiable, Sendable {
+  case production
+  case staging
+  case testing
+  case development
+
+  var id: String { rawValue }
+  var titleKey: String { "host.env.\(rawValue)" }
+  var shortKey: String { "host.env.\(rawValue).short" }
+}
+
 struct HostConnectionOptions: Codable, Equatable, Sendable {
   var filesOnly = false
   var jumpHostID: UUID?
   var allowInteractive = false
   var agentFingerprint: String?
+  var bastionMode = false
+  var environmentBadge: HostEnvironmentBadge?
+
+  init(
+    filesOnly: Bool = false, jumpHostID: UUID? = nil, allowInteractive: Bool = false,
+    agentFingerprint: String? = nil, bastionMode: Bool = false,
+    environmentBadge: HostEnvironmentBadge? = nil
+  ) {
+    self.filesOnly = filesOnly
+    self.jumpHostID = jumpHostID
+    self.allowInteractive = allowInteractive
+    self.agentFingerprint = agentFingerprint
+    self.bastionMode = bastionMode
+    self.environmentBadge = environmentBadge
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case filesOnly, jumpHostID, allowInteractive, agentFingerprint, bastionMode, environmentBadge
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    filesOnly = try container.decodeIfPresent(Bool.self, forKey: .filesOnly) ?? false
+    jumpHostID = try container.decodeIfPresent(UUID.self, forKey: .jumpHostID)
+    allowInteractive = try container.decodeIfPresent(Bool.self, forKey: .allowInteractive) ?? false
+    agentFingerprint = try container.decodeIfPresent(String.self, forKey: .agentFingerprint)
+    bastionMode = try container.decodeIfPresent(Bool.self, forKey: .bastionMode) ?? false
+    environmentBadge = try container.decodeIfPresent(
+      HostEnvironmentBadge.self, forKey: .environmentBadge)
+  }
 
   var isAdvanced: Bool { self != Self() }
+  var hasAdvancedConnectionSettings: Bool {
+    filesOnly || jumpHostID != nil || allowInteractive || agentFingerprint != nil || bastionMode
+  }
   func validate() throws {
     if let fingerprint = agentFingerprint {
       let suffix = fingerprint.dropFirst(7)

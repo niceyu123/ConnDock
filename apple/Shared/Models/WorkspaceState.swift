@@ -35,6 +35,7 @@ public final class WorkspaceState {
   private(set) var terminalFindRequest: UUID?
   private(set) var terminalSplits: [TerminalSplit] = []
   public var showNewHost = false
+  public var showQuickConnect = false
   public var searchFocused = false
   public var search = ""
   var selectedHostID: UUID?
@@ -200,7 +201,8 @@ public final class WorkspaceState {
         let restore: () -> Void = { [weak self, weak view] in
           guard let self, let view, self.selection == id,
             self.tabs.contains(where: { $0.id == id }),
-            !self.showNewHost, !self.showGroupEditor, self.trustPrompt == nil,
+            !self.showNewHost, !self.showQuickConnect, !self.showGroupEditor,
+            self.trustPrompt == nil,
             self.authenticationPrompt == nil,
             self.sessions[id]?.surface.view === view
           else { return }
@@ -380,6 +382,17 @@ public final class WorkspaceState {
     sessions.values.contains {
       $0.sourceHostID == host.id && $0.target.hasSameIdentity(as: host.target) && $0.isConnected
     }
+  }
+
+  func requestQuickConnect(
+    target: ConnectionTarget, options: HostConnectionOptions = HostConnectionOptions()
+  ) {
+    editingHostID = nil
+    reconnectTarget = target
+    reconnectOptions = options
+    requireCredentialInput = false
+    editorTestOnly = false
+    showNewHost = true
   }
 
   func requestEditHost(_ id: UUID, requireCredential: Bool = false, testOnly: Bool = false) {

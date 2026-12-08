@@ -1513,6 +1513,57 @@
         }
       }
     },
+    "host.bastionMode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bastion Mode (JumpServer, etc.)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "堡垒机模式（JumpServer 等）"
+          }
+        }
+      }
+    },
+    "host.bastionMode.badge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bastion"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "堡垒机"
+          }
+        }
+      }
+    },
+    "host.bastionModeNotice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recommended for JumpServer and similar bastions: pauses automatic background monitor polling and defers SFTP until requested."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接 JumpServer 等堡垒机时建议开启：暂停后台资源监控自动采样，且 SFTP 仅在手动点击时连接，避免触发多余通道或审计告警。"
+          }
+        }
+      }
+    },
     "host.cleanupPending" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1577,6 +1628,176 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "编辑连接"
+          }
+        }
+      }
+    },
+    "host.env.development" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Development"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开发环境"
+          }
+        }
+      }
+    },
+    "host.env.development.short" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DEV"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开发"
+          }
+        }
+      }
+    },
+    "host.env.none" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无"
+          }
+        }
+      }
+    },
+    "host.env.production" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Production"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "生产环境"
+          }
+        }
+      }
+    },
+    "host.env.production.short" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PROD"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "生产"
+          }
+        }
+      }
+    },
+    "host.env.staging" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Staging"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预发环境"
+          }
+        }
+      }
+    },
+    "host.env.staging.short" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "STG"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预发"
+          }
+        }
+      }
+    },
+    "host.env.testing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Testing"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "测试环境"
+          }
+        }
+      }
+    },
+    "host.env.testing.short" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TEST"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "测试"
+          }
+        }
+      }
+    },
+    "host.environment" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Environment"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "环境标识"
           }
         }
       }
@@ -1679,6 +1900,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "首版支持一台已保存的直连跳板机。两端分别认证与验证指纹，跳板机不可用时不会降级直连。"
+          }
+        }
+      }
+    },
+    "host.jumpserver.apply" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apply JumpServer Direct Format"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "套用 JumpServer 直连格式"
+          }
+        }
+      }
+    },
+    "host.jumpserver.assetAccount" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asset account (e.g. root)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标资产账号（如 root）"
+          }
+        }
+      }
+    },
+    "host.jumpserver.assetHost" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Target asset IP or hostname"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标资产 IP 或主机名"
+          }
+        }
+      }
+    },
+    "host.jumpserver.helper" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JumpServer Direct-Asset Helper"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JumpServer 资产直连快捷填入"
+          }
+        }
+      }
+    },
+    "host.jumpserver.hint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Composes bastionUser@assetAccount@assetHost, defaults port to 2222, and enables MFA + Bastion Mode. Enter your JumpServer KoKo address in Host."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动组合为 堡垒机账号@资产账号@目标资产，默认将端口设为 2222 并开启二次验证与堡垒机模式。主机地址请填 JumpServer KoKo 地址。"
+          }
+        }
+      }
+    },
+    "host.jumpserver.user" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bastion username (e.g. alice)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "堡垒机账号（如 zhangsan）"
           }
         }
       }
@@ -4163,6 +4486,23 @@
         }
       }
     },
+    "monitor.bastionPaused" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic monitor polling is paused in Bastion Mode to avoid opening extra background exec channels."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "堡垒机模式已暂停自动监控采集，避免向堡垒机发起额外的后台 exec 通道。"
+          }
+        }
+      }
+    },
     "monitor.connectToCollect" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4635,6 +4975,176 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "首次连接需确认主机指纹。已信任的密钥改变后会阻断连接；主机信任只在本机保存。"
+          }
+        }
+      }
+    },
+    "quickConnect.directConnect" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quick Connect"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速连接"
+          }
+        }
+      }
+    },
+    "quickConnect.empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Matches"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配项"
+          }
+        }
+      }
+    },
+    "quickConnect.footerHint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "↑↓ Navigate · ⏎ Open or insert · Supports ssh -p 2222 user@host"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "↑↓ 选择 · ⏎ 打开或插入 · 支持 ssh -p 2222 user@host"
+          }
+        }
+      }
+    },
+    "quickConnect.hint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Type a host name or tag to filter, or enter user@host:22 (or JumpServer format) to connect."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入主机名、标签进行搜索，或直接输入 user@host:22 / JumpServer 格式发起连接。"
+          }
+        }
+      }
+    },
+    "quickConnect.kind.command" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Snippet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "命令片段"
+          }
+        }
+      }
+    },
+    "quickConnect.kind.direct" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连"
+          }
+        }
+      }
+    },
+    "quickConnect.kind.host" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Host"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主机"
+          }
+        }
+      }
+    },
+    "quickConnect.kind.tab" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签页"
+          }
+        }
+      }
+    },
+    "quickConnect.placeholder" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search hosts, tabs, snippets, or type user@host[:port]…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索主机、标签页、命令，或输入 user@host[:port]…"
+          }
+        }
+      }
+    },
+    "quickConnect.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quick Connect & Palette"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速连接与命令面板"
           }
         }
       }
@@ -5435,6 +5945,40 @@
         }
       }
     },
+    "sftp.bastionDeferred" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SFTP Deferred in Bastion Mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "堡垒机模式已延迟连接 SFTP"
+          }
+        }
+      }
+    },
+    "sftp.bastionDeferredDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect on demand to avoid opening an extra SFTP subsystem channel automatically on bastion hosts."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按需连接，避免在登录 JumpServer 等堡垒机时自动打开额外子系统通道。"
+          }
+        }
+      }
+    },
     "sftp.bookmarkError" : {
       "localizations" : {
         "en" : {
@@ -5463,6 +6007,159 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收藏"
+          }
+        }
+      }
+    },
+    "sftp.chmod" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change Permissions…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修改权限…"
+          }
+        }
+      }
+    },
+    "sftp.chmod.execute" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Execute (x)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "执行 (x)"
+          }
+        }
+      }
+    },
+    "sftp.chmod.group" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所属组"
+          }
+        }
+      }
+    },
+    "sftp.chmod.matrix" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permissions Matrix"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限矩阵"
+          }
+        }
+      }
+    },
+    "sftp.chmod.octal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Octal mode (e.g. 0755)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "八进制权限（如 0755）"
+          }
+        }
+      }
+    },
+    "sftp.chmod.other" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他人"
+          }
+        }
+      }
+    },
+    "sftp.chmod.owner" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Owner"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有者"
+          }
+        }
+      }
+    },
+    "sftp.chmod.read" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read (r)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读 (r)"
+          }
+        }
+      }
+    },
+    "sftp.chmod.write" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write (w)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写 (w)"
           }
         }
       }
@@ -5599,6 +6296,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "类型"
+          }
+        }
+      }
+    },
+    "sftp.connectNow" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect SFTP Now"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即连接 SFTP"
+          }
+        }
+      }
+    },
+    "sftp.copyFullPath" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Full Path"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制完整路径"
           }
         }
       }
@@ -6246,6 +6977,23 @@
         }
       }
     },
+    "sftp.openInTerminal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open in Terminal (cd)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在终端打开 (cd)"
+          }
+        }
+      }
+    },
     "sftp.overwrite" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6427,6 +7175,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看全部传输"
+          }
+        }
+      }
+    },
+    "sftp.tailInTerminal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Follow in Terminal (tail -f)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在终端追踪日志 (tail -f)"
           }
         }
       }
@@ -6896,13 +7661,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cannot read the private key. Check its OpenSSH format and passphrase."
+            "value" : "Could not read the private key. Check the OpenSSH/PEM format and passphrase."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法读取私钥，请检查 OpenSSH 格式和私钥口令。"
+            "value" : "无法读取私钥，请检查 OpenSSH / PEM 格式和私钥口令。"
           }
         }
       }
@@ -7066,13 +7831,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Only Ed25519 private key authentication is supported at this stage."
+            "value" : "This private key type is not supported. Use an Ed25519, RSA, or ECDSA private key."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此阶段仅支持 Ed25519 私钥认证。"
+            "value" : "不支持此私钥类型，请使用 Ed25519、RSA 或 ECDSA 私钥。"
           }
         }
       }
@@ -7134,13 +7899,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Import Ed25519 Private Key…"
+            "value" : "Import Private Key (Ed25519 / RSA / ECDSA)…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导入 Ed25519 私钥…"
+            "value" : "导入私钥（Ed25519 / RSA / ECDSA）…"
           }
         }
       }
@@ -9066,6 +9831,57 @@
         }
       }
     },
+    "tunnels.mode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tunnel Mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隧道类型"
+          }
+        }
+      }
+    },
+    "tunnels.mode.local" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local Forward (-L)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地转发 (-L)"
+          }
+        }
+      }
+    },
+    "tunnels.mode.socks5" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SOCKS5 Dynamic Proxy (-D)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SOCKS5 动态代理 (-D)"
+          }
+        }
+      }
+    },
     "tunnels.name" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9130,6 +9946,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目标端口"
+          }
+        }
+      }
+    },
+    "tunnels.socks5Hint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leave empty or 0 to auto-assign a local port. Binds strictly to 127.0.0.1 for socks5://127.0.0.1:<port>."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留空或填 0 将自动分配本机端口；代理仅监听 127.0.0.1，浏览器或终端可配置 socks5://127.0.0.1:端口。"
           }
         }
       }

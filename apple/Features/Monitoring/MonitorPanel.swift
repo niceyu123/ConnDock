@@ -49,7 +49,9 @@ struct MonitorPanel: View {
           serverInfoCard(session: session, target: target, palette: palette)
 
           if let session, let model = session.monitor {
-            LiveMonitorContent(model: model).id(session.id)
+            LiveMonitorContent(
+              model: model, bastionMode: session.connectionOptions.bastionMode
+            ).id(session.id)
           } else {
             HStack {
               Text(preferences.text("monitor.resources"))
@@ -318,6 +320,7 @@ private struct LiveMonitorContent: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.scenePhase) private var scenePhase
   @Bindable var model: ServerMonitorModel
+  var bastionMode = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -348,6 +351,26 @@ private struct LiveMonitorContent: View {
         .padding(8)
         .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
         .accessibilityIdentifier("monitor.error")
+      }
+      if bastionMode && model.isPaused && model.latest == nil && model.errorKey == nil {
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "shield.lefthalf.filled").foregroundStyle(.secondary)
+            Copy("monitor.bastionPaused")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          Button(preferences.text("monitor.resume")) { model.togglePaused() }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+          WorkspacePalette(scheme: scheme).raised, in: RoundedRectangle(cornerRadius: 7)
+        )
+        .accessibilityIdentifier("monitor.bastionNotice")
       }
       if model.isCollecting && model.latest == nil {
         HStack(spacing: 6) {
