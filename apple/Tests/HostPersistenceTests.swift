@@ -153,4 +153,24 @@ final class HostPersistenceTests: XCTestCase {
     XCTAssertThrowsError(try store.createGroup(name: "renamed"))
     XCTAssertEqual(store.groups.first?.name, "Renamed")
   }
+
+  func testMoveHostBetweenGroupsAndUngrouped() async throws {
+    let (defaults, domain) = try isolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let store = try HostLibrary(
+      memoryOnly: true, vault: TestCredentialStorage(), cleanupDefaults: defaults)
+    let group = try store.createGroup(name: "Production")
+    let saved = try await store.saveHost(
+      HostDraft(displayName: "Web-01", hostname: "web.example.invalid", username: "ops"),
+      credential: nil, rememberCredential: false)
+    XCTAssertNil(store.host(saved.id)?.groupID)
+
+    try store.moveHost(saved.id, toGroup: group.id)
+    XCTAssertEqual(store.host(saved.id)?.groupID, group.id)
+
+    try store.moveHost(saved.id, toGroup: nil)
+    XCTAssertNil(store.host(saved.id)?.groupID)
+
+    XCTAssertThrowsError(try store.moveHost(saved.id, toGroup: UUID()))
+  }
 }

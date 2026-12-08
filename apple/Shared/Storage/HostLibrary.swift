@@ -293,6 +293,19 @@ final class HostLibrary {
     try commit()
   }
 
+  func moveHost(_ id: UUID, toGroup groupID: UUID?) throws {
+    guard !isBusy else { throw HostLibraryError.busy }
+    guard let row = host(id) else { throw HostLibraryError.notFound }
+    if let groupID, !groups.contains(where: { $0.id == groupID }) {
+      throw HostLibraryError.invalidGroup
+    }
+    guard row.groupID != groupID else { return }
+    row.groupID = groupID
+    row.updatedAt = Date()
+    row.syncRevision += 1
+    try commit()
+  }
+
   func markConnected(_ id: UUID) throws {
     guard let row = host(id) else { return }
     row.lastConnectedAt = Date()

@@ -9,7 +9,8 @@ use std::sync::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, watch};
 
-pub const TRANSFER_CHUNK_BYTES: usize = 64 * 1024;
+pub const TRANSFER_CHUNK_BYTES: usize = 256 * 1024;
+const DEFAULT_SFTP_PACKET_BYTES: usize = 64 * 1024;
 pub const MAX_DIRECTORY_ENTRIES: usize = 10_000;
 const MAX_AUTHORIZED_DIRECTORY_ENTRIES: usize = 512;
 const MAX_AUTHORIZED_PATH_BYTES: usize = 4096;
@@ -321,8 +322,8 @@ impl SftpClient {
             .extensions
             .get("posix-rename@openssh.com")
             .is_some_and(|v| v == "1");
-        let mut read_size = TRANSFER_CHUNK_BYTES;
-        let mut write_size = TRANSFER_CHUNK_BYTES;
+        let mut read_size = DEFAULT_SFTP_PACKET_BYTES;
+        let mut write_size = DEFAULT_SFTP_PACKET_BYTES;
         if version
             .extensions
             .get("limits@openssh.com")
@@ -333,6 +334,8 @@ impl SftpClient {
             })
             .await?;
             let limits = russh_sftp::client::rawsession::Limits::from(limits);
+            read_size = TRANSFER_CHUNK_BYTES;
+            write_size = TRANSFER_CHUNK_BYTES;
             if let Some(size) = limits.read_len {
                 read_size = read_size.min(size as usize);
             }
@@ -1125,7 +1128,7 @@ mod tests {
     fn offsets_remain_64_bit_and_chunks_are_bounded() {
         assert_eq!(
             advance_offset(2 * 1024 * 1024 * 1024, TRANSFER_CHUNK_BYTES).unwrap(),
-            2_147_549_184
+            2 * 1024 * 1024 * 1024 + TRANSFER_CHUNK_BYTES as u64
         );
         assert_eq!(
             advance_offset(u64::MAX, 1),

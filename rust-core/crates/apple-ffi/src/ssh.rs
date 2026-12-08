@@ -189,6 +189,14 @@ impl SshConnection {
             .map(Into::into)
             .collect()
     }
+    pub async fn wait_events(&self) -> Vec<SshEvent> {
+        self.inner
+            .wait_events()
+            .await
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
     pub fn confirm_host_key(&self, fingerprint: String, accept: bool) -> Result<(), SshError> {
         self.inner
             .confirm_host_key(&fingerprint, accept)
@@ -256,6 +264,19 @@ impl SshConnection {
     }
     pub fn start_linux_monitor(&self) -> Result<Arc<crate::RemoteMonitor>, crate::RemoteFailure> {
         Ok(crate::RemoteMonitor::wrap(self.inner.linux_monitor()?))
+    }
+    pub async fn start_local_forward(
+        &self,
+        local_port: u16,
+        remote_host: String,
+        remote_port: u16,
+    ) -> Result<Arc<crate::LocalTunnel>, crate::RemoteFailure> {
+        Ok(Arc::new(crate::LocalTunnel {
+            inner: self
+                .inner
+                .start_local_forward(local_port, remote_host, remote_port)
+                .await?,
+        }))
     }
 }
 

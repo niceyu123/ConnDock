@@ -102,6 +102,49 @@ final class FoundationTests: XCTestCase {
     XCTAssertEqual(AppPreferences(defaults: defaults).terminalFont, .system)
   }
 
+  func testTerminalPresetAndCopyOnSelectPersist() {
+    let (preferences, defaults, domain) = isolatedPreferences()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    XCTAssertEqual(preferences.terminalColorPreset, .conndock)
+    XCTAssertFalse(preferences.terminalCopyOnSelect)
+    preferences.terminalColorPreset = .tokyoNight
+    preferences.terminalCopyOnSelect = true
+    let restored = AppPreferences(defaults: defaults)
+    XCTAssertEqual(restored.terminalColorPreset, .tokyoNight)
+    XCTAssertTrue(restored.terminalCopyOnSelect)
+    defaults.set("unknown", forKey: "terminal.colorPreset")
+    XCTAssertEqual(AppPreferences(defaults: defaults).terminalColorPreset, .conndock)
+  }
+
+  func testTunnelRuleStorePersistsPerServerAndValidates() throws {
+    let (preferences, defaults, domain) = isolatedPreferences()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let targetA = ConnectionTarget(
+      displayName: "Prod", host: "prod.example.invalid", port: 22, username: "ops",
+      usesPrivateKey: true)
+    let targetB = ConnectionTarget(
+      displayName: "Dev", host: "dev.example.invalid", port: 22, username: "ops",
+      usesPrivateKey: true)
+    let rule = TunnelRule(
+      id: UUID(), server: RemoteServerIdentity(targetA), name: "MySQL", localPort: 13306,
+      remoteHost: "127.0.0.1", remotePort: 3306)
+    try preferences.tunnelRules.save(rule)
+    XCTAssertEqual(preferences.tunnelRules.items(for: targetA).count, 1)
+    XCTAssertTrue(preferences.tunnelRules.items(for: targetB).isEmpty)
+
+    let restored = AppPreferences(defaults: defaults)
+    XCTAssertEqual(restored.tunnelRules.items(for: targetA).first?.localPort, 13306)
+
+    let invalid = TunnelRule(
+      id: UUID(), server: RemoteServerIdentity(targetA), name: "Bad", localPort: 8080,
+      remoteHost: "bad host", remotePort: 0)
+    XCTAssertFalse(invalid.isValid)
+    XCTAssertThrowsError(try preferences.tunnelRules.save(invalid))
+
+    try preferences.tunnelRules.remove(rule.id)
+    XCTAssertTrue(preferences.tunnelRules.items(for: targetA).isEmpty)
+  }
+
   func testBundledJetBrainsMonoIsAvailable() {
     XCTAssertTrue(TerminalFont.available.contains(.jetBrainsMono))
     XCTAssertEqual(

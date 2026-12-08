@@ -57,7 +57,7 @@ public struct SettingsScreen: View {
     .background(WorkspacePalette(scheme: scheme).canvas)
     .environment(\.locale, preferences.language.locale)
     .preferredColorScheme(preferences.appearance.colorScheme)
-    .tint(.primary)
+    .tint(WorkspacePalette(scheme: scheme).accent)
   }
 
   private var splitSettings: some View {
@@ -200,9 +200,30 @@ public struct SettingsScreen: View {
           ForEach(TerminalTheme.allCases) { theme in Copy(theme.titleKey).tag(theme) }
         }
         .accessibilityIdentifier("terminalThemePicker")
+        #if os(macOS)
+          Picker(
+            preferences.text("settings.terminalPalette"),
+            selection: $preferences.terminalColorPreset
+          ) {
+            ForEach(TerminalColorPreset.allCases) { preset in Copy(preset.titleKey).tag(preset) }
+          }
+          .accessibilityIdentifier("terminalPalettePicker")
+          Toggle(
+            preferences.text("settings.copyOnSelect"), isOn: $preferences.terminalCopyOnSelect
+          )
+          .accessibilityIdentifier("terminalCopyOnSelect")
+        #endif
       } footer: {
         Copy("settings.terminalDetail")
       }
+      #if os(macOS)
+        Section {
+          terminalPreviewCard
+            .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+        } header: {
+          Copy("settings.terminalPreview")
+        }
+      #endif
     case .security:
       Section {
         LabeledContent {
@@ -288,5 +309,45 @@ public struct SettingsScreen: View {
     default: "settings.developmentPreview"
     }
   }
+
+  #if os(macOS)
+    private var terminalPreviewCard: some View {
+      let resolvedScheme = preferences.terminalTheme.resolvedScheme(appScheme: scheme)
+      let terminalPalette = MacTerminalPalette(
+        scheme: resolvedScheme, preset: preferences.terminalColorPreset)
+      let previewFont = Font(
+        preferences.terminalFont.nativeFont(size: CGFloat(preferences.terminalFontSize)))
+      let bg = Color(nsColor: terminalPalette.background)
+      let fg = Color(nsColor: terminalPalette.foreground)
+      let accentGreen = terminalPalette.previewGreen
+      let accentBlue = terminalPalette.previewBlue
+      let accentAmber = terminalPalette.previewAmber
+
+      return VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 0) {
+          Text(verbatim: "ops@web-01").foregroundStyle(accentGreen)
+          Text(verbatim: ":").foregroundStyle(fg)
+          Text(verbatim: "~/app").foregroundStyle(accentBlue)
+          Text(verbatim: "$ uptime && ls -la").foregroundStyle(fg)
+        }
+        Text(verbatim: " 19:24:08 up 14 days,  3:12,  1 user,  load average: 0.18, 0.24, 0.21")
+          .foregroundStyle(fg.opacity(0.85))
+        HStack(spacing: 12) {
+          Text(verbatim: "drwxr-xr-x").foregroundStyle(fg.opacity(0.65))
+          Text(verbatim: "config.yaml").foregroundStyle(accentAmber)
+          Text(verbatim: "deploy.sh").foregroundStyle(accentGreen)
+          Text(verbatim: "logs/").foregroundStyle(accentBlue)
+        }
+      }
+      .font(previewFont)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(12)
+      .background(bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .strokeBorder(WorkspacePalette(scheme: scheme).border, lineWidth: 0.75)
+      }
+    }
+  #endif
 
 }

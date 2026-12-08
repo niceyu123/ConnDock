@@ -79,7 +79,7 @@ final class RemoteServicesTests: XCTestCase {
     while true {
       let chunk = try await reader.readChunk()
       if chunk.isEmpty { break }
-      XCTAssertLessThanOrEqual(chunk.count, 64 * 1024)
+      XCTAssertLessThanOrEqual(chunk.count, TransferDiskFile.chunkBytes)
       try await writer.writeChunk(chunk)
       count += chunk.count
     }
@@ -98,7 +98,7 @@ final class RemoteServicesTests: XCTestCase {
     let writer = TransferDiskFile()
     _ = try await writer.openDownload(name: "bounded.bin")
     do {
-      try await writer.writeChunk(Data(repeating: 0, count: 64 * 1024 + 1))
+      try await writer.writeChunk(Data(repeating: 0, count: TransferDiskFile.chunkBytes + 1))
       XCTFail("Oversized chunks must be rejected")
     } catch {}
     await writer.close(removeDownload: true)

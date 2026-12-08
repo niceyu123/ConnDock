@@ -80,7 +80,6 @@ public struct WorkspaceRoot: View {
     }
     .environment(\.locale, preferences.language.locale)
     .preferredColorScheme(preferences.appearance.colorScheme)
-    .tint(.primary)
   }
 }
 
@@ -104,25 +103,29 @@ public struct WorkspaceRoot: View {
     var body: some View {
       @Bindable var preferences = preferences
       let palette = WorkspacePalette(scheme: scheme)
-      let leftHeaderWidth: CGFloat = preferences.sidebarVisible ? preferences.sidebarWidth : 138
+      let leftHeaderWidth: CGFloat = preferences.sidebarVisible ? preferences.sidebarWidth : 132
 
       VStack(spacing: 0) {
         // 1. 顶部全局导航 (Header & Tabs) 与上下对齐
         HStack(spacing: 0) {
-          // 顶栏左侧固定区 (展开宽度严格与下方左栏一致，折叠自适应 138px，右侧带分割线)
-          HStack(spacing: 0) {
+          // 顶栏左侧固定区 (展开宽度严格与下方左栏一致，折叠保留品牌图标与展开按钮)
+          HStack(spacing: 6) {
             Spacer(minLength: 70)  // Native window controls.
+            if !preferences.sidebarVisible {
+              BrandIcon(size: 16)
+                .foregroundStyle(.secondary)
+            }
             Button {
               withAnimation(.easeInOut(duration: 0.2)) {
                 preferences.sidebarVisible.toggle()
               }
             } label: {
               Image(systemName: "sidebar.left")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 13.5))
+                .foregroundStyle(preferences.sidebarVisible ? palette.accent : .secondary)
                 .frame(width: 28, height: 28)
             }
-            .buttonStyle(SidebarButtonStyle())
+            .buttonStyle(SidebarButtonStyle(selected: preferences.sidebarVisible))
             .accessibilityLabel(
               preferences.text(
                 preferences.sidebarVisible ? "layout.hideSidebar" : "layout.showSidebar")
@@ -154,31 +157,34 @@ public struct WorkspaceRoot: View {
             Spacer(minLength: 8)
 
             // 顶栏右侧工具区
-            HStack(spacing: 5) {
-              IconButton(
-                key: preferences.inspectorVisible
-                  ? "layout.hideInspector" : "layout.showInspector",
-                symbol: "sidebar.right"
-              ) {
+            HStack(spacing: 4) {
+              Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
                   preferences.inspectorVisible.toggle()
                 }
+              } label: {
+                Image(systemName: "sidebar.right")
+                  .font(.system(size: 13.5))
+                  .foregroundStyle(preferences.inspectorVisible ? palette.accent : .secondary)
+                  .frame(width: 28, height: 28)
               }
-              .buttonStyle(.plain)
-              .font(.system(size: 11))
-              .background(
-                preferences.inspectorVisible ? palette.raised : Color.clear,
-                in: RoundedRectangle(cornerRadius: 5)
+              .buttonStyle(SidebarButtonStyle(selected: preferences.inspectorVisible))
+              .accessibilityLabel(
+                preferences.text(
+                  preferences.inspectorVisible ? "layout.hideInspector" : "layout.showInspector")
               )
-              .foregroundStyle(preferences.inspectorVisible ? palette.accent : .secondary)
+              .help(
+                preferences.text(
+                  preferences.inspectorVisible ? "layout.hideInspector" : "layout.showInspector")
+              )
               .accessibilityIdentifier("layout.toggleRightPanel")
             }
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.trailing, 10)
+            .padding(.trailing, 8)
           }
         }
         .frame(height: 38)
-        .background(palette.panel)
+        .background(palette.tabBar)
         .background(WindowDragArea())
         .overlay(alignment: .bottom) {
           Rectangle().fill(palette.border).frame(height: 1)
@@ -206,7 +212,7 @@ public struct WorkspaceRoot: View {
                 labelKey: "layout.resizeFiles")
             }
             FilesPanel()
-              .frame(height: preferences.filesVisible ? preferences.filesHeight : 36)
+              .frame(height: preferences.filesVisible ? preferences.filesHeight : 32)
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -216,7 +222,7 @@ public struct WorkspaceRoot: View {
               range: 240...360, direction: -1,
               labelKey: "layout.resizeInspector")
             MonitorPanel()
-              .frame(width: 240)
+              .frame(width: preferences.inspectorWidth)
               .transition(.move(edge: .trailing))
           }
         }
@@ -224,7 +230,7 @@ public struct WorkspaceRoot: View {
         .animation(.easeInOut(duration: 0.2), value: preferences.filesVisible)
         .animation(.easeInOut(duration: 0.2), value: preferences.inspectorVisible)
 
-        // 3. 底部全局状态栏 (Footer) 高度固定 24px
+        // 3. 底部轻量全局状态栏 (Footer) 高度固定 22px
         Rectangle().fill(palette.border).frame(height: 1)
         HStack(spacing: 8) {
           HStack(spacing: 5) {
@@ -232,14 +238,14 @@ public struct WorkspaceRoot: View {
               Circle().fill(Color.green).frame(width: 6, height: 6)
               Text(
                 verbatim:
-                  "\(preferences.text("ssh.state.connected")) \(session.target.title) (\(session.target.host))"
+                  "\(preferences.text("ssh.state.connected")) · \(session.target.title) (\(session.target.host))"
               )
-              .font(.system(size: 11, weight: .medium))
+              .font(.system(size: 10.5, weight: .medium))
               .foregroundStyle(.primary)
             } else {
               Circle().fill(Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
               Text(preferences.text("terminal.disconnected"))
-                .font(.system(size: 11))
+                .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
             }
           }
@@ -250,55 +256,27 @@ public struct WorkspaceRoot: View {
           HStack(spacing: 6) {
             Text(verbatim: "Rust \(version ?? "0.1.0")")
               .monospacedDigit()
-            Text(verbatim: "|")
+            Text(verbatim: "·")
               .foregroundStyle(.tertiary)
             HStack(spacing: 3) {
-              Image(systemName: "shield.fill")
+              Image(systemName: "lock.shield.fill")
                 .font(.system(size: 9))
                 .foregroundStyle(.secondary)
               Copy("hosts.deviceOnly")
             }
           }
-          .font(.system(size: 11))
+          .font(.system(size: 10.5))
           .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10)
-        .frame(height: 24)
+        .frame(height: 22)
         .background(palette.panel)
       }
       .background(palette.canvas)
+      .tint(palette.accent)
       .frame(minWidth: 1040, minHeight: 680)
       .focusedSceneValue(\.sshWorkspaceActive, true)
       .task { version = await BridgeProbe.shared.readInfo().version }
-      .onAppear {
-        // 初始状态智能联动：未连接服务器时，隐藏空监控栏，底栏折叠为标题条
-        if workspace.selectedSession?.isConnected != true {
-          preferences.sidebarVisible = true
-          preferences.filesVisible = false
-          preferences.inspectorVisible = false
-        }
-      }
-      .onChange(of: workspace.selectedSession?.isConnected) { _, isConnected in
-        withAnimation(.easeInOut(duration: 0.2)) {
-          if isConnected == true {
-            preferences.filesVisible = true
-            preferences.inspectorVisible = true
-          }
-        }
-      }
-      .onChange(of: workspace.selection) { _, _ in
-        if let session = workspace.selectedSession, session.isConnected {
-          withAnimation(.easeInOut(duration: 0.2)) {
-            preferences.filesVisible = true
-            preferences.inspectorVisible = true
-          }
-        } else if workspace.selectedSession == nil {
-          withAnimation(.easeInOut(duration: 0.2)) {
-            preferences.inspectorVisible = false
-            preferences.filesVisible = false
-          }
-        }
-      }
     }
   }
 
@@ -366,8 +344,47 @@ public struct WorkspaceRoot: View {
         Toggle(preferences.text("layout.files"), isOn: $preferences.filesVisible).keyboardShortcut(
           "j")
         Divider()
+        Button(preferences.text("terminal.tab.previous")) { selectAdjacentTab(offset: -1) }
+          .keyboardShortcut("[", modifiers: [.command, .shift])
+          .disabled(workspace.tabs.count < 2)
+        Button(preferences.text("terminal.tab.next")) { selectAdjacentTab(offset: 1) }
+          .keyboardShortcut("]", modifiers: [.command, .shift])
+          .disabled(workspace.tabs.count < 2)
+        ForEach(1...9, id: \.self) { index in
+          Button("\(preferences.text("terminal.tab")) \(index)") {
+            selectTab(number: index)
+          }
+          .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+          .disabled(workspace.tabs.count < 2 || (index < 9 && index > workspace.tabs.count))
+        }
+        Divider()
+        Button(preferences.text("terminal.font.increase")) { preferences.terminalFontSize += 1 }
+          .keyboardShortcut("=", modifiers: .command)
+          .disabled(preferences.terminalFontSize >= 24)
+        Button(preferences.text("terminal.font.decrease")) { preferences.terminalFontSize -= 1 }
+          .keyboardShortcut("-", modifiers: .command)
+          .disabled(preferences.terminalFontSize <= 10)
+        Button(preferences.text("terminal.font.reset")) { preferences.terminalFontSize = 13 }
+          .keyboardShortcut("0", modifiers: .command)
+          .disabled(preferences.terminalFontSize == 13)
+        Divider()
         Button(preferences.text("layout.reset")) { preferences.resetLayout() }
       }
+    }
+
+    private func selectAdjacentTab(offset: Int) {
+      guard workspace.tabs.count > 1,
+        let current = workspace.tabs.firstIndex(where: { $0.id == workspace.selection })
+      else { return }
+      let next = (current + offset + workspace.tabs.count) % workspace.tabs.count
+      workspace.activateTerminal(workspace.tabs[next].id)
+    }
+
+    private func selectTab(number: Int) {
+      guard !workspace.tabs.isEmpty else { return }
+      let index = number == 9 ? workspace.tabs.count - 1 : number - 1
+      guard workspace.tabs.indices.contains(index) else { return }
+      workspace.activateTerminal(workspace.tabs[index].id)
     }
   }
 #endif

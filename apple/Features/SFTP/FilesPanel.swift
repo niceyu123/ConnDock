@@ -25,7 +25,7 @@ struct FilesPanel: View {
   var body: some View {
     let palette = WorkspacePalette(scheme: scheme)
     VStack(spacing: 0) {
-      HStack(spacing: 12) {
+      HStack(spacing: 6) {
         #if os(macOS)
           IconButton(
             key: isExpanded ? "layout.hideFiles" : "layout.showFiles",
@@ -35,59 +35,81 @@ struct FilesPanel: View {
               preferences.filesVisible.toggle()
             }
           }
-          .buttonStyle(.plain)
+          .buttonStyle(SidebarButtonStyle())
+          .font(.system(size: 10.5, weight: .semibold))
+          .foregroundStyle(.secondary)
           .accessibilityIdentifier("sftp.togglePanel")
         #endif
-        ForEach(["files", "transfers", "commands"], id: \.self) { tab in
+        ForEach(["files", "transfers", "commands", "tunnels"], id: \.self) { tab in
+          let active = selected == tab && isExpanded
           Button {
             select(tab)
           } label: {
             HStack(spacing: 5) {
               SymbolLabel(
-                key: tab == "commands" ? "commands.title" : "sftp.\(tab)",
+                key: tab == "commands"
+                  ? "commands.title" : tab == "tunnels" ? "tunnels.title" : "sftp.\(tab)",
                 symbol: tab == "files"
-                  ? "folder" : tab == "transfers" ? "arrow.up.arrow.down" : "terminal")
+                  ? "folder"
+                  : tab == "transfers"
+                    ? "arrow.up.arrow.down"
+                    : tab == "commands" ? "terminal" : "arrow.left.arrow.right")
               if tab == "transfers", let model = workspace.selectedSession?.files {
                 let count = model.transfers.filter { $0.status.isActive || $0.status == .queued }
                   .count
-                if count > 0 { Text(count, format: .number).font(.caption.monospacedDigit()) }
+                if count > 0 {
+                  Text(count, format: .number)
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(palette.onAccent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(palette.accent, in: Capsule())
+                }
+              } else if tab == "tunnels",
+                let count = workspace.selectedSession?.tunnels?.activeCount,
+                count > 0
+              {
+                Text(count, format: .number)
+                  .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                  .foregroundStyle(.white)
+                  .padding(.horizontal, 5)
+                  .padding(.vertical, 1)
+                  .background(Color.green, in: Capsule())
               }
             }
-            .font(.system(size: 12, weight: selected == tab && isExpanded ? .semibold : .regular))
-            .foregroundStyle(selected == tab && isExpanded ? palette.accent : .secondary)
+            .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+            .foregroundStyle(active ? palette.accent : .secondary)
+            .padding(.horizontal, 8)
+            .frame(height: 32)
+            .overlay(alignment: .bottom) {
+              if active {
+                Capsule()
+                  .fill(palette.accent)
+                  .frame(height: 2)
+                  .padding(.horizontal, 4)
+              }
+            }
+            .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .accessibilityIdentifier("sftp.tab.\(tab)")
-          .accessibilityAddTraits(selected == tab && isExpanded ? .isSelected : [])
+          .accessibilityAddTraits(active ? .isSelected : [])
         }
         Spacer(minLength: 0)
-        #if os(macOS)
-          Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-              preferences.filesVisible.toggle()
-            }
-          } label: {
-            HStack(spacing: 3) {
-              Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
-                .font(.system(size: 9))
-              Text(preferences.text(isExpanded ? "layout.collapsePanel" : "layout.expandPanel"))
-                .font(.system(size: 11))
-            }
-            .foregroundStyle(.secondary)
-            .padding(.trailing, 4)
-          }
-          .buttonStyle(.plain)
-          .accessibilityIdentifier("sftp.expandCollapseText")
-        #endif
       }
-      .padding(.horizontal, 10).frame(height: 36)
+      .padding(.horizontal, 8).frame(height: 32)
       if isExpanded {
-        Divider()
+        Rectangle().fill(palette.border).frame(height: 1)
         if selected == "commands" {
           CommandsPanel()
+        } else if selected == "tunnels" {
+          TunnelsPanel()
         } else if let session = workspace.selectedSession, let model = session.files {
           if selected == "files" {
-            RemoteFileBrowser(model: model, target: session.target).id(session.id)
+            RemoteFileBrowser(
+              model: model, target: session.target, terminalDirectory: session.remoteDirectory
+            )
+            .id(session.id)
             if let transfer = model.transfers.first(where: {
               $0.status.isActive || $0.status == .queued
             })
@@ -149,10 +171,13 @@ struct FilesPanel: View {
 
 private struct RemoteFileBrowser: View {
   @Environment(AppPreferences.self) private var preferences
+  @Environment(\.colorScheme) private var scheme
   @Bindable var model: RemoteFilesModel
   let target: ConnectionTarget
+  var terminalDirectory: String? = nil
   @State private var showNameEditor = false
   @State private var editingEntry: RemoteFileEntry?
+  @State private var editRequest: RemoteEditRequest?
   @State private var deletingEntry: RemoteFileEntry?
   @State private var uploadCollision: URL?
   @State private var editingDirectory: String?
@@ -163,79 +188,190 @@ private struct RemoteFileBrowser: View {
   @State private var pathDraft: String?
   @State private var showsFilter = false
   @State private var fileFilter = ""
+  @State private var sortKey: FileSortKey = .name
+  @State private var sortAscending = true
   @FocusState private var field: BrowserField?
 
   private enum BrowserField { case path, filter }
+  private enum FileSortKey { case name, size, modified }
 
   private func matchesFilter(_ name: String) -> Bool {
     fileFilter.isEmpty || name.localizedCaseInsensitiveContains(fileFilter)
   }
 
+  private func sortedEntries(_ entries: [RemoteFileEntry]) -> [RemoteFileEntry] {
+    entries.sorted { lhs, rhs in
+      let lhsDir = lhs.kind == .directory
+      let rhsDir = rhs.kind == .directory
+      if lhsDir != rhsDir { return lhsDir }
+      let comparison: ComparisonResult
+      switch sortKey {
+      case .name:
+        comparison = lhs.name.localizedStandardCompare(rhs.name)
+      case .size:
+        let l = lhs.size ?? 0
+        let r = rhs.size ?? 0
+        comparison =
+          l == r
+          ? lhs.name.localizedStandardCompare(rhs.name)
+          : (l < r ? .orderedAscending : .orderedDescending)
+      case .modified:
+        let l = lhs.modifiedSeconds ?? 0
+        let r = rhs.modifiedSeconds ?? 0
+        comparison =
+          l == r
+          ? lhs.name.localizedStandardCompare(rhs.name)
+          : (l < r ? .orderedAscending : .orderedDescending)
+      }
+      return sortAscending ? comparison == .orderedAscending : comparison == .orderedDescending
+    }
+  }
+
+  private func toggleSort(_ key: FileSortKey) {
+    if sortKey == key {
+      sortAscending.toggle()
+    } else {
+      sortKey = key
+      sortAscending = true
+    }
+  }
+
   var body: some View {
+    let palette = WorkspacePalette(scheme: scheme)
     let destination = model.uploadDestination
-    let visibleEntries = model.entries.filter { matchesFilter($0.name) }
+    let visibleEntries = sortedEntries(model.entries.filter { matchesFilter($0.name) })
+    let actionsDisabled =
+      !model.isConnected || model.isLoading || model.path == nil || pathDraft != nil
     VStack(spacing: 0) {
       Group {
         if let pathDraft {
           pathEditor(pathDraft)
         } else {
-          HStack(spacing: 8) {
-            IconButton(key: "sftp.parent", symbol: "arrow.up") {
-              model.browse(RemotePaths.parent(model.path ?? "/"))
+          HStack(spacing: 4) {
+            Group {
+              IconButton(key: "sftp.parent", symbol: "arrow.up") {
+                model.browse(RemotePaths.parent(model.path ?? "/"))
+              }
+              .disabled(model.path == nil || model.path == "/")
+              IconButton(key: "sftp.home", symbol: "house") { model.browse(".") }
             }
-            .disabled(model.path == nil || model.path == "/")
-            IconButton(key: "sftp.home", symbol: "house") { model.browse(".") }
-            breadcrumbs
-            IconButton(key: "sftp.editPath", symbol: "pencil") {
-              pathDraft = model.failedBrowsePath ?? model.path ?? "/"
+            #if os(macOS)
+              .buttonStyle(SidebarButtonStyle())
+            #endif
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .disabled(!model.isConnected || model.isLoading)
+
+            HStack(spacing: 4) {
+              breadcrumbs
+              IconButton(key: "sftp.editPath", symbol: "pencil") {
+                pathDraft = model.failedBrowsePath ?? model.path ?? "/"
+              }
+              .buttonStyle(.plain)
+              .font(.system(size: 10.5))
+              .foregroundStyle(.secondary)
+              .accessibilityIdentifier("sftp.editPath")
             }
-            .accessibilityIdentifier("sftp.editPath")
-            bookmarkControls
-            IconButton(key: "sftp.refresh", symbol: "arrow.clockwise") { model.browse() }
-              .accessibilityIdentifier("sftp.refresh")
+            .padding(.leading, 8)
+            .padding(.trailing, 4)
+            .frame(height: 24)
+            .background(palette.raised, in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+              RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
+            }
+            .disabled(!model.isConnected || model.isLoading)
+
+            HStack(spacing: 2) {
+              bookmarkControls
+                .disabled(!model.isConnected || model.isLoading)
+
+              Rectangle()
+                .fill(palette.border)
+                .frame(width: 1, height: 14)
+                .padding(.horizontal, 3)
+
+              Group {
+                IconButton(key: "sftp.newDirectory", symbol: "folder.badge.plus") {
+                  editingEntry = nil
+                  editingDirectory = model.path
+                  showNameEditor = true
+                }
+                .disabled(actionsDisabled || destination == nil)
+                .accessibilityIdentifier("sftp.newDirectory")
+
+                IconButton(key: "action.upload", symbol: "square.and.arrow.up") {
+                  model.showUploadImporter = true
+                  uploadDestination = model.uploadDestination
+                }
+                .disabled(actionsDisabled || destination == nil)
+                .accessibilityIdentifier("sftp.upload")
+
+                IconButton(key: "action.download", symbol: "square.and.arrow.down") {
+                  model.download()
+                }
+                .disabled(actionsDisabled || !model.canDownloadSelection)
+                .accessibilityIdentifier("sftp.download")
+
+                #if os(macOS)
+                  IconButton(key: "sftp.editFile", symbol: "square.and.pencil") {
+                    if let entry = model.selectedEntry {
+                      beginEdit(entry, in: model.path)
+                    }
+                  }
+                  .disabled(actionsDisabled || !model.canDownloadSelection)
+                  .accessibilityIdentifier("sftp.editFile")
+                #endif
+              }
+
+              Rectangle()
+                .fill(palette.border)
+                .frame(width: 1, height: 14)
+                .padding(.horizontal, 3)
+
+              IconButton(key: "sftp.filter", symbol: "line.3.horizontal.decrease") {
+                showsFilter.toggle()
+                if !showsFilter { fileFilter = "" }
+              }
+              .foregroundStyle(showsFilter ? palette.accent : .secondary)
+              .disabled(actionsDisabled)
+              .accessibilityAddTraits(showsFilter ? .isSelected : [])
+              .accessibilityIdentifier("sftp.filterToggle")
+
+              #if os(macOS)
+                IconButton(key: "sftp.followTerminal", symbol: "scope") {
+                  preferences.followTerminalDirectory.toggle()
+                  if preferences.followTerminalDirectory, let dir = terminalDirectory,
+                    dir != model.path
+                  {
+                    model.browse(dir)
+                  }
+                }
+                .foregroundStyle(preferences.followTerminalDirectory ? palette.accent : .secondary)
+                .disabled(!model.isConnected)
+                .accessibilityAddTraits(preferences.followTerminalDirectory ? .isSelected : [])
+                .accessibilityIdentifier("sftp.followTerminal")
+              #endif
+
+              if model.isLoading {
+                ProgressView().controlSize(.mini).frame(width: 24, height: 24)
+              } else {
+                IconButton(key: "sftp.refresh", symbol: "arrow.clockwise") { model.browse() }
+                  .disabled(!model.isConnected || model.isLoading)
+                  .accessibilityIdentifier("sftp.refresh")
+              }
+            }
+            #if os(macOS)
+              .buttonStyle(SidebarButtonStyle())
+            #endif
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
           }
         }
       }
-      .padding(.horizontal, 12).padding(.vertical, 4)
-      .disabled(!model.isConnected || model.isLoading)
-      HStack(spacing: 14) {
-        Button {
-          editingEntry = nil
-          editingDirectory = model.path
-          showNameEditor = true
-        } label: {
-          SymbolLabel(key: "sftp.newDirectory", symbol: "folder.badge.plus")
-        }
-        .disabled(destination == nil)
-        .accessibilityIdentifier("sftp.newDirectory")
-        Button {
-          model.showUploadImporter = true
-          uploadDestination = model.uploadDestination
-        } label: {
-          SymbolLabel(key: "action.upload", symbol: "square.and.arrow.up")
-        }
-        .disabled(destination == nil)
-        .accessibilityIdentifier("sftp.upload")
-        Button {
-          model.download()
-        } label: {
-          SymbolLabel(key: "action.download", symbol: "square.and.arrow.down")
-        }
-        .disabled(!model.canDownloadSelection).accessibilityIdentifier("sftp.download")
-        Spacer(minLength: 0)
-        if model.isLoading { ProgressView().controlSize(.small) }
-        IconButton(key: "sftp.filter", symbol: "line.3.horizontal.decrease") {
-          showsFilter.toggle()
-          if !showsFilter { fileFilter = "" }
-        }
-        .accessibilityAddTraits(showsFilter ? .isSelected : [])
-        .accessibilityIdentifier("sftp.filterToggle")
-      }
-      .font(.caption).buttonStyle(.borderless)
-      .padding(.horizontal, 16).padding(.vertical, 6)
-      .disabled(!model.isConnected || model.isLoading || model.path == nil || pathDraft != nil)
+      .padding(.horizontal, 10).padding(.vertical, 5)
       if showsFilter, pathDraft == nil { filterEditor }
-      Divider()
+      Rectangle().fill(palette.border).frame(height: 1)
       if let error = model.errorKey {
         HStack {
           Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -243,57 +379,36 @@ private struct RemoteFileBrowser: View {
           Spacer()
           Button(preferences.text("action.retry")) { model.retryBrowse() }
         }
-        .padding(12).accessibilityIdentifier("sftp.error")
+        .padding(10).accessibilityIdentifier("sftp.error")
       }
       #if os(macOS)
-        if model.isConnected, model.path != nil {
-          fileColumns([
-            preferences.text("sftp.columnSize"),
-            preferences.text("sftp.columnType"),
-            preferences.text("sftp.columnModified"),
-            preferences.text("sftp.columnPermissions"),
-            preferences.text("sftp.columnOwner"),
-          ]) {
-            Copy("sftp.columnName").lineLimit(1)
+        GeometryReader { geometry in
+          let layout = FileColumnLayout(width: geometry.size.width)
+          VStack(spacing: 0) {
+            if model.isConnected, model.path != nil {
+              fileHeaderRow(layout: layout)
+                .padding(.horizontal, 12)
+                .frame(height: 24)
+                .background(palette.sidebar.opacity(0.6))
+              Rectangle().fill(palette.border).frame(height: 1)
+            }
+            fileListContent(visibleEntries: visibleEntries, layout: layout, palette: palette)
           }
-          .font(.caption.weight(.medium))
-          .foregroundStyle(.secondary)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 6)
-          Divider()
         }
+      #else
+        fileListContent(visibleEntries: visibleEntries, palette: palette)
       #endif
-      if !model.isConnected {
-        EmptyPanel(
-          symbol: "network.slash", title: "ssh.state.disconnected", detail: "sftp.emptyDetail",
-          compact: true)
-      } else if model.isLoading && model.entries.isEmpty {
-        ProgressView(preferences.text("sftp.loading")).frame(
-          maxWidth: .infinity, maxHeight: .infinity)
-      } else if model.entries.isEmpty {
-        EmptyPanel(
-          symbol: "folder", title: "sftp.emptyDirectory", detail: "sftp.emptyDirectoryDetail",
-          compact: true)
-      } else if visibleEntries.isEmpty {
-        Copy("sftp.noFilterResults").font(.callout).foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else {
-        List {
-          ForEach(visibleEntries, id: \.name) { entry in
-            fileRow(entry)
-              #if os(macOS)
-                .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
-              #endif
-              .listRowBackground(
-                model.selectedName == entry.name ? Color.primary.opacity(0.07) : .clear)
-          }
-        }
-        .listStyle(.plain).scrollContentBackground(.hidden)
-        .disabled(model.isLoading || pathDraft != nil)
-        .accessibilityIdentifier("sftp.directoryList")
-      }
     }
     .onChange(of: model.path) { _, _ in fileFilter = "" }
+    .onChange(of: terminalDirectory) { _, directory in
+      #if os(macOS)
+        if preferences.followTerminalDirectory, model.isConnected, !model.isLoading,
+          pathDraft == nil, let directory, directory != model.path
+        {
+          model.browse(directory)
+        }
+      #endif
+    }
     .onChange(of: model.isConnected) { _, connected in
       if !connected { pathDraft = nil }
     }
@@ -347,6 +462,9 @@ private struct RemoteFileBrowser: View {
         if let uploadDestination { _ = acceptUploads(urls, to: uploadDestination) }
       case .failure: model.errorKey = "sftp.error.localFile"
       }
+    }
+    .sheet(item: $editRequest) { request in
+      RemoteFileEditorSheet(model: model, request: request)
     }
     .sheet(isPresented: $showNameEditor) {
       FileNameEditor(
@@ -570,13 +688,14 @@ private struct RemoteFileBrowser: View {
     let store = preferences.remoteBookmarks
     let saved = store.items(for: target)
     let currentSaved = model.path.map { store.contains($0, for: target) } ?? false
-    return HStack(spacing: 6) {
+    return HStack(spacing: 2) {
       IconButton(
         key: currentSaved ? "sftp.removeBookmark" : "sftp.addBookmark",
         symbol: currentSaved ? "star.fill" : "star"
       ) {
         if let path = model.path { toggleBookmark(path) }
       }
+      .foregroundStyle(currentSaved ? .orange : .secondary)
       .disabled(model.path == nil || model.isLoading)
       .accessibilityIdentifier("sftp.bookmarkCurrent")
       Menu {
@@ -601,10 +720,20 @@ private struct RemoteFileBrowser: View {
           }
         }
       } label: {
-        SymbolLabel(key: "sftp.bookmarks", symbol: "bookmark")
+        Image(systemName: "bookmark")
+          .font(.system(size: 11.5))
+          .foregroundStyle(.secondary)
+          .frame(width: 24, height: 24)
+          #if os(macOS)
+            .modifier(SidebarHighlight())
+          #endif
       }
-      .menuStyle(.borderlessButton).fixedSize()
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
       .disabled(model.isLoading)
+      .accessibilityLabel(preferences.text("sftp.bookmarks"))
+      .help(preferences.text("sftp.bookmarks"))
       .accessibilityIdentifier("sftp.bookmarks")
     }
   }
@@ -615,14 +744,41 @@ private struct RemoteFileBrowser: View {
     } catch { model.errorKey = "sftp.bookmarkError" }
   }
 
+  private func fileIcon(_ entry: RemoteFileEntry) -> (symbol: String, color: Color) {
+    switch entry.kind {
+    case .directory: return ("folder.fill", WorkspacePalette(scheme: scheme).accent)
+    case .symlink: return ("link", .cyan)
+    case .other: return ("doc.questionmark", .secondary)
+    case .regular:
+      let ext = URL(fileURLWithPath: entry.name).pathExtension.lowercased()
+      switch ext {
+      case "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar":
+        return ("doc.zipper", .orange)
+      case "sh", "zsh", "bash", "py", "rb", "js", "ts", "rs", "swift", "go", "c", "h":
+        return ("chevron.left.forwardslash.chevron.right", .green)
+      case "json", "yaml", "yml", "toml", "xml", "ini", "conf", "env":
+        return ("doc.badge.gearshape", .purple)
+      case "png", "jpg", "jpeg", "gif", "webp", "svg":
+        return ("photo", .pink)
+      case "log", "txt", "md":
+        return ("doc.text", .secondary)
+      default:
+        return ("doc", .secondary)
+      }
+    }
+  }
+
   private func fileName(_ entry: RemoteFileEntry) -> some View {
-    HStack(spacing: 10) {
-      Image(
-        systemName: entry.kind == .directory
-          ? "folder.fill" : entry.kind == .symlink ? "link" : "doc"
-      )
-      .foregroundStyle(entry.kind == .directory ? .blue : .secondary).accessibilityHidden(true)
-      Text(verbatim: entry.name).lineLimit(1).truncationMode(.middle)
+    let icon = fileIcon(entry)
+    return HStack(spacing: 8) {
+      Image(systemName: icon.symbol)
+        .font(.system(size: 12.5))
+        .foregroundStyle(icon.color)
+        .frame(width: 16)
+        .accessibilityHidden(true)
+      Text(verbatim: entry.name)
+        .font(.system(size: 12))
+        .lineLimit(1).truncationMode(.middle)
     }
   }
 
@@ -633,21 +789,104 @@ private struct RemoteFileBrowser: View {
   }
 
   #if os(macOS)
-    private func fileColumns<Name: View>(
-      _ details: [String], @ViewBuilder name: () -> Name
+    private struct FileColumnLayout {
+      let showPermissions: Bool
+      let showType: Bool
+      let showOwner: Bool
+
+      init(width: CGFloat) {
+        showPermissions = width >= 540
+        showType = width >= 660
+        showOwner = width >= 760
+      }
+    }
+
+    @ViewBuilder
+    private func fileListContent(
+      visibleEntries: [RemoteFileEntry], layout: FileColumnLayout, palette: WorkspacePalette
     ) -> some View {
-      let widths: [CGFloat] = [64, 68, 140, 68, 82]
-      return HStack(spacing: 4) {
-        name().frame(maxWidth: .infinity, alignment: .leading)
-        ForEach(details.indices, id: \.self) { index in
-          Text(verbatim: details[index])
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .help(details[index])
-            .frame(width: widths[index], alignment: index == 0 ? .trailing : .center)
+      if !model.isConnected {
+        EmptyPanel(
+          symbol: "network.slash", title: "ssh.state.disconnected", detail: "sftp.emptyDetail",
+          compact: true)
+      } else if model.isLoading && model.entries.isEmpty {
+        ProgressView(preferences.text("sftp.loading")).frame(
+          maxWidth: .infinity, maxHeight: .infinity)
+      } else if model.entries.isEmpty {
+        EmptyPanel(
+          symbol: "folder", title: "sftp.emptyDirectory", detail: "sftp.emptyDirectoryDetail",
+          compact: true)
+      } else if visibleEntries.isEmpty {
+        Copy("sftp.noFilterResults").font(.callout).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        List {
+          ForEach(visibleEntries, id: \.name) { entry in
+            fileRow(entry, layout: layout)
+              .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+              .listRowSeparator(.hidden)
+              .listRowBackground(
+                model.selectedName == entry.name ? palette.selection : Color.clear)
+          }
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden)
+        .disabled(model.isLoading || pathDraft != nil)
+        .accessibilityIdentifier("sftp.directoryList")
+      }
+    }
+
+    private func sortHeaderButton(_ key: FileSortKey, titleKey: String, alignment: Alignment)
+      -> some View
+    {
+      Button {
+        toggleSort(key)
+      } label: {
+        HStack(spacing: 3) {
+          if alignment == .trailing { Spacer(minLength: 0) }
+          Copy(titleKey).lineLimit(1)
+          if sortKey == key {
+            Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
+              .font(.system(size: 8, weight: .semibold))
+          }
+          if alignment == .leading { Spacer(minLength: 0) }
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    }
+
+    private func fileHeaderRow(layout: FileColumnLayout) -> some View {
+      HStack(spacing: 6) {
+        sortHeaderButton(.name, titleKey: "sftp.columnName", alignment: .leading)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        sortHeaderButton(.size, titleKey: "sftp.columnSize", alignment: .trailing)
+          .frame(width: 68, alignment: .trailing)
+        if layout.showType {
+          Copy("sftp.columnType").lineLimit(1)
+            .frame(width: 62, alignment: .center)
+        }
+        sortHeaderButton(.modified, titleKey: "sftp.columnModified", alignment: .center)
+          .frame(width: 136, alignment: .center)
+        if layout.showPermissions {
+          Copy("sftp.columnPermissions").lineLimit(1)
+            .frame(width: 82, alignment: .center)
+        }
+        if layout.showOwner {
+          Copy("sftp.columnOwner").lineLimit(1)
+            .frame(width: 82, alignment: .center)
         }
       }
+      .font(.system(size: 11, weight: .medium))
+      .foregroundStyle(.secondary)
+    }
+
+    private func symbolicPermissions(_ mode: UInt32) -> String {
+      let bits: [(UInt32, Character)] = [
+        (0o400, "r"), (0o200, "w"), (0o100, "x"),
+        (0o040, "r"), (0o020, "w"), (0o010, "x"),
+        (0o004, "r"), (0o002, "w"), (0o001, "x"),
+      ]
+      return String(bits.map { (mode & $0.0) != 0 ? $0.1 : "-" })
     }
 
     private func fileTypeKey(_ kind: RemoteEntryKind) -> String {
@@ -658,12 +897,43 @@ private struct RemoteFileBrowser: View {
       case .other: "sftp.typeOther"
       }
     }
+  #else
+    @ViewBuilder
+    private func fileListContent(visibleEntries: [RemoteFileEntry], palette: WorkspacePalette)
+      -> some View
+    {
+      if !model.isConnected {
+        EmptyPanel(
+          symbol: "network.slash", title: "ssh.state.disconnected", detail: "sftp.emptyDetail",
+          compact: true)
+      } else if model.isLoading && model.entries.isEmpty {
+        ProgressView(preferences.text("sftp.loading")).frame(
+          maxWidth: .infinity, maxHeight: .infinity)
+      } else if model.entries.isEmpty {
+        EmptyPanel(
+          symbol: "folder", title: "sftp.emptyDirectory", detail: "sftp.emptyDirectoryDetail",
+          compact: true)
+      } else if visibleEntries.isEmpty {
+        Copy("sftp.noFilterResults").font(.callout).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        List {
+          ForEach(visibleEntries, id: \.name) { entry in
+            fileRow(entry)
+              .listRowBackground(
+                model.selectedName == entry.name ? palette.selection : Color.clear)
+          }
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden)
+        .disabled(model.isLoading || pathDraft != nil)
+        .accessibilityIdentifier("sftp.directoryList")
+      }
+    }
   #endif
 
-  private func fileRow(_ entry: RemoteFileEntry) -> some View {
-    let directory = model.path
-    return Group {
-      #if os(macOS)
+  #if os(macOS)
+    private func fileRow(_ entry: RemoteFileEntry, layout: FileColumnLayout) -> some View {
+      fileRowContainer(entry) {
         let missing = preferences.text("common.unavailable")
         let modified =
           entry.modifiedSeconds.map {
@@ -671,23 +941,55 @@ private struct RemoteFileBrowser: View {
               .dateTime.year().month(.abbreviated).day().hour().minute().locale(
                 preferences.language.locale))
           } ?? missing
-        let permissions = entry.permissions.map { String(format: "%03o", $0 & 0o7777) } ?? missing
+        let permSymbolic = entry.permissions.map { symbolicPermissions($0) } ?? missing
+        let permOctal = entry.permissions.map { String(format: "%04o", $0 & 0o7777) } ?? missing
         let user = entry.ownerName ?? entry.uid.map(String.init)
         let group = entry.groupName ?? entry.gid.map(String.init)
         let owner =
           user == nil && group == nil
           ? missing
           : "\(user ?? missing)/\(group ?? missing)"
-        fileColumns([
-          fileSize(entry) ?? missing,
-          preferences.text(fileTypeKey(entry.kind)),
-          modified,
-          permissions,
-          owner,
-        ]) {
-          fileName(entry)
+        HStack(spacing: 6) {
+          fileName(entry).frame(maxWidth: .infinity, alignment: .leading)
+          Text(verbatim: fileSize(entry) ?? missing)
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(width: 68, alignment: .trailing)
+          if layout.showType {
+            Text(verbatim: preferences.text(fileTypeKey(entry.kind)))
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .frame(width: 62, alignment: .center)
+          }
+          Text(verbatim: modified)
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(width: 136, alignment: .center)
+          if layout.showPermissions {
+            Text(verbatim: permSymbolic)
+              .font(.system(size: 10.5, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .help(permOctal)
+              .frame(width: 82, alignment: .center)
+          }
+          if layout.showOwner {
+            Text(verbatim: owner)
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .help(owner)
+              .frame(width: 82, alignment: .center)
+          }
         }
-      #else
+      }
+    }
+  #else
+    private func fileRow(_ entry: RemoteFileEntry) -> some View {
+      fileRowContainer(entry) {
         HStack(spacing: 10) {
           fileName(entry)
           Spacer(minLength: 8)
@@ -695,51 +997,83 @@ private struct RemoteFileBrowser: View {
             Text(verbatim: size).foregroundStyle(.secondary).font(.caption.monospacedDigit())
           }
         }
-      #endif
+      }
     }
-    .font(.callout).padding(.vertical, 4).contentShape(Rectangle())
-    .onTapGesture(count: 2) { model.open(entry) }
-    .onTapGesture {
-      model.selectedName = entry.name
-      #if os(iOS)
-        if entry.kind == .directory { model.open(entry) }
-      #endif
-    }
-    .contextMenu {
-      if let directory {
-        let bookmarkPath =
-          entry.kind == .directory
-          ? try? RemotePaths.child(directory, name: entry.name) : directory
-        let selectedName = entry.kind == .directory ? nil : entry.name
-        if let bookmarkPath {
-          let saved = preferences.remoteBookmarks.contains(
-            bookmarkPath, selectedName: selectedName, for: target)
-          Button(preferences.text(saved ? "sftp.removeBookmark" : "sftp.addBookmark")) {
-            toggleBookmark(bookmarkPath, selectedName: selectedName)
+  #endif
+
+  private func fileRowContainer<Content: View>(
+    _ entry: RemoteFileEntry, @ViewBuilder content: () -> Content
+  ) -> some View {
+    let directory = model.path
+    return content()
+      .font(.callout).padding(.vertical, 3.5).contentShape(Rectangle())
+      .onTapGesture(count: 2) { model.open(entry) }
+      .onTapGesture {
+        model.selectedName = entry.name
+        #if os(iOS)
+          if entry.kind == .directory { model.open(entry) }
+        #endif
+      }
+      .contextMenu {
+        if let directory {
+          let bookmarkPath =
+            entry.kind == .directory
+            ? try? RemotePaths.child(directory, name: entry.name) : directory
+          let selectedName = entry.kind == .directory ? nil : entry.name
+          if let bookmarkPath {
+            let saved = preferences.remoteBookmarks.contains(
+              bookmarkPath, selectedName: selectedName, for: target)
+            Button(preferences.text(saved ? "sftp.removeBookmark" : "sftp.addBookmark")) {
+              toggleBookmark(bookmarkPath, selectedName: selectedName)
+            }
+            Divider()
           }
-          Divider()
         }
+        if entry.kind == .directory || entry.kind == .symlink {
+          Button(preferences.text("sftp.openDirectory")) { model.open(entry) }
+        }
+        if entry.kind == .regular || entry.kind == .symlink {
+          #if os(macOS)
+            Button(preferences.text("sftp.editFile")) { beginEdit(entry, in: directory) }
+            Button(preferences.text("sftp.downloadTo")) {
+              Task { await downloadToPanel(entry, from: directory) }
+            }
+          #endif
+          Button(preferences.text("action.download")) { model.download(entry, from: directory) }
+        }
+        Button(preferences.text("sftp.rename")) {
+          editingEntry = entry
+          editingDirectory = directory
+          showNameEditor = true
+        }
+        .disabled(model.uploadDestination == nil)
+        Button(preferences.text("action.delete"), role: .destructive) {
+          deletingEntry = entry
+          deletingDirectory = directory
+        }
+        .disabled(model.uploadDestination == nil)
       }
-      if entry.kind == .directory || entry.kind == .symlink {
-        Button(preferences.text("sftp.openDirectory")) { model.open(entry) }
-      }
-      if entry.kind == .regular || entry.kind == .symlink {
-        Button(preferences.text("action.download")) { model.download(entry, from: directory) }
-      }
-      Button(preferences.text("sftp.rename")) {
-        editingEntry = entry
-        editingDirectory = directory
-        showNameEditor = true
-      }
-      .disabled(model.uploadDestination == nil)
-      Button(preferences.text("action.delete"), role: .destructive) {
-        deletingEntry = entry
-        deletingDirectory = directory
-      }
-      .disabled(model.uploadDestination == nil)
-    }
-    .accessibilityIdentifier("sftp.entry.\(entry.name)")
+      .accessibilityIdentifier("sftp.entry.\(entry.name)")
   }
+
+  private func beginEdit(_ entry: RemoteFileEntry, in directory: String?) {
+    guard let directory, let path = try? RemotePaths.child(directory, name: entry.name) else {
+      model.errorKey = "remote.error.invalidPath"
+      return
+    }
+    editRequest = RemoteEditRequest(name: entry.name, remotePath: path)
+  }
+
+  #if os(macOS)
+    @MainActor
+    private func downloadToPanel(_ entry: RemoteFileEntry, from directory: String?) async {
+      let panel = NSSavePanel()
+      panel.nameFieldStringValue = entry.name
+      panel.canCreateDirectories = true
+      guard await panel.begin() == .OK, let destination = panel.url else { return }
+      model.download(entry, from: directory, to: destination)
+    }
+  #endif
 }
 
 private struct FileNameEditor: View {
@@ -829,11 +1163,19 @@ private struct TransferRow: View {
         ProgressView().progressViewStyle(.linear)
           .accessibilityLabel(preferences.text(transfer.status.key))
       }
-      HStack {
+      HStack(spacing: 6) {
         Text(verbatim: byteCount(transfer.bytesTransferred))
         if let total = transfer.totalBytes {
           Text(verbatim: "/")
           Text(verbatim: byteCount(total))
+        }
+        if let rate = transfer.bytesPerSecond, rate.isFinite, rate > 0 {
+          Text(verbatim: "·")
+          Text(verbatim: "\(byteCount(UInt64(min(rate, Double(UInt64.max)))))/s")
+        }
+        if let remaining = transfer.estimatedRemainingSeconds, remaining.isFinite, remaining >= 1 {
+          Text(verbatim: "·")
+          Text(verbatim: etaString(remaining))
         }
         Spacer()
         if let fraction = transfer.fractionCompleted {
@@ -861,5 +1203,16 @@ private struct TransferRow: View {
 
   private func byteCount(_ bytes: UInt64) -> String {
     Int64(clamping: bytes).formatted(.byteCount(style: .file).locale(preferences.language.locale))
+  }
+
+  private func etaString(_ seconds: TimeInterval) -> String {
+    let formatter = DateComponentsFormatter()
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.locale = preferences.language.locale
+    formatter.calendar = calendar
+    formatter.allowedUnits = seconds >= 3600 ? [.hour, .minute] : [.minute, .second]
+    formatter.maximumUnitCount = 2
+    formatter.unitsStyle = .abbreviated
+    return formatter.string(from: seconds) ?? ""
   }
 }

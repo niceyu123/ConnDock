@@ -35,7 +35,7 @@ struct HostSidebar: View {
     let palette = WorkspacePalette(scheme: scheme)
     Group {
       #if os(macOS)
-        desktopSidebar(search: $workspace.search)
+        desktopSidebar(search: $workspace.search, palette: palette)
       #else
         mobileSidebar(search: $workspace.search, palette: palette)
       #endif
@@ -70,16 +70,17 @@ struct HostSidebar: View {
   }
 
   #if os(macOS)
-    private func desktopSidebar(search: Binding<String>) -> some View {
+    private func desktopSidebar(search: Binding<String>, palette: WorkspacePalette) -> some View {
       VStack(spacing: 0) {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
           HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-              .font(.system(size: 14))
+              .font(.system(size: 12.5))
               .foregroundStyle(.secondary)
               .accessibilityHidden(true)
             TextField(preferences.text("hosts.sidebarSearch"), text: search)
               .textFieldStyle(.plain)
+              .font(.system(size: 12.5))
               .focused($searchFocused)
               .accessibilityIdentifier("hostSearch")
               .task(id: workspace.searchFocused) {
@@ -89,20 +90,42 @@ struct HostSidebar: View {
                 guard !Task.isCancelled else { return }
                 searchFocused = true
               }
-            Text(verbatim: "⌘K")
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-              .accessibilityHidden(true)
+            if !search.wrappedValue.isEmpty {
+              Button {
+                search.wrappedValue = ""
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .font(.system(size: 11.5))
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel(preferences.text("sftp.clearFilter"))
+            } else {
+              Text(verbatim: "⌘K")
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1.5)
+                .background(palette.border.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
+                .accessibilityHidden(true)
+            }
           }
           .padding(.horizontal, 8)
           .frame(height: 28)
-          .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
+          .background(palette.raised, in: RoundedRectangle(cornerRadius: 7))
+          .overlay {
+            RoundedRectangle(cornerRadius: 7)
+              .strokeBorder(
+                searchFocused ? palette.accent.opacity(0.75) : palette.border.opacity(0.7),
+                lineWidth: 0.8)
+          }
 
           Menu {
             SidebarCreationActions(showShortcut: true)
           } label: {
             Image(systemName: "plus")
-              .font(.system(size: 14, weight: .medium))
+              .font(.system(size: 13.5, weight: .semibold))
+              .foregroundStyle(.primary)
               .frame(width: 28, height: 28)
               .modifier(SidebarHighlight())
           }
@@ -114,10 +137,13 @@ struct HostSidebar: View {
           .accessibilityIdentifier("sidebarCreateMenu")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
 
         SavedHostList(requestGroupDeletion: { deletingGroupID = $0 })
           .frame(maxHeight: .infinity)
+
+        Rectangle().fill(palette.border.opacity(0.75)).frame(height: 1)
 
         HStack(spacing: 4) {
           SSHConfigImportButton(iconOnly: true)
@@ -130,11 +156,11 @@ struct HostSidebar: View {
           .accessibilityIdentifier("openSettings")
           Spacer(minLength: 0)
         }
-        .font(.system(size: 14))
+        .font(.system(size: 13.5))
         .foregroundStyle(.secondary)
         .buttonStyle(SidebarButtonStyle())
         .padding(.horizontal, 10)
-        .frame(height: 36)
+        .frame(height: 34)
       }
     }
   #else
@@ -325,12 +351,15 @@ struct HostSidebar: View {
     var selected = false
     var pressed = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var scheme
     @State private var hovered = false
 
     func body(content: Content) -> some View {
+      let palette = WorkspacePalette(scheme: scheme)
       content
         .background(
-          .primary.opacity(selected ? 0.12 : (isEnabled && (hovered || pressed) ? 0.07 : 0)),
+          selected
+            ? palette.selection : (isEnabled && (hovered || pressed) ? palette.hover : .clear),
           in: RoundedRectangle(cornerRadius: 6)
         )
         .contentShape(Rectangle())

@@ -84,9 +84,13 @@ struct NewHostSheet: View {
 
   private var draft: HostDraft? {
     guard let port = UInt16(port), port > 0 else { return nil }
+    let normalizedHost =
+      hostname
+      .replacingOccurrences(of: "。", with: ".")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     var value = HostDraft(
       displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
-      hostname: hostname.trimmingCharacters(in: .whitespacesAndNewlines), port: port,
+      hostname: normalizedHost, port: port,
       username: username.trimmingCharacters(in: .whitespacesAndNewlines), authMethod: authentication
     )
     guard !value.hostname.isEmpty, !value.username.isEmpty else { return nil }
@@ -139,6 +143,11 @@ struct NewHostSheet: View {
           TextField(preferences.text("host.name"), text: $displayName).accessibilityIdentifier(
             "connectionName")
           TextField(preferences.text("host.address"), text: $hostname).autocorrectionDisabled()
+            .onChange(of: hostname) { _, value in
+              if value.contains("。") {
+                hostname = value.replacingOccurrences(of: "。", with: ".")
+              }
+            }
             .accessibilityIdentifier("connectionHost")
           TextField(preferences.text("host.port"), text: $port).accessibilityIdentifier(
             "connectionPort")
@@ -282,11 +291,11 @@ struct NewHostSheet: View {
           VStack(spacing: 0) {
             Divider()
             HStack(spacing: 12) {
-              cancelButton.keyboardShortcut(.cancelAction)
+              cancelButton.buttonStyle(.bordered).keyboardShortcut(.cancelAction)
               Spacer()
-              saveButton
-              connectButton.keyboardShortcut(.defaultAction)
-            }.buttonStyle(.bordered).padding(16)
+              saveButton.buttonStyle(.bordered)
+              connectButton.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }.padding(16)
           }.background(.bar)
         }
       #else

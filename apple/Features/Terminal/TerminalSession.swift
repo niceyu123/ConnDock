@@ -52,6 +52,9 @@ final class TerminalSession {
   private(set) var receivedBytes = 0
   private(set) var columns: UInt32 = 80
   private(set) var rows: UInt32 = 24
+  private(set) var remoteTitle: String?
+  private(set) var remoteDirectory: String?
+  var commandDraft = ""
   var localErrorKey: String?
   var onHostKey: ((HostKeyChallenge) -> Void)?
   var onEnded: ((UUID) -> Void)?
@@ -61,8 +64,10 @@ final class TerminalSession {
   private(set) var testSucceeded = false
   private(set) var files: RemoteFilesModel?
   private(set) var monitor: ServerMonitorModel?
+  private(set) var tunnels: TunnelSessionModel?
   @ObservationIgnored private var connection: SshConnection?
   @ObservationIgnored private var polling: Task<Void, Never>?
+  @ObservationIgnored private var inputRetry: Task<Void, Never>?
   @ObservationIgnored private var pendingInput = Data()
   @ObservationIgnored private var terminalSurface: TerminalSurface?
   @ObservationIgnored private var receivedEnd = false
@@ -81,6 +86,7 @@ final class TerminalSession {
   deinit {
     connection?.disconnect()
     polling?.cancel()
+    inputRetry?.cancel()
     recovery?.cancel()
     recoveryOperation?.cancel()
     startup?.cancel()
@@ -159,6 +165,7 @@ final class TerminalSession {
       if !isConnectionTest {
         files = RemoteFilesModel(connection: connection)
         monitor = ServerMonitorModel(connection: connection)
+        tunnels = TunnelSessionModel(connection: connection)
       }
       startPolling(connection)
     } catch {
@@ -176,12 +183,42 @@ final class TerminalSession {
           connection.disconnect()
           return
         }
-        self?.consume(connection.pollEvents())
+        let events = await connection.waitEvents()
+        guard !Task.isCancelled else { return }
+        self?.consume(events)
         self?.flushInput()
         if self?.receivedEnd == true { return }
-        do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+        if events.isEmpty {
+          if connection.isFinished() { return }
+          do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+        }
       }
     }
+  }
+
+  func updateRemoteTitle(_ raw: String) {
+    let sanitized = raw.unicodeScalars.filter { $0.value >= 32 && !(127...159).contains($0.value) }
+    let trimmed = String(String.UnicodeScalarView(sanitized)).trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    let bounded = trimmed.count > 120 ? String(trimmed.prefix(120)) : trimmed
+    let next = bounded.isEmpty ? nil : bounded
+    if remoteTitle != next { remoteTitle = next }
+  }
+
+  func updateRemoteDirectory(_ raw: String?) {
+    guard let raw, !raw.isEmpty else { return }
+    let resolved: String
+    if raw.hasPrefix("/") {
+      resolved = raw
+    } else if let url = URL(string: raw), url.scheme?.lowercased() == "file" {
+      resolved = url.path
+    } else {
+      return
+    }
+    guard resolved.hasPrefix("/"), !resolved.contains("\0"), resolved.utf8.count <= 4096 else {
+      return
+    }
+    if remoteDirectory != resolved { remoteDirectory = resolved }
   }
 
   func enterBackground() {
@@ -195,10 +232,13 @@ final class TerminalSession {
     isSuspended = true
     connection?.setInputSuspended(suspended: true)
     pendingInput.removeAll(keepingCapacity: false)
+    inputRetry?.cancel()
+    inputRetry = nil
     polling?.cancel()
     polling = nil
     files?.setConnected(false, userInitiated: true)
     monitor?.setForeground(false)
+    tunnels?.setConnected(false)
   }
 
   func restoreForeground() {
@@ -225,6 +265,7 @@ final class TerminalSession {
         self?.recovery = nil
         self?.files?.setConnected(true)
         self?.monitor?.setForeground(true)
+        self?.tunnels?.setConnected(true)
       } catch {
         guard !Task.isCancelled, self?.lifecycleRevision == revision else { return }
         self?.recoveryFailed()
@@ -266,6 +307,7 @@ final class TerminalSession {
         if state == .connected && self.state == .connected {
           files?.setConnected(true)
           monitor?.setConnected(true)
+          tunnels?.setConnected(true)
           testSucceeded = isConnectionTest
           onConnected?()
           onConnected = nil
@@ -294,7 +336,11 @@ final class TerminalSession {
         state = error == nil ? .disconnected : .failed
         files?.setConnected(false)
         monitor?.setConnected(false)
+        tunnels?.setConnected(false)
         pendingInput.removeAll(keepingCapacity: false)
+        inputRetry?.cancel()
+        inputRetry = nil
+        commandDraft = ""
         onHostKey = nil
         onEnded?(id)
         onEnded = nil
@@ -330,12 +376,24 @@ final class TerminalSession {
         try connection.sendInput(bytes: Data(chunk))
         pendingInput.removeFirst(chunk.count)
       } catch SshError.Failure(let code) where code == .inputBackpressure {
+        scheduleInputRetry()
         return  // Preserve every byte and retry on the next UI frame.
       } catch {
         fail(error)
         connection.disconnect()
         return
       }
+    }
+    if !pendingInput.isEmpty { scheduleInputRetry() }
+  }
+
+  private func scheduleInputRetry() {
+    guard inputRetry == nil, !pendingInput.isEmpty, isConnected else { return }
+    inputRetry = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+      guard let self else { return }
+      self.inputRetry = nil
+      self.flushInput()
     }
   }
 
@@ -366,7 +424,10 @@ final class TerminalSession {
     state = .disconnecting
     files?.setConnected(false, userInitiated: true)
     monitor?.setConnected(false)
+    tunnels?.setConnected(false)
     pendingInput.removeAll(keepingCapacity: false)
+    inputRetry?.cancel()
+    inputRetry = nil
     connection?.disconnect()
   }
 
@@ -381,10 +442,13 @@ final class TerminalSession {
     isSuspended = false
     files?.setConnected(false, userInitiated: true)
     monitor?.setConnected(false)
+    tunnels?.setConnected(false)
     receivedEnd = true
     connection?.disconnect()
     polling?.cancel()
     polling = nil
+    inputRetry?.cancel()
+    inputRetry = nil
     connection = nil
     onHostKey = nil
     onEnded?(id)
@@ -392,6 +456,7 @@ final class TerminalSession {
     onConnected = nil
     state = .disconnected
     pendingInput.removeAll(keepingCapacity: false)
+    commandDraft = ""
   }
 
   private func fail(_ error: Error) {

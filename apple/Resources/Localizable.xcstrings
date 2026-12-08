@@ -1,6 +1,23 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to the SSH servers you choose on your local network for terminal sessions, file transfers, and monitoring."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接你选择的局域网 SSH 服务器，用于终端、文件传输和资源监控。"
+          }
+        }
+      }
+    },
     "action.cancel" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -978,6 +995,23 @@
         }
       }
     },
+    "commands.insert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Insert into Command Bar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "填入命令栏"
+          }
+        }
+      }
+    },
     "commands.name" : {
       "localizations" : {
         "en" : {
@@ -1038,6 +1072,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "常用命令 · 仅保存在本机"
+          }
+        }
+      }
+    },
+    "commands.search" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter commands…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "筛选命令…"
           }
         }
       }
@@ -1887,23 +1938,6 @@
         }
       }
     },
-    "host.unavailable" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This stage uses one-time connections. Saved host management comes in the next phase."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此阶段使用一次性连接，主机配置管理将在下一阶段提供。"
-          }
-        }
-      }
-    },
     "host.username" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1917,23 +1951,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "用户名"
-          }
-        }
-      }
-    },
-    "hosts.all" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "All Servers"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部服务器"
           }
         }
       }
@@ -2036,23 +2053,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有服务器"
-          }
-        }
-      }
-    },
-    "hosts.emptyTitle" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add your first connection"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加第一个连接"
           }
         }
       }
@@ -2193,36 +2193,19 @@
         }
       }
     },
-    "hosts.mobileDetail" : {
+    "hosts.moveToUngrouped" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keep your connections together and work in a familiar terminal."
+            "value" : "Move to Ungrouped"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "集中管理连接，在熟悉的终端中开始工作。"
-          }
-        }
-      }
-    },
-    "hosts.mobileTitle" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Your servers, within reach"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的服务器，随时在手"
+            "value" : "移至未分组"
           }
         }
       }
@@ -2601,57 +2584,6 @@
         }
       }
     },
-    "layout.bottomPanel" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bottom Panel"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "底栏"
-          }
-        }
-      }
-    },
-    "layout.collapsePanel" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Collapse Panel"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "折叠面板"
-          }
-        }
-      }
-    },
-    "layout.expandPanel" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Expand Panel"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "展开面板"
-          }
-        }
-      }
-    },
     "layout.files" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2736,23 +2668,6 @@
         }
       }
     },
-    "layout.leftPanel" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Left Panel"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "左栏"
-          }
-        }
-      }
-    },
     "layout.reset" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2817,23 +2732,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "调整服务器侧栏宽度"
-          }
-        }
-      }
-    },
-    "layout.rightPanel" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Right Panel"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "右栏"
           }
         }
       }
@@ -3296,23 +3194,6 @@
         }
       }
     },
-    "mcp.enabled" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enable MCP"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "启用 MCP"
-          }
-        }
-      }
-    },
     "mcp.enableDetail" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3347,36 +3228,19 @@
         }
       }
     },
-    "mcp.error.APP_LOCKED" : {
+    "mcp.enabled" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This Mac is locked. Unlock it and retry."
+            "value" : "Enable MCP"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 已锁定。解锁后重试。"
-          }
-        }
-      }
-    },
-    "mcp.error.APP_UNAVAILABLE" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Open ConnDock and retry."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请打开 ConnDock 后重试。"
+            "value" : "启用 MCP"
           }
         }
       }
@@ -3411,6 +3275,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本次审批已超时，命令未执行。"
+          }
+        }
+      }
+    },
+    "mcp.error.APP_LOCKED" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac is locked. Unlock it and retry."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 已锁定。解锁后重试。"
+          }
+        }
+      }
+    },
+    "mcp.error.APP_UNAVAILABLE" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open ConnDock and retry."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请打开 ConnDock 后重试。"
           }
         }
       }
@@ -4265,23 +4163,6 @@
         }
       }
     },
-    "monitor.capacity" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ / %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ / %@"
-          }
-        }
-      }
-    },
     "monitor.connectToCollect" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4295,6 +4176,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "连接服务器后，在此采集真实的 Linux 指标。"
+          }
+        }
+      }
+    },
+    "monitor.copyHost" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Host Address"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制主机地址"
           }
         }
       }
@@ -4367,23 +4265,6 @@
         }
       }
     },
-    "monitor.interval" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Refreshes every 5 seconds. CPU and network rates require two samples."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "每 5 秒刷新；CPU 和网络速率需要两次采样。"
-          }
-        }
-      }
-    },
     "monitor.lastSample" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4452,23 +4333,6 @@
         }
       }
     },
-    "monitor.noCollection" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Resource monitoring is not connected; no metrics are being collected."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "资源监控尚未接入，当前未采集监控数据。"
-          }
-        }
-      }
-    },
     "monitor.noServer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4520,57 +4384,6 @@
         }
       }
     },
-    "monitor.paused" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Monitoring paused. Showing the last sample."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "监控已暂停，显示上次采样结果。"
-          }
-        }
-      }
-    },
-    "monitor.rate" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@/s"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@/秒"
-          }
-        }
-      }
-    },
-    "monitor.receive" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Received"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接收"
-          }
-        }
-      }
-    },
     "monitor.resources" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4618,74 +4431,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在采集指标…"
-          }
-        }
-      }
-    },
-    "monitor.selectServer" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Server details will be available in a later phase."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "服务器详情将在后续阶段提供。"
-          }
-        }
-      }
-    },
-    "monitor.series" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Metric"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指标"
-          }
-        }
-      }
-    },
-    "monitor.time" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Time"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "时间"
-          }
-        }
-      }
-    },
-    "monitor.transmit" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sent"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "发送"
           }
         }
       }
@@ -4758,23 +4503,6 @@
         }
       }
     },
-    "NSLocalNetworkUsageDescription" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connect to the SSH servers you choose on your local network for terminal sessions, file transfers, and monitoring."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接你选择的局域网 SSH 服务器，用于终端、文件传输和资源监控。"
-          }
-        }
-      }
-    },
     "privacy.connections" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4822,23 +4550,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "SFTP 下载先保存在应用缓存中，清除传输任务时会删除对应临时副本。你主动导出的文件由你管理。"
-          }
-        }
-      }
-    },
-    "privacy.local" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On this device"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本机存储"
           }
         }
       }
@@ -5200,6 +4911,23 @@
         }
       }
     },
+    "settings.appName" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用"
+          }
+        }
+      }
+    },
     "settings.appearance" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5234,23 +4962,6 @@
         }
       }
     },
-    "settings.appName" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "应用"
-          }
-        }
-      }
-    },
     "settings.bridgeDetail" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5281,6 +4992,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "构建类型"
+          }
+        }
+      }
+    },
+    "settings.copyOnSelect" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Selected Text Automatically"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选中文本时自动复制"
           }
         }
       }
@@ -5421,23 +5149,6 @@
         }
       }
     },
-    "settings.mcpDetail" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP is not available yet. External AI tools cannot access this app."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP 尚未接入；外部 AI 工具无法访问此应用。"
-          }
-        }
-      }
-    },
     "settings.menu" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5468,40 +5179,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "模式"
-          }
-        }
-      }
-    },
-    "settings.noCredentials" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "None Stored"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未存储任何凭据"
-          }
-        }
-      }
-    },
-    "settings.notEnabled" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not Enabled"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尚未启用"
           }
         }
       }
@@ -5608,23 +5285,6 @@
         }
       }
     },
-    "settings.systemMonospaced" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "System Monospaced"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "系统等宽字体"
-          }
-        }
-      }
-    },
     "settings.terminal" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5708,6 +5368,40 @@
         }
       }
     },
+    "settings.terminalPalette" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Color Palette"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端配色方案"
+          }
+        }
+      }
+    },
+    "settings.terminalPreview" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminal Preview"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端预览"
+          }
+        }
+      }
+    },
     "settings.title" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5721,23 +5415,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "设置"
-          }
-        }
-      }
-    },
-    "sftp.activeTransfers" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Active Transfers"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "进行中的传输"
           }
         }
       }
@@ -5977,19 +5654,19 @@
         }
       }
     },
-    "sftp.dropHint" : {
-      "extractionState" : "stale",
+    "sftp.downloadTo" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Drop files here to upload to the current directory"
+            "value" : "Download to…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将文件拖到这里，上传到当前目录"
+            "value" : "下载到…"
           }
         }
       }
@@ -6010,6 +5687,23 @@
         }
       }
     },
+    "sftp.editFile" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit File"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑文件"
+          }
+        }
+      }
+    },
     "sftp.editPath" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6023,6 +5717,159 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "编辑远程路径"
+          }
+        }
+      }
+    },
+    "sftp.editor.binaryNotSupported" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This file is not UTF-8 text and cannot be edited inline."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件不是 UTF-8 文本文件，暂不支持在线编辑。"
+          }
+        }
+      }
+    },
+    "sftp.editor.discard" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discard Changes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃更改"
+          }
+        }
+      }
+    },
+    "sftp.editor.discardDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsaved edits will be lost if you close the editor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭后未保存的修改将会丢失。"
+          }
+        }
+      }
+    },
+    "sftp.editor.discardTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discard Unsaved Changes?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃未保存的修改？"
+          }
+        }
+      }
+    },
+    "sftp.editor.lines" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "lines"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "行"
+          }
+        }
+      }
+    },
+    "sftp.editor.loading" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading remote file…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在读取远程文件…"
+          }
+        }
+      }
+    },
+    "sftp.editor.saved" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved to server"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存到服务器"
+          }
+        }
+      }
+    },
+    "sftp.editor.tooLarge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File exceeds 512 KB. Download it locally to edit."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件超过 512 KB，请先下载到本机编辑。"
+          }
+        }
+      }
+    },
+    "sftp.editor.unsaved" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsaved changes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有未保存的修改"
           }
         }
       }
@@ -6209,6 +6056,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按文件名筛选"
+          }
+        }
+      }
+    },
+    "sftp.followTerminal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Follow Terminal Directory"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随终端目录"
           }
         }
       }
@@ -8369,6 +8233,40 @@
         }
       }
     },
+    "terminal.context.clear" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear Screen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清屏"
+          }
+        }
+      }
+    },
+    "terminal.context.selectAll" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select All"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全选"
+          }
+        }
+      }
+    },
     "terminal.disconnected" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8505,36 +8403,53 @@
         }
       }
     },
-    "terminal.localEnded" : {
-      "extractionState" : "stale",
+    "terminal.font.decrease" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Local shell exited. Close the tab and open it again."
+            "value" : "Decrease Terminal Font Size"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本地终端已退出，请关闭标签后重新打开。"
+            "value" : "减小终端字号"
           }
         }
       }
     },
-    "terminal.localSandboxNotice" : {
-      "extractionState" : "stale",
+    "terminal.font.increase" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The local shell runs in the app sandbox; some files and commands may be unavailable."
+            "value" : "Increase Terminal Font Size"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本地终端受 App 沙盒限制，部分文件和命令可能无法访问。"
+            "value" : "增大终端字号"
+          }
+        }
+      }
+    },
+    "terminal.font.reset" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset Terminal Font Size"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置终端字号"
           }
         }
       }
@@ -8556,23 +8471,6 @@
         }
       }
     },
-    "terminal.previewNotice" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connect to a server to start a real session"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接服务器后显示真实会话"
-          }
-        }
-      }
-    },
     "terminal.ready" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8586,23 +8484,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "终端已就绪"
-          }
-        }
-      }
-    },
-    "terminal.split" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Split"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分屏"
           }
         }
       }
@@ -8709,57 +8590,6 @@
         }
       }
     },
-    "terminal.splitHelp" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Split view will be available in a future release"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分屏功能将在后续版本开放"
-          }
-        }
-      }
-    },
-    "terminal.splitReserved" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Split View"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分屏"
-          }
-        }
-      }
-    },
-    "terminal.startTab" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Start"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "开始"
-          }
-        }
-      }
-    },
     "terminal.tab" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8773,6 +8603,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "终端"
+          }
+        }
+      }
+    },
+    "terminal.tab.next" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next Tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一个标签"
+          }
+        }
+      }
+    },
+    "terminal.tab.previous" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Previous Tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一个标签"
           }
         }
       }
@@ -8845,6 +8709,91 @@
         }
       }
     },
+    "terminalPreset.conndock" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ConnDock Default"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ConnDock 默认"
+          }
+        }
+      }
+    },
+    "terminalPreset.dracula" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dracula"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dracula"
+          }
+        }
+      }
+    },
+    "terminalPreset.nord" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nord"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nord"
+          }
+        }
+      }
+    },
+    "terminalPreset.solarized" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solarized"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solarized"
+          }
+        }
+      }
+    },
+    "terminalPreset.tokyoNight" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tokyo Night"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tokyo Night"
+          }
+        }
+      }
+    },
     "terminalTheme.dark" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8892,6 +8841,346 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "浅色终端"
+          }
+        }
+      }
+    },
+    "tunnels.add" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Forward"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增转发"
+          }
+        }
+      }
+    },
+    "tunnels.autoPort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动"
+          }
+        }
+      }
+    },
+    "tunnels.connections" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "active"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "活动连接"
+          }
+        }
+      }
+    },
+    "tunnels.copyLocal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Local Address"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制本机地址"
+          }
+        }
+      }
+    },
+    "tunnels.disconnected" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Server Connected"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未连接服务器"
+          }
+        }
+      }
+    },
+    "tunnels.empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Port Forwarding Rules"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有端口转发规则"
+          }
+        }
+      }
+    },
+    "tunnels.emptyDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add a local forwarding rule to map a remote port safely to 127.0.0.1."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加本地转发规则，将远端内网端口安全映射到本机 127.0.0.1。"
+          }
+        }
+      }
+    },
+    "tunnels.error.limit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Up to 8 active port forwards per session."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单个会话最多同时启用 8 条端口转发。"
+          }
+        }
+      }
+    },
+    "tunnels.error.portInUse" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local port is already in use. Pick another port or leave blank for auto."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机端口已被占用，请更换端口或留空自动分配。"
+          }
+        }
+      }
+    },
+    "tunnels.localForward" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local Port Forward (-L)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地端口转发（-L）"
+          }
+        }
+      }
+    },
+    "tunnels.localPort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local Port (blank for auto)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机端口（留空自动分配）"
+          }
+        }
+      }
+    },
+    "tunnels.localPortHint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Binds only to 127.0.0.1 loopback. Stops automatically when SSH disconnects."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅绑定本机回环地址 127.0.0.1，外部网络无法访问；断开 SSH 后自动释放端口。"
+          }
+        }
+      }
+    },
+    "tunnels.loopbackNotice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listens on 127.0.0.1 only · Stops on disconnect"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅监听本机 127.0.0.1 · 断开自动关闭"
+          }
+        }
+      }
+    },
+    "tunnels.name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name (optional)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名称（可选）"
+          }
+        }
+      }
+    },
+    "tunnels.quickPresets" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quick Presets"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "常用服务快捷填充"
+          }
+        }
+      }
+    },
+    "tunnels.remoteHost" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Target Host (from server)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标主机（远端视角）"
+          }
+        }
+      }
+    },
+    "tunnels.remotePort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Target Port"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标端口"
+          }
+        }
+      }
+    },
+    "tunnels.start" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start Forward"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动转发"
+          }
+        }
+      }
+    },
+    "tunnels.stop" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Forward"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止转发"
+          }
+        }
+      }
+    },
+    "tunnels.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port Forwards"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端口转发"
           }
         }
       }

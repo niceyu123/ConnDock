@@ -334,14 +334,6 @@ public final class WorkspaceState {
     return true
   }
 
-  func requestConnect() {
-    if let selectedHostID {
-      Task { await connectSavedHost(selectedHostID) }
-    } else {
-      requestReconnect()
-    }
-  }
-
   func requestReconnect() {
     guard openingHostID == nil, !isBackgrounded, !showNewHost,
       selectedSession?.isActive != true

@@ -10,24 +10,65 @@ private struct CommandExecution: Identifiable {
 struct CommandsPanel: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
+  @Environment(\.colorScheme) private var scheme
   @State private var editing: SavedCommand?
   @State private var execution: CommandExecution?
+  @State private var query = ""
   private var library: CommandLibrary { workspace.commandLibrary }
 
+  private var visibleCommands: [SavedCommand] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return library.commands }
+    return library.commands.filter {
+      $0.name.localizedCaseInsensitiveContains(trimmed)
+        || $0.command.localizedCaseInsensitiveContains(trimmed)
+    }
+  }
+
   var body: some View {
+    let palette = WorkspacePalette(scheme: scheme)
     VStack(spacing: 0) {
-      HStack {
-        Copy("commands.savedLocally").font(.caption).foregroundStyle(.secondary)
+      HStack(spacing: 8) {
+        if !library.commands.isEmpty {
+          HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+            TextField(preferences.text("commands.search"), text: $query)
+              .textFieldStyle(.plain)
+              .font(.system(size: 11.5))
+            if !query.isEmpty {
+              Button {
+                query = ""
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .font(.system(size: 10.5))
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.plain)
+            }
+          }
+          .padding(.horizontal, 7)
+          .frame(maxWidth: 220, minHeight: 24)
+          .background(palette.raised, in: RoundedRectangle(cornerRadius: 6))
+          .overlay {
+            RoundedRectangle(cornerRadius: 6)
+              .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
+          }
+        } else {
+          Copy("commands.savedLocally").font(.caption).foregroundStyle(.secondary)
+        }
         Spacer()
         Button {
           editing = SavedCommand(name: "", command: "")
         } label: {
           SymbolLabel(key: "commands.add", symbol: "plus")
         }
+        .controlSize(.small)
         .disabled(!library.isLoaded || library.isBusy)
         .accessibilityIdentifier("commands.add")
       }
-      .padding(.horizontal, 16).padding(.vertical, 8)
+      .padding(.horizontal, 12).padding(.vertical, 6)
       if let error = library.errorKey {
         HStack {
           Copy(error).foregroundStyle(.orange)
@@ -44,26 +85,38 @@ struct CommandsPanel: View {
           symbol: "text.badge.plus", title: "commands.empty", detail: "commands.emptyDetail",
           compact: true)
       } else {
-        List(library.commands) { command in
-          HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-              Text(verbatim: command.name).font(.callout.weight(.medium))
-              Text(verbatim: command.command).font(.caption.monospaced())
+        List(visibleCommands) { command in
+          HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(verbatim: command.name).font(.system(size: 12, weight: .medium))
+              Text(verbatim: command.command).font(.system(size: 11, design: .monospaced))
                 .lineLimit(2).foregroundStyle(.secondary)
             }
             Spacer()
+            #if os(macOS)
+              IconButton(key: "commands.insert", symbol: "arrow.turn.down.left") {
+                guard let session = workspace.selectedSession, session.canSendInput else { return }
+                let singleLine = command.command.replacingOccurrences(of: "\n", with: " ")
+                  .trimmingCharacters(in: .whitespacesAndNewlines)
+                session.commandDraft = singleLine
+              }
+              .disabled(workspace.selectedSession?.canSendInput != true)
+            #endif
             IconButton(key: "commands.edit", symbol: "pencil") { editing = command }
             IconButton(key: "commands.run", symbol: "play.fill") {
               guard let session = workspace.selectedSession, session.canSendInput else { return }
               execution = CommandExecution(
                 command: command, sessionID: session.id, target: session.target)
             }
+            .foregroundStyle(
+              workspace.selectedSession?.canSendInput == true ? palette.accent : .secondary
+            )
             .disabled(workspace.selectedSession?.canSendInput != true)
             IconButton(key: "action.delete", symbol: "trash") {
               Task { await library.remove(command) }
             }
           }
-          .buttonStyle(.borderless).padding(.vertical, 4)
+          .buttonStyle(.borderless).padding(.vertical, 3)
           .disabled(library.isBusy)
         }
         .listStyle(.plain).scrollContentBackground(.hidden)

@@ -32,9 +32,14 @@ import SwiftTerm
 
   final class FocusedTerminalView: TerminalView {
     var appliedTerminalScheme: ColorScheme?
+    var appliedTerminalPreset: TerminalColorPreset?
     var terminalCaretVisible = false
+    var copyOnSelectEnabled = false
     var onFocus: (() -> Void)?
     var onWindowAttachment: (() -> Void)?
+    var onRequestFind: (() -> Void)?
+    var onRequestClear: (() -> Void)?
+    var localizedText: ((String) -> String)?
     private lazy var focusObserver: TerminalFocusObserver = {
       let observer = TerminalFocusObserver(view: self)
       observer.onFocus = { [weak self] in self?.onFocus?() }
@@ -50,6 +55,74 @@ import SwiftTerm
     override func mouseDown(with event: NSEvent) {
       onFocus?()
       super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+      super.mouseUp(with: event)
+      if copyOnSelectEnabled && selectionActive {
+        copy(self)
+      }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+      let menu = NSMenu()
+      let text = localizedText ?? { $0 }
+
+      let copyItem = NSMenuItem(
+        title: text("terminal.commandInput.copy"), action: #selector(contextCopy),
+        keyEquivalent: "")
+      copyItem.target = self
+      copyItem.isEnabled = selectionActive
+      menu.addItem(copyItem)
+
+      let pasteItem = NSMenuItem(
+        title: text("terminal.commandInput.paste"), action: #selector(contextPaste),
+        keyEquivalent: "")
+      pasteItem.target = self
+      pasteItem.isEnabled = isAccessibilityEnabled()
+      menu.addItem(pasteItem)
+
+      let selectAllItem = NSMenuItem(
+        title: text("terminal.context.selectAll"), action: #selector(contextSelectAll),
+        keyEquivalent: "")
+      selectAllItem.target = self
+      menu.addItem(selectAllItem)
+
+      menu.addItem(.separator())
+
+      let findItem = NSMenuItem(
+        title: text("terminal.find.title"), action: #selector(contextFind), keyEquivalent: "")
+      findItem.target = self
+      findItem.isEnabled = onRequestFind != nil
+      menu.addItem(findItem)
+
+      let clearItem = NSMenuItem(
+        title: text("terminal.context.clear"), action: #selector(contextClear), keyEquivalent: "")
+      clearItem.target = self
+      clearItem.isEnabled = isAccessibilityEnabled()
+      menu.addItem(clearItem)
+
+      return menu
+    }
+
+    @objc private func contextCopy() {
+      if selectionActive { copy(self) }
+    }
+
+    @objc private func contextPaste() {
+      if isAccessibilityEnabled() { paste(self) }
+    }
+
+    @objc private func contextSelectAll() {
+      selectAll(self)
+    }
+
+    @objc private func contextFind() {
+      onRequestFind?()
+    }
+
+    @objc private func contextClear() {
+      onRequestClear?()
     }
   }
 

@@ -77,9 +77,12 @@ final class FileTransfer: Identifiable {
   var status: TransferStatus = .queued
   var bytesTransferred: UInt64 = 0
   var totalBytes: UInt64?
+  var bytesPerSecond: Double?
+  var estimatedRemainingSeconds: TimeInterval?
   var errorKey: String?
   var canOverwrite = false
   var downloadedURL: URL?
+  let localDestination: URL?
   @ObservationIgnored var task: Task<Void, Never>?
   @ObservationIgnored var remoteFile: RemoteFile?
   @ObservationIgnored var opening: RemoteOperation?
@@ -87,7 +90,7 @@ final class FileTransfer: Identifiable {
 
   init(
     direction: TransferDirection, name: String, remotePath: String, source: URL?, overwrite: Bool,
-    sourceAccess: FileUploadSource? = nil
+    sourceAccess: FileUploadSource? = nil, localDestination: URL? = nil
   ) {
     self.direction = direction
     self.name = name
@@ -95,6 +98,7 @@ final class FileTransfer: Identifiable {
     self.source = source
     self.sourceAccess = sourceAccess
     self.overwrite = overwrite
+    self.localDestination = localDestination
   }
 
   var fractionCompleted: Double? {
@@ -305,20 +309,75 @@ final class RemoteFilesModel {
       overwrite: overwrite, sourceAccess: source, directory: destination.path)
   }
 
-  func download(_ entry: RemoteFileEntry? = nil, from directory: String? = nil) {
+  static let maxEditableFileBytes = 512 * 1024
+
+  func readTextFile(at remotePath: String) async throws -> String {
+    guard isConnected else { throw RemoteFailure.Failure(code: .notConnected) }
+    let operation = RemoteOperation()
+    let client = try await connection.openFilesCancellable(operation: operation)
+    defer { client.close() }
+    let reader = try await client.openReaderCancellable(path: remotePath, operation: operation)
+    if let size = reader.size(), size > UInt64(Self.maxEditableFileBytes) {
+      reader.cancel()
+      throw RemoteFileEditError.tooLarge
+    }
+    var bytes = Data()
+    while true {
+      try Task.checkCancellation()
+      let chunk = try await reader.readChunk()
+      if chunk.isEmpty { break }
+      if bytes.count + chunk.count > Self.maxEditableFileBytes {
+        reader.cancel()
+        throw RemoteFileEditError.tooLarge
+      }
+      bytes.append(chunk)
+    }
+    try await reader.finish()
+    guard !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) else {
+      throw RemoteFileEditError.binaryNotSupported
+    }
+    return text
+  }
+
+  func writeTextFile(_ content: String, to remotePath: String) async throws {
+    guard isConnected else { throw RemoteFailure.Failure(code: .notConnected) }
+    let bytes = Data(content.utf8)
+    guard bytes.count <= Self.maxEditableFileBytes else { throw RemoteFileEditError.tooLarge }
+    let operation = RemoteOperation()
+    let client = try await connection.openFilesCancellable(operation: operation)
+    defer { client.close() }
+    let writer = try await client.openWriterCancellable(
+      path: remotePath, size: UInt64(bytes.count), overwrite: true, operation: operation)
+    var offset = 0
+    while offset < bytes.count {
+      try Task.checkCancellation()
+      let end = min(bytes.count, offset + TransferDiskFile.chunkBytes)
+      try await writer.writeChunk(bytes: Data(bytes[offset..<end]))
+      offset = end
+    }
+    try await writer.finish()
+    if browser != nil { browse() }
+  }
+
+  func download(
+    _ entry: RemoteFileEntry? = nil, from directory: String? = nil, to localDestination: URL? = nil
+  ) {
     if let directory, directory != path || isLoading {
       errorKey = "sftp.error.staleSelection"
       return
     }
     guard let entry = entry ?? selectedEntry, entry.kind == .regular || entry.kind == .symlink
     else { return }
-    enqueue(direction: .download, name: entry.name, source: nil, overwrite: false)
+    enqueue(
+      direction: .download, name: entry.name, source: nil, overwrite: false,
+      localDestination: localDestination)
   }
 
   @discardableResult
   private func enqueue(
     direction: TransferDirection, name: String, source: URL?, overwrite: Bool,
-    sourceAccess: FileUploadSource? = nil, directory: String? = nil
+    sourceAccess: FileUploadSource? = nil, directory: String? = nil,
+    localDestination: URL? = nil
   ) -> Bool {
     guard isConnected else {
       errorKey = "remote.error.notConnected"
@@ -333,7 +392,7 @@ final class RemoteFilesModel {
       transfers.append(
         FileTransfer(
           direction: direction, name: name, remotePath: remotePath, source: source,
-          overwrite: overwrite, sourceAccess: sourceAccess))
+          overwrite: overwrite, sourceAccess: sourceAccess, localDestination: localDestination))
       startQueuedTransfers()
       return true
     } catch {
@@ -359,6 +418,8 @@ final class RemoteFilesModel {
     transfer.overwrite = transfer.overwrite || overwrite
     transfer.bytesTransferred = 0
     transfer.totalBytes = nil
+    transfer.bytesPerSecond = nil
+    transfer.estimatedRemainingSeconds = nil
     transfer.errorKey = nil
     transfer.canOverwrite = false
     transfer.downloadedURL = nil
@@ -420,7 +481,9 @@ final class RemoteFilesModel {
         throw CancellationError()
       }
       var count: UInt64 = 0
+      var lastReportedCount: UInt64 = 0
       var updated = ContinuousClock.now
+      var smoothedRate: Double?
       while true {
         try Task.checkCancellation()
         let chunk: Data
@@ -435,17 +498,46 @@ final class RemoteFilesModel {
         }
         count += UInt64(chunk.count)
         let now = ContinuousClock.now
-        if updated.duration(to: now) >= .milliseconds(100) {
+        let elapsed = updated.duration(to: now)
+        if elapsed >= .milliseconds(100) {
+          let seconds =
+            Double(elapsed.components.seconds)
+            + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000_000.0
+          if seconds > 0 {
+            let instantRate = Double(count - lastReportedCount) / seconds
+            let rate = smoothedRate.map { $0 * 0.65 + instantRate * 0.35 } ?? instantRate
+            smoothedRate = rate
+            transfer.bytesPerSecond = rate
+            if let total = transfer.totalBytes, total > count, rate > 1 {
+              transfer.estimatedRemainingSeconds = Double(total - count) / rate
+            } else {
+              transfer.estimatedRemainingSeconds = nil
+            }
+          }
           transfer.bytesTransferred = count
+          lastReportedCount = count
           updated = now
         }
       }
       try Task.checkCancellation()
       transfer.status = .finishing
+      transfer.bytesPerSecond = nil
+      transfer.estimatedRemainingSeconds = nil
       try await remote.finish()
       transfer.bytesTransferred = count
       if transfer.direction == .download {
-        transfer.downloadedURL = try await disk.finishDownload()
+        let tempURL = try await disk.finishDownload()
+        #if os(macOS)
+          if let destination = transfer.localDestination {
+            try await FileExportIO.copy(source: tempURL, destination: destination)
+            await disk.close(removeDownload: true)
+            transfer.downloadedURL = nil
+          } else {
+            transfer.downloadedURL = tempURL
+          }
+        #else
+          transfer.downloadedURL = tempURL
+        #endif
       } else {
         await disk.close(removeDownload: false)
       }
@@ -453,6 +545,8 @@ final class RemoteFilesModel {
       if transfer.direction == .upload, browser != nil { browse() }
     } catch {
       transfer.remoteFile?.cancel()
+      transfer.bytesPerSecond = nil
+      transfer.estimatedRemainingSeconds = nil
       await disk.close(removeDownload: true)
       if transfer.status == .failed,
         transfer.errorKey == "remote.error.connectionLost"

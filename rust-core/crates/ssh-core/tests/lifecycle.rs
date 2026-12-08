@@ -133,3 +133,45 @@ async fn dropping_the_owner_closes_an_unfinished_handshake() {
         .unwrap();
     assert!(matches!(closed, Ok(0) | Err(_)));
 }
+
+#[tokio::test]
+async fn wait_events_wakes_immediately_on_state_and_end_without_polling() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let options = ConnectionOptions::new(
+        "127.0.0.1".into(),
+        listener.local_addr().unwrap().port(),
+        "test".into(),
+    );
+    let session = std::sync::Arc::new(
+        SshSession::start(
+            options,
+            Authentication::Password(Zeroizing::new(String::new())),
+        )
+        .unwrap(),
+    );
+    let (_stream, _) = listener.accept().await.unwrap();
+    let waiter = std::sync::Arc::clone(&session);
+    let handle = tokio::spawn(async move {
+        let mut saw_ended = false;
+        while !saw_ended {
+            let batch = waiter.wait_events().await;
+            assert!(
+                !batch.is_empty(),
+                "wait_events must not return empty before session ends"
+            );
+            if batch
+                .iter()
+                .any(|event| matches!(event, SessionEvent::Ended { .. }))
+            {
+                saw_ended = true;
+            }
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    session.disconnect();
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("wait_events must wake promptly on disconnect")
+        .unwrap();
+    assert!(session.is_finished());
+}

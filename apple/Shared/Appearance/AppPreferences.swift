@@ -34,10 +34,17 @@ public enum TerminalFont: String, CaseIterable, Identifiable, Sendable {
   var titleKey: String { "terminalFont.\(rawValue)" }
 }
 
+public enum TerminalColorPreset: String, CaseIterable, Identifiable, Sendable {
+  case conndock, tokyoNight, dracula, nord, solarized
+  public var id: String { rawValue }
+  var titleKey: String { "terminalPreset.\(rawValue)" }
+}
+
 @MainActor @Observable
 public final class AppPreferences {
   @ObservationIgnored private let defaults: UserDefaults
   let remoteBookmarks: RemoteBookmarkStore
+  let tunnelRules: TunnelRuleStore
   public var language: AppLanguage {
     didSet { defaults.set(language.rawValue, forKey: "app.language") }
   }
@@ -49,6 +56,12 @@ public final class AppPreferences {
   }
   public var terminalFont: TerminalFont {
     didSet { defaults.set(terminalFont.rawValue, forKey: "terminal.font") }
+  }
+  public var terminalColorPreset: TerminalColorPreset {
+    didSet { defaults.set(terminalColorPreset.rawValue, forKey: "terminal.colorPreset") }
+  }
+  public var terminalCopyOnSelect: Bool {
+    didSet { defaults.set(terminalCopyOnSelect, forKey: "terminal.copyOnSelect") }
   }
   private var storedTerminalFontSize: Double
   public var terminalFontSize: Double {
@@ -76,16 +89,24 @@ public final class AppPreferences {
   public var filesHeight: Double {
     didSet { defaults.set(filesHeight, forKey: "layout.filesHeight") }
   }
+  public var followTerminalDirectory: Bool {
+    didSet { defaults.set(followTerminalDirectory, forKey: "sftp.followTerminalDirectory") }
+  }
 
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     remoteBookmarks = RemoteBookmarkStore(defaults: defaults)
+    tunnelRules = TunnelRuleStore(defaults: defaults)
     language =
       AppLanguage(rawValue: defaults.string(forKey: "app.language") ?? "") ?? .simplifiedChinese
     appearance = AppAppearance(rawValue: defaults.string(forKey: "app.appearance") ?? "") ?? .system
     terminalTheme =
       TerminalTheme(rawValue: defaults.string(forKey: "terminal.theme") ?? "") ?? .followApp
     terminalFont = TerminalFont(rawValue: defaults.string(forKey: "terminal.font") ?? "") ?? .system
+    terminalColorPreset =
+      TerminalColorPreset(rawValue: defaults.string(forKey: "terminal.colorPreset") ?? "")
+      ?? .conndock
+    terminalCopyOnSelect = defaults.object(forKey: "terminal.copyOnSelect") as? Bool ?? false
     storedTerminalFontSize = Self.dimension(
       defaults.double(forKey: "terminal.fontSize"), fallback: 13, range: 10...24)
     sidebarVisible = defaults.object(forKey: "layout.sidebarVisible") as? Bool ?? true
@@ -97,6 +118,8 @@ public final class AppPreferences {
       defaults.double(forKey: "layout.inspectorWidth"), fallback: 264, range: 240...360)
     filesHeight = Self.dimension(
       defaults.double(forKey: "layout.filesHeight"), fallback: 230, range: 160...420)
+    followTerminalDirectory =
+      defaults.object(forKey: "sftp.followTerminalDirectory") as? Bool ?? false
   }
 
   private static func dimension(_ value: Double, fallback: Double, range: ClosedRange<Double>)

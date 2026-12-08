@@ -15,6 +15,7 @@ final class ServerMonitorModel {
   private(set) var isPaused = false
   private(set) var isCollecting = false
   private(set) var sampledAt: Date?
+  private(set) var lastSampleDurationMs: Int?
   private(set) var errorKey: String?
   @ObservationIgnored private let connection: SshConnection
   @ObservationIgnored private var connected = false
@@ -34,6 +35,7 @@ final class ServerMonitorModel {
       stopTask()
       latest = nil
       sampledAt = nil
+      lastSampleDurationMs = nil
       history = []
     }
   }
@@ -80,9 +82,16 @@ final class ServerMonitorModel {
         do {
           while !Task.isCancelled {
             guard self != nil else { return }
+            let started = ContinuousClock.now
             let metrics = try await monitor.sample()
+            let elapsed = started.duration(to: ContinuousClock.now)
+            let ms = Int(
+              max(
+                1,
+                elapsed.components.seconds * 1000
+                  + elapsed.components.attoseconds / 1_000_000_000_000_000))
             guard !Task.isCancelled, self?.generation == revision else { return }
-            self?.accept(metrics)
+            self?.accept(metrics, durationMs: ms)
             try await Task.sleep(for: .seconds(5))
           }
         } catch {
@@ -100,10 +109,11 @@ final class ServerMonitorModel {
       isCollecting = false
     }
   }
-  private func accept(_ metrics: ServerMetrics) {
+  private func accept(_ metrics: ServerMetrics, durationMs: Int) {
     let date = Date()
     latest = metrics
     sampledAt = date
+    lastSampleDurationMs = durationMs
     history.append(MonitorPoint(date: date, metrics: metrics))
     if history.count > 120 { history.removeFirst(history.count - 120) }
   }

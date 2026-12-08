@@ -25,10 +25,10 @@ final class FileUploadSource: Sendable {
   }
 }
 
-/// File I/O runs outside the main actor. Only one 64 KiB block crosses this actor
+/// File I/O runs outside the main actor. Only one bounded block crosses this actor
 /// and UniFFI at a time; Rust never receives a local path or sandbox bookmark.
 actor TransferDiskFile {
-  static let chunkBytes = 64 * 1024
+  static let chunkBytes = 256 * 1024
   private var handle: FileHandle?
   private var scopedSource: URL?
   private var downloadDirectory: URL?

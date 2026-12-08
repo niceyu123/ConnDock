@@ -1,4 +1,4 @@
-use conndock_core::{self as core, monitor, sftp};
+use conndock_core::{self as core, monitor, sftp, tunnel};
 use std::sync::Arc;
 
 #[derive(uniffi::Object)]
@@ -311,6 +311,43 @@ impl From<monitor::LinuxMetrics> for ServerMetrics {
             receive_bytes_per_second: value.receive_bytes_per_second,
             transmit_bytes_per_second: value.transmit_bytes_per_second,
         }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct TunnelStats {
+    pub active_connections: u32,
+    pub total_connections: u64,
+    pub bytes_sent: u64,
+    pub bytes_received: u64,
+    pub is_active: bool,
+}
+impl From<tunnel::TunnelStats> for TunnelStats {
+    fn from(value: tunnel::TunnelStats) -> Self {
+        Self {
+            active_connections: value.active_connections,
+            total_connections: value.total_connections,
+            bytes_sent: value.bytes_sent,
+            bytes_received: value.bytes_received,
+            is_active: value.is_active,
+        }
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct LocalTunnel {
+    pub(crate) inner: tunnel::LocalPortForward,
+}
+#[uniffi::export]
+impl LocalTunnel {
+    pub fn bound_port(&self) -> u16 {
+        self.inner.bound_port()
+    }
+    pub fn stats(&self) -> TunnelStats {
+        self.inner.stats().into()
+    }
+    pub fn stop(&self) {
+        self.inner.stop();
     }
 }
 #[derive(uniffi::Object)]

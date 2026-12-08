@@ -376,3 +376,61 @@ async fn mfa_wrong_answers_and_noninteractive_mode_fail_closed() {
     )));
     server.abort();
 }
+
+#[tokio::test]
+#[ignore = "requires isolated OpenSSH forwarding"]
+async fn local_port_forward_relays_tcp_and_releases_port_on_stop() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let echo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = echo_listener.local_addr().unwrap().port();
+    let echo_server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = echo_listener.accept().await {
+            let mut buf = [0u8; 256];
+            if let Ok(n) = stream.read(&mut buf).await
+                && n > 0
+            {
+                let _ = stream.write_all(&buf[..n]).await;
+            }
+        }
+    });
+
+    let mut o = options();
+    o.mode = SessionMode::Transport;
+    let session = SshSession::start(o, key()).unwrap();
+    connected(&session).await;
+
+    let forward = session
+        .start_local_forward(0, "127.0.0.1".into(), echo_port)
+        .await
+        .unwrap();
+    let bound_port = forward.bound_port();
+    assert!(bound_port > 0);
+    assert!(forward.stats().is_active);
+
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", bound_port))
+        .await
+        .unwrap();
+    let payload = b"conndock-local-tunnel-ok";
+    client.write_all(payload).await.unwrap();
+    let mut reply = vec![0u8; payload.len()];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(reply, payload);
+    drop(client);
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let stats = forward.stats();
+    assert!(stats.total_connections >= 1);
+    assert_eq!(stats.bytes_sent, payload.len() as u64);
+    assert_eq!(stats.bytes_received, payload.len() as u64);
+
+    forward.stop();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(!forward.stats().is_active);
+    let rebound = tokio::net::TcpListener::bind(("127.0.0.1", bound_port)).await;
+    assert!(rebound.is_ok(), "stopped tunnel must release local port");
+
+    session.disconnect();
+    finished(&session).await;
+    echo_server.abort();
+}

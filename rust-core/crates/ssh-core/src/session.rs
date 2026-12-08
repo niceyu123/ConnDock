@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
 const OUTPUT_CAPACITY: usize = 64;
@@ -256,6 +256,26 @@ struct InputPacket {
     epoch: u64,
 }
 
+#[derive(Clone)]
+struct EventSender {
+    tx: mpsc::Sender<SessionEvent>,
+    notify: Arc<Notify>,
+}
+
+impl EventSender {
+    async fn send(&self, event: SessionEvent) -> Result<(), mpsc::error::SendError<SessionEvent>> {
+        self.tx.send(event).await?;
+        self.notify.notify_one();
+        Ok(())
+    }
+}
+
+impl Drop for EventSender {
+    fn drop(&mut self) {
+        self.notify.notify_waiters();
+    }
+}
+
 struct Control {
     cancelled: watch::Sender<bool>,
     trust_waiting: watch::Sender<bool>,
@@ -265,6 +285,7 @@ struct Control {
     connected: AtomicBool,
     finished: AtomicBool,
     final_event: Mutex<Option<SessionEvent>>,
+    event_notify: Arc<Notify>,
     client: Mutex<Option<Weak<client::Handle<Handler>>>>,
     auxiliary_slots: Arc<Semaphore>,
     input_gate: Arc<InputGate>,
@@ -357,6 +378,11 @@ impl SshSession {
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (trust_waiting, _) = watch::channel(false);
         let (decision, _) = watch::channel(None);
+        let event_notify = Arc::new(Notify::new());
+        let events_sender = EventSender {
+            tx: events_tx,
+            notify: event_notify.clone(),
+        };
         let control = Arc::new(Control {
             cancelled: cancel_tx,
             trust_waiting,
@@ -366,6 +392,7 @@ impl SshSession {
             connected: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             final_event: Mutex::new(None),
+            event_notify,
             client: Mutex::new(None),
             auxiliary_slots: Arc::new(Semaphore::new(8)),
             input_gate: Arc::new(InputGate::default()),
@@ -376,7 +403,7 @@ impl SshSession {
             options,
             auth,
             control.clone(),
-            events_tx,
+            events_sender,
             input_rx,
             size_rx,
             cancel_rx,
@@ -411,6 +438,29 @@ impl SshSession {
             events.push(event);
         }
         events
+    }
+    /// Event-driven wait: drains queued events immediately, or suspends on the
+    /// Tokio runtime with zero CPU wakeups until an event arrives or the session ends.
+    pub async fn wait_events(self: &Arc<Self>) -> Vec<SessionEvent> {
+        let immediate = self.poll_events();
+        if !immediate.is_empty() || self.control.finished.load(Ordering::Acquire) {
+            return immediate;
+        }
+        let session = Arc::clone(self);
+        crate::remote::on_runtime(async move {
+            loop {
+                let notified = session.control.event_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let events = session.poll_events();
+                if !events.is_empty() || session.control.finished.load(Ordering::Acquire) {
+                    return Ok(events);
+                }
+                notified.await;
+            }
+        })
+        .await
+        .unwrap_or_default()
     }
     pub fn confirm_host_key(&self, fingerprint: &str, accept: bool) -> Result<(), ErrorCode> {
         let mut pending = lock(&self.control.pending_fingerprint);
@@ -495,7 +545,7 @@ impl SshSession {
 
 pub(crate) struct Handler {
     control: Arc<Control>,
-    events: mpsc::Sender<SessionEvent>,
+    events: EventSender,
     trusted: Option<String>,
     timeout: Duration,
 }
@@ -567,7 +617,7 @@ async fn worker(
     options: ConnectionOptions,
     auth: Authentication,
     control: Arc<Control>,
-    events: mpsc::Sender<SessionEvent>,
+    events: EventSender,
     input: mpsc::Receiver<InputPacket>,
     size: watch::Receiver<TerminalSize>,
     mut cancelled: watch::Receiver<bool>,
@@ -608,13 +658,14 @@ async fn worker(
     *lock(&control.final_event) = Some(event);
     drop(events);
     control.finished.store(true, Ordering::Release);
+    control.event_notify.notify_waiters();
 }
 
 async fn run(
     options: ConnectionOptions,
     auth: Authentication,
     control: Arc<Control>,
-    events: mpsc::Sender<SessionEvent>,
+    events: EventSender,
     input: mpsc::Receiver<InputPacket>,
     mut size: watch::Receiver<TerminalSize>,
     jump: Option<Arc<SshSession>>,
@@ -660,8 +711,8 @@ async fn run(
     let config = client::Config {
         keepalive_interval: Some(Duration::from_secs(15)),
         keepalive_max: 3,
-        channel_buffer_size: 16,
-        window_size: 256 * 1024,
+        channel_buffer_size: 64,
+        window_size: 1024 * 1024,
         maximum_packet_size: MAX_OUTPUT_BYTES as u32,
         nodelay: true,
         ..Default::default()
@@ -924,7 +975,7 @@ async fn authenticate_interactive(
     handle: &mut client::Handle<Handler>,
     options: &ConnectionOptions,
     control: &Control,
-    events: &mpsc::Sender<SessionEvent>,
+    events: &EventSender,
 ) -> Result<bool, ErrorCode> {
     let mut response = timed(options.timeout, async {
         handle
@@ -1023,7 +1074,7 @@ async fn connect_ssh(
 
 async fn expect_success(
     channel: &mut russh::Channel<client::Msg>,
-    events: &mpsc::Sender<SessionEvent>,
+    events: &EventSender,
 ) -> Result<(), ErrorCode> {
     loop {
         match channel.wait().await {

@@ -8,6 +8,7 @@ mod exec;
 pub use exec::{CommandOutput, ServiceStatus};
 pub mod monitor;
 pub mod sftp;
+pub mod tunnel;
 
 pub const BRIDGE_PROTOCOL_VERSION: u32 = 2;
 

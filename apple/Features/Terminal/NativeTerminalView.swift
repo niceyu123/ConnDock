@@ -75,8 +75,12 @@ final class TerminalSurface: NSObject, @preconcurrency TerminalViewDelegate {
   func send(source: TerminalView, data: ArraySlice<UInt8>) {
     session?.send(Array(data))
   }
-  func setTerminalTitle(source: TerminalView, title: String) {}
-  func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+  func setTerminalTitle(source: TerminalView, title: String) {
+    session?.updateRemoteTitle(title)
+  }
+  func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+    session?.updateRemoteDirectory(directory)
+  }
   func scrolled(source: TerminalView, position: Double) {}
   // Remote escape sequences cannot silently open links or access the clipboard.
   func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
@@ -119,6 +123,10 @@ struct NativeTerminalView {
   var session: TerminalSession?
   var fontSize: CGFloat = 13
   var font: TerminalFont = .system
+  var preset: TerminalColorPreset = .conndock
+  var copyOnSelect = false
+  var onRequestFind: (() -> Void)? = nil
+  var localizedText: ((String) -> String)? = nil
 }
 
 #if os(macOS)
@@ -128,26 +136,104 @@ struct NativeTerminalView {
     let cursor: NSColor
     let selection: NSColor
     let ansi: [SwiftTerm.Color]
+    let previewGreen: SwiftUI.Color
+    let previewBlue: SwiftUI.Color
+    let previewAmber: SwiftUI.Color
 
-    init(scheme: ColorScheme) {
-      if scheme == .dark {
-        background = Self.native(0x111820)
-        foreground = Self.native(0xDDE6EF)
-        cursor = Self.native(0x8FB9FF)
-        selection = Self.native(0x2C4765)
-        ansi = Self.ansiColors([
-          0x111820, 0xFF9298, 0x89D7AD, 0xECD084, 0x94B9F7, 0xC7A9F0, 0x82D7E0, 0xD2DEEA,
-          0x8493A5, 0xFFADB0, 0xA7E9C1, 0xF9E1A6, 0xB4CCFF, 0xDDC1FF, 0xA2E9F0, 0xF6FAFF,
-        ])
-      } else {
-        background = Self.native(0xF6F8FB)
-        foreground = Self.native(0x172637)
-        cursor = Self.native(0x265CB2)
-        selection = Self.native(0xCDDEFA)
-        ansi = Self.ansiColors([
-          0x172637, 0x9E2E3F, 0x216044, 0x745200, 0x244F97, 0x6F3885, 0x1B5D6D, 0xD8E1ED,
-          0x57667A, 0xB13648, 0x28734E, 0x855900, 0x2B60B0, 0x804498, 0x216F80, 0xFFFFFF,
-        ])
+    init(scheme: ColorScheme, preset: TerminalColorPreset = .conndock) {
+      let spec = Self.spec(scheme: scheme, preset: preset)
+      background = Self.native(spec.background)
+      foreground = Self.native(spec.foreground)
+      cursor = Self.native(spec.cursor)
+      selection = Self.native(spec.selection)
+      ansi = Self.ansiColors(spec.ansi)
+      previewGreen = Self.swiftColor(spec.ansi[2])
+      previewBlue = Self.swiftColor(spec.ansi[4])
+      previewAmber = Self.swiftColor(spec.ansi[3])
+    }
+
+    private struct Spec {
+      let background: UInt32
+      let foreground: UInt32
+      let cursor: UInt32
+      let selection: UInt32
+      let ansi: [UInt32]
+    }
+
+    private static func spec(scheme: ColorScheme, preset: TerminalColorPreset) -> Spec {
+      switch (preset, scheme) {
+      case (.conndock, .dark):
+        return Spec(
+          background: 0x111820, foreground: 0xDDE6EF, cursor: 0x8FB9FF, selection: 0x2C4765,
+          ansi: [
+            0x111820, 0xFF9298, 0x89D7AD, 0xECD084, 0x94B9F7, 0xC7A9F0, 0x82D7E0, 0xD2DEEA,
+            0x8493A5, 0xFFADB0, 0xA7E9C1, 0xF9E1A6, 0xB4CCFF, 0xDDC1FF, 0xA2E9F0, 0xF6FAFF,
+          ])
+      case (.conndock, .light):
+        return Spec(
+          background: 0xF6F8FB, foreground: 0x172637, cursor: 0x265CB2, selection: 0xCDDEFA,
+          ansi: [
+            0x172637, 0x9E2E3F, 0x216044, 0x745200, 0x244F97, 0x6F3885, 0x1B5D6D, 0xD8E1ED,
+            0x57667A, 0xB13648, 0x28734E, 0x855900, 0x2B60B0, 0x804498, 0x216F80, 0xFFFFFF,
+          ])
+      case (.tokyoNight, .dark):
+        return Spec(
+          background: 0x1A1B26, foreground: 0xC0CAF5, cursor: 0x7AA2F7, selection: 0x33467C,
+          ansi: [
+            0x15161E, 0xF7768E, 0x9ECE6A, 0xE0AF68, 0x7AA2F7, 0xBB9AF7, 0x7DCFFF, 0xA9B1D6,
+            0x414868, 0xF7768E, 0x9ECE6A, 0xE0AF68, 0x7AA2F7, 0xBB9AF7, 0x7DCFFF, 0xC0CAF5,
+          ])
+      case (.tokyoNight, .light):
+        return Spec(
+          background: 0xE1E2E7, foreground: 0x3760BF, cursor: 0x2E7DE9, selection: 0xB7C1E3,
+          ansi: [
+            0x1A1B26, 0xF52A65, 0x587539, 0x8C6C3E, 0x2E7DE9, 0x9854F1, 0x007197, 0x6172B0,
+            0x848CB5, 0xF52A65, 0x587539, 0x8C6C3E, 0x2E7DE9, 0x9854F1, 0x007197, 0x3760BF,
+          ])
+      case (.dracula, .dark):
+        return Spec(
+          background: 0x282A36, foreground: 0xF8F8F2, cursor: 0xBD93F9, selection: 0x44475A,
+          ansi: [
+            0x21222C, 0xFF5555, 0x50FA7B, 0xF1FA8C, 0xBD93F9, 0xFF79C6, 0x8BE9FD, 0xF8F8F2,
+            0x6272A4, 0xFF6E6E, 0x69FF94, 0xFFFFA5, 0xD6ACFF, 0xFF92DF, 0xA4FFFF, 0xFFFFFF,
+          ])
+      case (.dracula, .light):
+        return Spec(
+          background: 0xF8F8F2, foreground: 0x282A36, cursor: 0x7C4DFF, selection: 0xDCD6F7,
+          ansi: [
+            0x282A36, 0xCB3A2A, 0x14710A, 0x846E15, 0x644AC9, 0xA3144D, 0x036A96, 0x6272A4,
+            0x44475A, 0xD74C3D, 0x1E8A13, 0x9B811B, 0x7B5FE0, 0xBA2663, 0x0B7FB0, 0x282A36,
+          ])
+      case (.nord, .dark):
+        return Spec(
+          background: 0x2E3440, foreground: 0xECEFF4, cursor: 0x88C0D0, selection: 0x434C5E,
+          ansi: [
+            0x3B4252, 0xBF616A, 0xA3BE8C, 0xEBCB8B, 0x81A1C1, 0xB48EAD, 0x88C0D0, 0xE5E9F0,
+            0x4C566A, 0xBF616A, 0xA3BE8C, 0xEBCB8B, 0x81A1C1, 0xB48EAD, 0x8FBCBB, 0xECEFF4,
+          ])
+      case (.nord, .light):
+        return Spec(
+          background: 0xECEFF4, foreground: 0x2E3440, cursor: 0x5E81AC, selection: 0xD8DEE9,
+          ansi: [
+            0x2E3440, 0xBF616A, 0x5A8247, 0xA87922, 0x5E81AC, 0x8F6388, 0x3D8094, 0x4C566A,
+            0x434C5E, 0xC96C75, 0x689154, 0xB5862F, 0x4C6D96, 0x9C6E95, 0x4A8EA3, 0x2E3440,
+          ])
+      case (.solarized, .dark):
+        return Spec(
+          background: 0x002B36, foreground: 0x93A1A1, cursor: 0x268BD2, selection: 0x073642,
+          ansi: [
+            0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5,
+            0x586E75, 0xCB4B16, 0x859900, 0xB58900, 0x268BD2, 0x6C71C4, 0x2AA198, 0xFDF6E3,
+          ])
+      case (.solarized, .light):
+        return Spec(
+          background: 0xFDF6E3, foreground: 0x586E75, cursor: 0x268BD2, selection: 0xEEE8D5,
+          ansi: [
+            0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0x657B83,
+            0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0x002B36,
+          ])
+      @unknown default:
+        return Self.spec(scheme: .dark, preset: .conndock)
       }
     }
 
@@ -157,6 +243,13 @@ struct NativeTerminalView {
         green: CGFloat((rgb >> 8) & 0xFF) / 255,
         blue: CGFloat(rgb & 0xFF) / 255,
         alpha: 1)
+    }
+
+    private static func swiftColor(_ rgb: UInt32) -> SwiftUI.Color {
+      SwiftUI.Color(
+        red: Double((rgb >> 16) & 0xFF) / 255,
+        green: Double((rgb >> 8) & 0xFF) / 255,
+        blue: Double(rgb & 0xFF) / 255)
     }
 
     private static func ansiColors(_ colors: [UInt32]) -> [SwiftTerm.Color] {
@@ -182,11 +275,16 @@ struct NativeTerminalView {
       if view.font != desiredFont {
         view.font = desiredFont
       }
+      view.copyOnSelectEnabled = copyOnSelect
+      view.onRequestFind = onRequestFind
+      view.onRequestClear = { [weak session] in session?.send([12]) }
+      view.localizedText = localizedText
       let isConnected = session?.isConnected == true
-      let schemeChanged = view.appliedTerminalScheme != scheme
-      if schemeChanged || view.terminalCaretVisible != isConnected {
-        let palette = MacTerminalPalette(scheme: scheme)
-        if schemeChanged {
+      let paletteChanged =
+        view.appliedTerminalScheme != scheme || view.appliedTerminalPreset != preset
+      if paletteChanged || view.terminalCaretVisible != isConnected {
+        let palette = MacTerminalPalette(scheme: scheme, preset: preset)
+        if paletteChanged {
           view.nativeBackgroundColor = palette.background
           view.nativeForegroundColor = palette.foreground
           view.selectedTextBackgroundColor = palette.selection
@@ -194,6 +292,7 @@ struct NativeTerminalView {
           view.caretTextColor = palette.background
           view.installColors(palette.ansi)
           view.appliedTerminalScheme = scheme
+          view.appliedTerminalPreset = preset
         }
         view.caretColor = isConnected ? palette.cursor : palette.background
         view.terminalCaretVisible = isConnected

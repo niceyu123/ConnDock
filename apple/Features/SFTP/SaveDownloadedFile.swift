@@ -51,7 +51,7 @@ struct SaveDownloadedFile: View {
 }
 
 #if os(macOS)
-  private enum FileExportIO {
+  enum FileExportIO {
     static func copy(source: URL, destination: URL) async throws {
       try await Task.detached {
         let scoped = destination.startAccessingSecurityScopedResource()
