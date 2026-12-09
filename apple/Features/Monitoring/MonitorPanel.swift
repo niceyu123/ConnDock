@@ -22,25 +22,25 @@ struct MonitorPanel: View {
       HStack(spacing: 6) {
         Image(systemName: "server.rack")
           .font(.system(size: 11.5))
-          .foregroundStyle(palette.accent)
+          .foregroundStyle(.secondary)
           .accessibilityHidden(true)
         Text(preferences.text("monitor.inspector"))
           .font(.system(size: 12, weight: .semibold))
         Spacer()
         #if os(macOS)
-          IconButton(key: "layout.hideInspector", symbol: "chevron.right") {
+          IconButton(key: "layout.hideInspector", symbol: "chevron.right", macSize: 24) {
             withAnimation(.easeInOut(duration: 0.2)) {
               preferences.inspectorVisible = false
             }
           }
           .buttonStyle(SidebarButtonStyle())
-          .font(.system(size: 10.5, weight: .semibold))
+          .font(.system(size: 11, weight: .semibold))
           .foregroundStyle(.secondary)
           .accessibilityIdentifier("monitor.hideInspector")
         #endif
       }
       .padding(.horizontal, 10)
-      .frame(height: 32)
+      .frame(height: 34)
 
       Rectangle().fill(palette.border).frame(height: 1)
 
@@ -62,9 +62,9 @@ struct MonitorPanel: View {
             VStack(spacing: 8) {
               compactPlaceholder("monitor.cpu", symbol: "cpu", color: .blue, palette: palette)
               compactPlaceholder(
-                "monitor.memory", symbol: "memorychip", color: .purple, palette: palette)
+                "monitor.memory", symbol: "memorychip", color: .green, palette: palette)
               compactPlaceholder(
-                "monitor.disk", symbol: "internaldrive", color: .green, palette: palette)
+                "monitor.disk", symbol: "internaldrive", color: .purple, palette: palette)
               compactNetworkPlaceholder(palette: palette)
             }
             Copy("monitor.connectToCollect")
@@ -95,7 +95,7 @@ struct MonitorPanel: View {
             .frame(width: 32, height: 32)
           Image(systemName: "desktopcomputer")
             .font(.system(size: 14))
-            .foregroundStyle(isConnected ? palette.accent : .secondary)
+            .foregroundStyle(isConnected ? palette.accentText : .secondary)
         }
         .accessibilityHidden(true)
 
@@ -241,7 +241,7 @@ struct MonitorPanel: View {
       }
       HStack(spacing: 5) {
         networkRateBadge(symbol: "arrow.up", color: .orange, text: "--", palette: palette)
-        networkRateBadge(symbol: "arrow.down", color: .cyan, text: "--", palette: palette)
+        networkRateBadge(symbol: "arrow.down", color: .green, text: "--", palette: palette)
       }
     }
     .padding(9)
@@ -256,14 +256,18 @@ struct MonitorPanel: View {
 private func networkRateBadge(
   symbol: String, color: Color, text: String, palette: WorkspacePalette
 ) -> some View {
-  HStack(spacing: 3) {
-    Image(systemName: symbol).font(.system(size: 8.5, weight: .bold)).foregroundStyle(color)
+  HStack(spacing: 5) {
+    Image(systemName: symbol)
+      .font(.system(size: 8.5, weight: .bold))
+      .foregroundStyle(color)
+      .frame(width: 16, height: 16)
+      .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
     Text(verbatim: text).lineLimit(1)
   }
   .font(.system(size: 10.5).monospacedDigit())
   .frame(maxWidth: .infinity, alignment: .leading)
-  .padding(.horizontal, 6).padding(.vertical, 3)
-  .background(palette.panel, in: RoundedRectangle(cornerRadius: 5))
+  .padding(.horizontal, 5).padding(.vertical, 3.5)
+  .background(palette.panel, in: RoundedRectangle(cornerRadius: 6))
 }
 
 private enum MetricKind: String, CaseIterable {
@@ -279,10 +283,10 @@ private enum MetricKind: String, CaseIterable {
   }
   var baseColor: Color {
     switch self {
-    case .cpu: .blue
-    case .memory: .purple
-    case .disk: .green
-    case .network: .cyan
+    case .cpu: Color(red: 0.42, green: 0.68, blue: 0.98)
+    case .memory: Color(red: 0.28, green: 0.80, blue: 0.48)
+    case .disk: Color(red: 0.68, green: 0.56, blue: 0.98)
+    case .network: Color(red: 0.30, green: 0.78, blue: 0.80)
     }
   }
   func color(for percent: Double?) -> Color {
@@ -352,25 +356,41 @@ private struct LiveMonitorContent: View {
         .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
         .accessibilityIdentifier("monitor.error")
       }
-      if bastionMode && model.isPaused && model.latest == nil && model.errorKey == nil {
-        VStack(alignment: .leading, spacing: 6) {
+      if model.isPaused && model.latest == nil && model.errorKey == nil {
+        let palette = WorkspacePalette(scheme: scheme)
+        VStack(alignment: .leading, spacing: 8) {
           HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "shield.lefthalf.filled").foregroundStyle(.secondary)
-            Copy("monitor.bastionPaused")
+            Image(systemName: bastionMode ? "shield.lefthalf.filled" : "waveform.path.ecg")
+              .foregroundStyle(bastionMode ? .secondary : palette.accentText)
+              .font(.system(size: 11.5))
+            Copy(bastionMode ? "monitor.bastionPaused" : "monitor.standbyDetail")
               .font(.caption2)
               .foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
           }
-          Button(preferences.text("monitor.resume")) { model.togglePaused() }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
+          Button {
+            model.start()
+          } label: {
+            HStack(spacing: 5) {
+              Image(systemName: "play.fill").font(.system(size: 9.5))
+              Copy("monitor.start").font(.system(size: 11.5, weight: .medium))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 26)
+            .foregroundStyle(palette.onPrimaryButton)
+            .background(palette.primaryButton, in: RoundedRectangle(cornerRadius: 7))
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("monitor.start")
         }
-        .padding(8)
+        .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-          WorkspacePalette(scheme: scheme).raised, in: RoundedRectangle(cornerRadius: 7)
-        )
-        .accessibilityIdentifier("monitor.bastionNotice")
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay {
+          RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
+        }
+        .accessibilityIdentifier(bastionMode ? "monitor.bastionNotice" : "monitor.standbyNotice")
       }
       if model.isCollecting && model.latest == nil {
         HStack(spacing: 6) {
@@ -378,7 +398,15 @@ private struct LiveMonitorContent: View {
           Copy("monitor.sampling").font(.caption2).foregroundStyle(.secondary)
         }
       }
-      ForEach(MetricKind.allCases, id: \.rawValue) { kind in card(kind) }
+      ForEach(MetricKind.allCases, id: \.rawValue) { kind in
+        card(kind)
+          .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+          .onTapGesture {
+            if model.isPaused && model.latest == nil {
+              model.start()
+            }
+          }
+      }
       if let sampledAt = model.sampledAt {
         HStack(spacing: 4) {
           Copy("monitor.lastSample")
@@ -424,7 +452,9 @@ private struct LiveMonitorContent: View {
               format: .percent.precision(.fractionLength(0...1)).locale(preferences.language.locale)
             )
             .font(.system(size: 14, weight: .bold).monospacedDigit())
-            .foregroundStyle(tint)
+            .foregroundStyle(
+              latestValue >= 90 ? Color.red : latestValue >= 75 ? Color.orange : Color.primary
+            )
             .accessibilityIdentifier("monitor.value.\(kind.rawValue)")
           } else {
             Text(verbatim: "--")
@@ -446,7 +476,7 @@ private struct LiveMonitorContent: View {
             symbol: "arrow.up", color: .orange,
             text: rate(model.latest?.transmitBytesPerSecond), palette: palette)
           networkRateBadge(
-            symbol: "arrow.down", color: .cyan,
+            symbol: "arrow.down", color: .green,
             text: rate(model.latest?.receiveBytesPerSecond), palette: palette)
         }
         networkSparkline(palette: palette)
@@ -480,8 +510,8 @@ private struct LiveMonitorContent: View {
   private func percentSparkline(samples: [SparklineSample], color: Color) -> some View {
     Chart(samples) { sample in
       AreaMark(
-        x: .value("index", sample.id),
-        y: .value("value", sample.value)
+        x: .value(Text(verbatim: "index"), sample.id),
+        y: .value(Text(verbatim: "value"), sample.value)
       )
       .interpolationMethod(.catmullRom)
       .foregroundStyle(
@@ -491,8 +521,8 @@ private struct LiveMonitorContent: View {
       )
 
       LineMark(
-        x: .value("index", sample.id),
-        y: .value("value", sample.value)
+        x: .value(Text(verbatim: "index"), sample.id),
+        y: .value(Text(verbatim: "value"), sample.value)
       )
       .interpolationMethod(.catmullRom)
       .lineStyle(StrokeStyle(lineWidth: 1.5))
@@ -525,14 +555,14 @@ private struct LiveMonitorContent: View {
     if samples.count >= 4 {
       Chart(samples) { sample in
         LineMark(
-          x: .value("index", sample.index),
-          y: .value("rate", sample.bytesPerSecond)
+          x: .value(Text(verbatim: "index"), sample.index),
+          y: .value(Text(verbatim: "rate"), sample.bytesPerSecond)
         )
-        .foregroundStyle(by: .value("series", sample.series))
+        .foregroundStyle(by: .value(Text(verbatim: "series"), sample.series))
         .interpolationMethod(.catmullRom)
         .lineStyle(StrokeStyle(lineWidth: 1.4))
       }
-      .chartForegroundStyleScale(["rx": Color.cyan, "tx": Color.orange])
+      .chartForegroundStyleScale(["rx": Color.green, "tx": Color.orange])
       .chartXAxis(.hidden)
       .chartYAxis(.hidden)
       .chartLegend(.hidden)

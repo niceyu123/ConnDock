@@ -48,17 +48,18 @@ struct IconButton: View {
   @Environment(AppPreferences.self) private var preferences
   let key: String
   let symbol: String
+  var macSize: CGFloat = 24
   let action: () -> Void
   private var targetSize: CGFloat {
     #if os(macOS)
-      24
+      macSize
     #else
       44
     #endif
   }
   var body: some View {
     Button(action: action) {
-      Image(systemName: symbol).frame(minWidth: targetSize, minHeight: targetSize)
+      Image(systemName: symbol).frame(width: targetSize, height: targetSize)
     }
     .accessibilityLabel(preferences.text(key))
     .help(preferences.text(key))

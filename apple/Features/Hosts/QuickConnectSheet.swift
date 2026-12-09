@@ -185,7 +185,7 @@ struct QuickConnectSpec: Equatable, Sendable {
         HStack(spacing: 8) {
           Image(systemName: "magnifyingglass")
             .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(palette.accent)
+            .foregroundStyle(.secondary)
           TextField(preferences.text("quickConnect.placeholder"), text: $query)
             .textFieldStyle(.plain)
             .font(.system(size: 14))
@@ -298,7 +298,7 @@ struct QuickConnectSpec: Equatable, Sendable {
         switch item {
         case .direct(let spec):
           Image(systemName: "bolt.fill")
-            .foregroundStyle(palette.accent)
+            .foregroundStyle(palette.accentText)
             .frame(width: 18)
           VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
@@ -307,7 +307,7 @@ struct QuickConnectSpec: Equatable, Sendable {
               if spec.isJumpServerFormat {
                 Copy("host.bastionMode.badge")
                   .font(.system(size: 9.5, weight: .semibold))
-                  .foregroundStyle(palette.accent)
+                  .foregroundStyle(palette.accentText)
                   .padding(.horizontal, 5)
                   .padding(.vertical, 1)
                   .background(palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))

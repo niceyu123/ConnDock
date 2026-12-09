@@ -329,7 +329,7 @@ pub(crate) fn runtime() -> Result<&'static tokio::runtime::Runtime, ErrorCode> {
     RUNTIME
         .get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+                .worker_threads(4)
                 .enable_all()
                 .thread_name("conndock-io")
                 .build()
@@ -695,11 +695,10 @@ async fn run(
             .await?,
         )
     } else {
-        let tcp = timed(options.timeout, async {
-            tokio::net::TcpStream::connect((options.host.as_str(), options.port))
-                .await
-                .map_err(|_| ErrorCode::ConnectionFailed)
-        })
+        let tcp = timed(
+            options.timeout,
+            connect_tcp_happy_eyeballs(options.host.as_str(), options.port),
+        )
         .await?;
         tcp.set_nodelay(true)
             .map_err(|_| ErrorCode::ConnectionFailed)?;
@@ -715,6 +714,7 @@ async fn run(
         window_size: 1024 * 1024,
         maximum_packet_size: MAX_OUTPUT_BYTES as u32,
         nodelay: true,
+        preferred: fast_preferred_algorithms(),
         ..Default::default()
     };
     let handler = Handler {
@@ -822,6 +822,8 @@ async fn run(
     .await?;
     let initial = *size.borrow_and_update();
     timed(options.timeout, async {
+        // Pipeline PTY and shell requests into a single round-trip while still
+        // requiring both SSH_MSG_CHANNEL_SUCCESS replies.
         channel
             .request_pty(
                 true,
@@ -834,11 +836,11 @@ async fn run(
             )
             .await
             .map_err(|_| ErrorCode::PtyFailed)?;
-        expect_success(&mut channel, &events).await?;
         channel
             .request_shell(true)
             .await
             .map_err(|_| ErrorCode::PtyFailed)?;
+        expect_success(&mut channel, &events).await?;
         expect_success(&mut channel, &events).await
     })
     .await?;
@@ -1066,6 +1068,121 @@ async fn authenticate_interactive(
     ))
 }
 
+async fn connect_tcp_happy_eyeballs(
+    host: &str,
+    port: u16,
+) -> Result<tokio::net::TcpStream, ErrorCode> {
+    let stream = connect_tcp_happy_eyeballs_inner(host, port).await?;
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
+async fn connect_tcp_happy_eyeballs_inner(
+    host: &str,
+    port: u16,
+) -> Result<tokio::net::TcpStream, ErrorCode> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return tokio::net::TcpStream::connect(std::net::SocketAddr::new(ip, port))
+            .await
+            .map_err(|_| ErrorCode::ConnectionFailed);
+    }
+
+    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| ErrorCode::ConnectionFailed)?
+        .collect();
+    if resolved.is_empty() {
+        return Err(ErrorCode::ConnectionFailed);
+    }
+    if resolved.len() == 1 {
+        return tokio::net::TcpStream::connect(resolved[0])
+            .await
+            .map_err(|_| ErrorCode::ConnectionFailed);
+    }
+
+    // Interleave IPv4 and IPv6 addresses so an unreachable IPv6 route never
+    // stalls connection before trying IPv4 (RFC 8305 Happy Eyeballs).
+    let mut v4: Vec<std::net::SocketAddr> =
+        resolved.iter().copied().filter(|a| a.is_ipv4()).collect();
+    let mut v6: Vec<std::net::SocketAddr> =
+        resolved.iter().copied().filter(|a| a.is_ipv6()).collect();
+    let mut ordered = Vec::with_capacity(resolved.len());
+    while !v4.is_empty() || !v6.is_empty() {
+        if !v4.is_empty() {
+            ordered.push(v4.remove(0));
+        }
+        if !v6.is_empty() {
+            ordered.push(v6.remove(0));
+        }
+    }
+    ordered.truncate(8);
+
+    let mut attempts = tokio::task::JoinSet::new();
+    let mut next_index = 0usize;
+    let stagger = Duration::from_millis(150);
+
+    loop {
+        if next_index < ordered.len() {
+            let addr = ordered[next_index];
+            next_index += 1;
+            attempts.spawn(async move { tokio::net::TcpStream::connect(addr).await });
+        }
+
+        if next_index < ordered.len() {
+            tokio::select! {
+                biased;
+                joined = attempts.join_next() => {
+                    match joined {
+                        Some(Ok(Ok(stream))) => {
+                            attempts.abort_all();
+                            return Ok(stream);
+                        }
+                        Some(_) => continue,
+                        None => return Err(ErrorCode::ConnectionFailed),
+                    }
+                }
+                _ = tokio::time::sleep(stagger) => continue,
+            }
+        } else {
+            while let Some(joined) = attempts.join_next().await {
+                if let Ok(Ok(stream)) = joined {
+                    attempts.abort_all();
+                    return Ok(stream);
+                }
+            }
+            return Err(ErrorCode::ConnectionFailed);
+        }
+    }
+}
+
+fn fast_preferred_algorithms() -> russh::Preferred {
+    use russh::{cipher, kex};
+    use std::borrow::Cow;
+    russh::Preferred {
+        kex: Cow::Borrowed(&[
+            kex::CURVE25519,
+            kex::CURVE25519_PRE_RFC_8731,
+            kex::MLKEM768X25519_SHA256,
+            kex::DH_GEX_SHA256,
+            kex::DH_G18_SHA512,
+            kex::DH_G17_SHA512,
+            kex::DH_G16_SHA512,
+            kex::DH_G15_SHA512,
+            kex::DH_G14_SHA256,
+            kex::EXTENSION_SUPPORT_AS_CLIENT,
+            kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+        ]),
+        cipher: Cow::Borrowed(&[
+            cipher::AES_256_GCM,
+            cipher::CHACHA20_POLY1305,
+            cipher::AES_256_CTR,
+            cipher::AES_192_CTR,
+            cipher::AES_128_CTR,
+        ]),
+        ..Default::default()
+    }
+}
+
 async fn connect_ssh(
     config: Arc<client::Config>,
     tcp: Box<dyn SshStream>,
@@ -1165,5 +1282,17 @@ mod input_lifecycle_tests {
             "pre-background bytes must never be replayed"
         );
         assert!(gate.accepts(gate.epoch().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn happy_eyeballs_connects_directly_to_ip_and_localhost() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ip_stream = connect_tcp_happy_eyeballs("127.0.0.1", port).await.unwrap();
+        assert_eq!(ip_stream.peer_addr().unwrap().port(), port);
+        drop(ip_stream);
+
+        let host_stream = connect_tcp_happy_eyeballs("localhost", port).await.unwrap();
+        assert_eq!(host_stream.peer_addr().unwrap().port(), port);
     }
 }

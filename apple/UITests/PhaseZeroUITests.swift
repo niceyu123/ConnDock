@@ -822,6 +822,10 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(app.descendants(matching: .any)["sftp.entry.README.txt"].firstMatch.exists)
       XCTAssertFalse(link.exists)
       press(app.buttons["sftp.filterToggle"])
+      let startMonitor = app.buttons["monitor.start"]
+      if startMonitor.waitForExistence(timeout: 5) {
+        press(startMonitor)
+      }
       if configuration.expectLinux != false {
         XCTAssertTrue(
           app.descendants(matching: .any)["monitor.value.cpu"].firstMatch.waitForExistence(

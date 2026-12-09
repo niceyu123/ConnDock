@@ -109,7 +109,7 @@ struct CommandsPanel: View {
                 command: command, sessionID: session.id, target: session.target)
             }
             .foregroundStyle(
-              workspace.selectedSession?.canSendInput == true ? palette.accent : .secondary
+              workspace.selectedSession?.canSendInput == true ? palette.accentText : .secondary
             )
             .disabled(workspace.selectedSession?.canSendInput != true)
             IconButton(key: "action.delete", symbol: "trash") {

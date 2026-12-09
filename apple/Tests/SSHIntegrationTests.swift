@@ -621,6 +621,10 @@ final class SSHIntegrationTests: XCTestCase {
       try await Task.sleep(for: .milliseconds(700))
       workspace.presentedTool = .monitor
     #endif
+    XCTAssertTrue(monitor.isPaused, "Monitor should remain idle until explicitly started")
+    XCTAssertFalse(monitor.isCollecting)
+    XCTAssertNil(monitor.latest)
+    monitor.start()
     if configuration.expectLinux == true {
       try await waitUntil { monitor.latest?.cpuPercent != nil || monitor.errorKey != nil }
       XCTAssertNil(monitor.errorKey)

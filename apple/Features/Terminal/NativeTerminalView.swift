@@ -73,7 +73,9 @@ final class TerminalSurface: NSObject, @preconcurrency TerminalViewDelegate {
     session?.resize(columns: newCols, rows: newRows)
   }
   func send(source: TerminalView, data: ArraySlice<UInt8>) {
-    session?.send(Array(data))
+    let bytes = Array(data)
+    session?.observeDirectTerminalInput(bytes, from: source)
+    session?.send(bytes)
   }
   func setTerminalTitle(source: TerminalView, title: String) {
     session?.updateRemoteTitle(title)
@@ -164,17 +166,17 @@ struct NativeTerminalView {
       switch (preset, scheme) {
       case (.conndock, .dark):
         return Spec(
-          background: 0x111820, foreground: 0xDDE6EF, cursor: 0x8FB9FF, selection: 0x2C4765,
+          background: 0x000000, foreground: 0xE5E7EB, cursor: 0x22C55E, selection: 0x1D3B5F,
           ansi: [
-            0x111820, 0xFF9298, 0x89D7AD, 0xECD084, 0x94B9F7, 0xC7A9F0, 0x82D7E0, 0xD2DEEA,
-            0x8493A5, 0xFFADB0, 0xA7E9C1, 0xF9E1A6, 0xB4CCFF, 0xDDC1FF, 0xA2E9F0, 0xF6FAFF,
+            0x000000, 0xF87171, 0x34D399, 0xFBBF24, 0x60A5FA, 0xC084FC, 0x22D3EE, 0xD1D5DB,
+            0x6B7280, 0xFCA5A5, 0x6EE7B7, 0xFDE68A, 0x93C5FD, 0xD8B4FE, 0x67E8F9, 0xFFFFFF,
           ])
       case (.conndock, .light):
         return Spec(
-          background: 0xF6F8FB, foreground: 0x172637, cursor: 0x265CB2, selection: 0xCDDEFA,
+          background: 0xFAFAFA, foreground: 0x18181B, cursor: 0x2563EB, selection: 0xDBEAFE,
           ansi: [
-            0x172637, 0x9E2E3F, 0x216044, 0x745200, 0x244F97, 0x6F3885, 0x1B5D6D, 0xD8E1ED,
-            0x57667A, 0xB13648, 0x28734E, 0x855900, 0x2B60B0, 0x804498, 0x216F80, 0xFFFFFF,
+            0x18181B, 0xDC2626, 0x16A34A, 0xCA8A04, 0x2563EB, 0x9333EA, 0x0891B2, 0xD4D4D8,
+            0x71717A, 0xEF4444, 0x22C55E, 0xEAB308, 0x3B82F6, 0xA855F7, 0x06B6D4, 0xFFFFFF,
           ])
       case (.tokyoNight, .dark):
         return Spec(

@@ -112,7 +112,7 @@ struct TunnelsPanel: View {
           if rule.mode == .socks5 {
             Text(verbatim: "SOCKS5")
               .font(.system(size: 9.5, weight: .semibold))
-              .foregroundStyle(palette.accent)
+              .foregroundStyle(palette.accentText)
               .padding(.horizontal, 5)
               .padding(.vertical, 1)
               .background(palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
@@ -183,7 +183,7 @@ struct TunnelsPanel: View {
         IconButton(key: "tunnels.start", symbol: "play.fill") {
           Task { await model.start(rule) }
         }
-        .foregroundStyle(model.isConnected ? palette.accent : .secondary)
+        .foregroundStyle(model.isConnected ? palette.accentText : .secondary)
         .disabled(!model.isConnected)
       }
 

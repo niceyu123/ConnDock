@@ -27,7 +27,7 @@ struct SSHConfigImportButton: View {
       } else if iconOnly {
         Image(systemName: "square.and.arrow.down")
           #if os(macOS)
-            .frame(width: 26, height: 26)
+            .frame(width: 28, height: 28)
           #else
             .frame(minWidth: 44, minHeight: 44)
           #endif

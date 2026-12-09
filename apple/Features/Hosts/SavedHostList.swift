@@ -199,8 +199,8 @@ struct SavedHostList: View {
     {
       let expanded = !collapsedGroupIDs.contains(group.id)
       disclosureRow(
-        title: group.name, symbol: "folder.fill",
-        symbolColor: WorkspacePalette(scheme: scheme).accent.opacity(0.85),
+        title: group.name, symbol: "folder",
+        symbolColor: WorkspacePalette(scheme: scheme).folder,
         count: hosts.count, expanded: expanded
       ) {
         if expanded {
@@ -243,7 +243,6 @@ struct SavedHostList: View {
       title: String, symbol: String, symbolColor: Color = .secondary, count: Int, expanded: Bool,
       action: @escaping () -> Void
     ) -> some View {
-      let palette = WorkspacePalette(scheme: scheme)
       return Button(action: action) {
         HStack(spacing: 6) {
           Image(systemName: expanded ? "chevron.down" : "chevron.right")
@@ -252,21 +251,18 @@ struct SavedHostList: View {
             .foregroundStyle(.secondary)
             .accessibilityHidden(true)
           Image(systemName: symbol)
-            .font(.system(size: 12.5))
+            .font(.system(size: 12))
             .frame(width: 15)
             .foregroundStyle(symbolColor)
             .accessibilityHidden(true)
           Text(verbatim: title)
-            .font(.system(size: 11.5, weight: .semibold))
+            .font(.system(size: 11.5, weight: .medium))
             .foregroundStyle(.secondary)
             .lineLimit(1)
           Spacer(minLength: 4)
           Text(count, format: .number)
-            .font(.system(size: 10, weight: .medium).monospacedDigit())
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(palette.raised.opacity(0.85), in: Capsule())
+            .font(.system(size: 10.5).monospacedDigit())
+            .foregroundStyle(.tertiary)
             .accessibilityHidden(true)
         }
         .padding(.horizontal, 6)
@@ -371,7 +367,7 @@ struct SavedHostList: View {
               workspace.isConnected(host)
                 ? Color.green
                 : (workspace.selectedHostID == host.id
-                  ? WorkspacePalette(scheme: scheme).accent : .secondary))
+                  ? Color.primary : .secondary))
           #endif
           .frame(width: 18)
           .accessibilityHidden(true)
@@ -521,22 +517,14 @@ struct SavedHostList: View {
     var body: some View {
       let palette = WorkspacePalette(scheme: scheme)
       row()
-        .overlay(alignment: .leading) {
-          if selected {
-            Capsule()
-              .fill(palette.accent)
-              .frame(width: 2.5, height: 18)
-              .padding(.leading, 1)
-          }
-        }
         .overlay(alignment: .trailing) {
           if hovered && !connecting {
             Button(action: onQuickConnect) {
               Image(systemName: connected ? "plus.rectangle.on.rectangle" : "play.fill")
                 .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(palette.onAccent)
+                .foregroundStyle(palette.onPrimaryButton)
                 .frame(width: 20, height: 20)
-                .background(palette.accent, in: RoundedRectangle(cornerRadius: 5))
+                .background(palette.primaryButton, in: RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
             .disabled(disabled)

@@ -4775,6 +4775,40 @@
         }
       }
     },
+    "monitor.standbyDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click below or any metric card to start collecting. Zero background overhead while idle."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点击下方按钮或任意指标卡片开始采集，未开启时零后台开销。"
+          }
+        }
+      }
+    },
+    "monitor.start" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start Monitoring"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开始监控"
+          }
+        }
+      }
+    },
     "monitor.unsupported" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6825,6 +6859,23 @@
         }
       }
     },
+    "sftp.hideTree" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide Directory Tree"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏左侧目录树"
+          }
+        }
+      }
+    },
     "sftp.home" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7146,6 +7197,23 @@
         }
       }
     },
+    "sftp.resizeTree" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resize Directory Tree"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调整目录树宽度"
+          }
+        }
+      }
+    },
     "sftp.saveLocal" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7175,6 +7243,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看全部传输"
+          }
+        }
+      }
+    },
+    "sftp.showTree" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Directory Tree"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示左侧目录树"
           }
         }
       }
@@ -9215,6 +9300,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重置终端字号"
+          }
+        }
+      }
+    },
+    "terminal.history.clear" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清空"
+          }
+        }
+      }
+    },
+    "terminal.history.empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Session History"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无历史命令"
+          }
+        }
+      }
+    },
+    "terminal.history.emptyDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commands typed in the terminal or bottom input bar appear here in memory (passwords and full-screen editors are excluded). Use ↑ / ↓ to cycle through them."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在终端或底部命令栏输入的命令都会暂存在当前会话内存中（自动跳过密码与全屏编辑器），按 ↑ / ↓ 可快速翻阅。"
+          }
+        }
+      }
+    },
+    "terminal.history.memoryOnly" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored in session memory only; cleared automatically when the tab closes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅保存在当前会话内存，关闭标签或退出后自动清空。"
+          }
+        }
+      }
+    },
+    "terminal.history.search" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter session history…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索本次会话历史…"
+          }
+        }
+      }
+    },
+    "terminal.history.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session Command History"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次会话历史命令"
           }
         }
       }

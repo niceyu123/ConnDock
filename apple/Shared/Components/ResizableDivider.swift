@@ -12,12 +12,13 @@
     let range: ClosedRange<Double>
     var direction: Double = 1
     let labelKey: String
+    var showsLine = true
 
     var body: some View {
       NativeResizeHandle(
         dimension: $dimension, axis: axis, range: range, direction: direction,
         title: preferences.text(labelKey), identifier: labelKey,
-        color: NSColor(WorkspacePalette(scheme: scheme).border)
+        color: showsLine ? NSColor(WorkspacePalette(scheme: scheme).border) : .clear
       )
       .frame(
         width: axis == .horizontal ? Self.handleThickness : nil,

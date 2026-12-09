@@ -12,7 +12,7 @@ struct MonitorPoint: Identifiable {
 final class ServerMonitorModel {
   private(set) var latest: ServerMetrics?
   private(set) var history: [MonitorPoint] = []
-  private(set) var isPaused = false
+  private(set) var isPaused = true
   private(set) var isCollecting = false
   private(set) var sampledAt: Date?
   private(set) var lastSampleDurationMs: Int?
@@ -25,7 +25,7 @@ final class ServerMonitorModel {
   @ObservationIgnored private var collector: RemoteMonitor?
   @ObservationIgnored private var task: Task<Void, Never>?
 
-  init(connection: SshConnection, pausedByDefault: Bool = false) {
+  init(connection: SshConnection, pausedByDefault: Bool = true) {
     self.connection = connection
     self.isPaused = pausedByDefault
   }
@@ -49,6 +49,12 @@ final class ServerMonitorModel {
   func setForeground(_ foreground: Bool) {
     self.foreground = foreground
     if foreground { startIfNeeded() } else { stopTask() }
+  }
+  func start() {
+    guard isPaused else { return }
+    isPaused = false
+    errorKey = nil
+    startIfNeeded()
   }
   func togglePaused() {
     isPaused.toggle()

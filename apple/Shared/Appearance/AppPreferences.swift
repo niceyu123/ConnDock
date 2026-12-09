@@ -89,6 +89,12 @@ public final class AppPreferences {
   public var filesHeight: Double {
     didSet { defaults.set(filesHeight, forKey: "layout.filesHeight") }
   }
+  public var sftpTreeVisible: Bool {
+    didSet { defaults.set(sftpTreeVisible, forKey: "layout.sftpTreeVisible") }
+  }
+  public var sftpTreeWidth: Double {
+    didSet { defaults.set(sftpTreeWidth, forKey: "layout.sftpTreeWidth") }
+  }
   public var followTerminalDirectory: Bool {
     didSet { defaults.set(followTerminalDirectory, forKey: "sftp.followTerminalDirectory") }
   }
@@ -118,6 +124,9 @@ public final class AppPreferences {
       defaults.double(forKey: "layout.inspectorWidth"), fallback: 264, range: 240...360)
     filesHeight = Self.dimension(
       defaults.double(forKey: "layout.filesHeight"), fallback: 230, range: 160...420)
+    sftpTreeVisible = defaults.object(forKey: "layout.sftpTreeVisible") as? Bool ?? true
+    sftpTreeWidth = Self.dimension(
+      defaults.double(forKey: "layout.sftpTreeWidth"), fallback: 196, range: 140...320)
     followTerminalDirectory =
       defaults.object(forKey: "sftp.followTerminalDirectory") as? Bool ?? false
   }
@@ -150,5 +159,7 @@ public final class AppPreferences {
     sidebarWidth = 228
     inspectorWidth = 264
     filesHeight = 230
+    sftpTreeVisible = true
+    sftpTreeWidth = 196
   }
 }

@@ -72,15 +72,51 @@ struct HostSidebar: View {
   #if os(macOS)
     private func desktopSidebar(search: Binding<String>, palette: WorkspacePalette) -> some View {
       VStack(spacing: 0) {
-        HStack(spacing: 6) {
+        VStack(spacing: 6) {
+          HStack(spacing: 5) {
+            Button {
+              workspace.showNewHost = true
+            } label: {
+              HStack(spacing: 7) {
+                Image(systemName: "plus")
+                  .font(.system(size: 12, weight: .semibold))
+                Copy("action.newHost")
+                  .font(.system(size: 12.5, weight: .medium))
+                Spacer(minLength: 0)
+              }
+              .foregroundStyle(.primary)
+              .padding(.horizontal, 10)
+              .frame(maxWidth: .infinity, minHeight: 31, maxHeight: 31)
+              .background(palette.selection.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("sidebarQuickNewHost")
+
+            Menu {
+              SidebarCreationActions(showShortcut: true)
+            } label: {
+              Image(systemName: "folder.badge.plus")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 31, height: 31)
+                .modifier(SidebarHighlight())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel(preferences.text("hosts.sidebarAdd"))
+            .help(preferences.text("hosts.sidebarAdd"))
+            .accessibilityIdentifier("sidebarCreateMenu")
+          }
+
           HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-              .font(.system(size: 12.5))
+              .font(.system(size: 11.5))
               .foregroundStyle(.secondary)
               .accessibilityHidden(true)
             TextField(preferences.text("hosts.sidebarSearch"), text: search)
               .textFieldStyle(.plain)
-              .font(.system(size: 12.5))
+              .font(.system(size: 12))
               .focused($searchFocused)
               .accessibilityIdentifier("hostSearch")
               .task(id: workspace.searchFocused) {
@@ -95,72 +131,62 @@ struct HostSidebar: View {
                 search.wrappedValue = ""
               } label: {
                 Image(systemName: "xmark.circle.fill")
-                  .font(.system(size: 11.5))
+                  .font(.system(size: 11))
                   .foregroundStyle(.secondary)
               }
               .buttonStyle(.plain)
               .accessibilityLabel(preferences.text("sftp.clearFilter"))
             } else {
               Text(verbatim: "⌘K")
-                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .font(.system(size: 9.5, weight: .medium, design: .rounded))
                 .foregroundStyle(.tertiary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1.5)
-                .background(palette.border.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
                 .accessibilityHidden(true)
             }
           }
-          .padding(.horizontal, 8)
-          .frame(height: 28)
-          .background(palette.raised, in: RoundedRectangle(cornerRadius: 7))
+          .padding(.horizontal, 9)
+          .frame(height: 27)
+          .background(
+            searchFocused ? palette.activeTab : palette.raised.opacity(0.65),
+            in: RoundedRectangle(cornerRadius: 7)
+          )
           .overlay {
             RoundedRectangle(cornerRadius: 7)
               .strokeBorder(
-                searchFocused ? palette.accent.opacity(0.75) : palette.border.opacity(0.7),
-                lineWidth: 0.8)
+                searchFocused ? palette.activeTabBorder : palette.border.opacity(0.5),
+                lineWidth: 0.75)
           }
-
-          Menu {
-            SidebarCreationActions(showShortcut: true)
-          } label: {
-            Image(systemName: "plus")
-              .font(.system(size: 13.5, weight: .semibold))
-              .foregroundStyle(.primary)
-              .frame(width: 28, height: 28)
-              .modifier(SidebarHighlight())
-          }
-          .menuStyle(.borderlessButton)
-          .menuIndicator(.hidden)
-          .fixedSize()
-          .accessibilityLabel(preferences.text("hosts.sidebarAdd"))
-          .help(preferences.text("hosts.sidebarAdd"))
-          .accessibilityIdentifier("sidebarCreateMenu")
         }
         .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.top, 2)
+        .padding(.bottom, 8)
 
         SavedHostList(requestGroupDeletion: { deletingGroupID = $0 })
           .frame(maxHeight: .infinity)
 
-        Rectangle().fill(palette.border.opacity(0.75)).frame(height: 1)
-
-        HStack(spacing: 4) {
-          SSHConfigImportButton(iconOnly: true)
+        HStack(spacing: 6) {
           SettingsLink {
-            Image(systemName: "gearshape")
-              .frame(width: 26, height: 26)
+            HStack(spacing: 7) {
+              Image(systemName: "gearshape")
+                .font(.system(size: 13, weight: .medium))
+              Copy("settings.title")
+                .font(.system(size: 12.5, weight: .medium))
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
           }
           .accessibilityLabel(preferences.text("settings.title"))
           .help(preferences.text("settings.title"))
           .accessibilityIdentifier("openSettings")
+
           Spacer(minLength: 0)
+
+          SSHConfigImportButton(iconOnly: true)
         }
-        .font(.system(size: 13.5))
+        .font(.system(size: 13, weight: .medium))
         .foregroundStyle(.secondary)
         .buttonStyle(SidebarButtonStyle())
-        .padding(.horizontal, 10)
-        .frame(height: 34)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
       }
     }
   #else

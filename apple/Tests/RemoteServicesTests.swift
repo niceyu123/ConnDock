@@ -182,4 +182,36 @@ final class RemoteServicesTests: XCTestCase {
     let reloaded = TunnelRuleStore(defaults: defaults)
     XCTAssertEqual(reloaded.items(for: target), [socks])
   }
+
+  func testRemoteDirectoryTreeFlattensExpandedHierarchyAndPersistsTreeLayout() throws {
+    let nodes = RemoteDirectoryTreeNode.flattened(
+      subdirectoriesByPath: [
+        "/": ["home", "opt"],
+        "/home": ["alice"],
+        "/opt": ["app", "cache"],
+        "/opt/app": ["logs"],
+      ],
+      expandedPaths: ["/", "/opt", "/opt/app"]
+    )
+    XCTAssertEqual(
+      nodes.map { "\($0.depth):\($0.path)" },
+      ["0:/", "1:/home", "1:/opt", "2:/opt/app", "3:/opt/app/logs", "2:/opt/cache"])
+
+    let suiteName = "ConnDock.SFTPTreeTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let prefs = AppPreferences(defaults: defaults)
+    XCTAssertTrue(prefs.sftpTreeVisible)
+    XCTAssertEqual(prefs.sftpTreeWidth, 196)
+    prefs.sftpTreeVisible = false
+    prefs.sftpTreeWidth = 240
+
+    let reopened = AppPreferences(defaults: defaults)
+    XCTAssertFalse(reopened.sftpTreeVisible)
+    XCTAssertEqual(reopened.sftpTreeWidth, 240)
+    reopened.resetLayout()
+    XCTAssertTrue(reopened.sftpTreeVisible)
+    XCTAssertEqual(reopened.sftpTreeWidth, 196)
+  }
 }

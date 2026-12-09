@@ -54,7 +54,7 @@ public struct SettingsScreen: View {
         }
       #endif
     }
-    .background(WorkspacePalette(scheme: scheme).canvas)
+    .background(WorkspacePalette(scheme: scheme).shell)
     .environment(\.locale, preferences.language.locale)
     .preferredColorScheme(preferences.appearance.colorScheme)
     .tint(WorkspacePalette(scheme: scheme).accent)
@@ -63,42 +63,68 @@ public struct SettingsScreen: View {
   private var splitSettings: some View {
     let palette = WorkspacePalette(scheme: scheme)
     return HStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 20) {
-        Copy("settings.title").font(.title3.weight(.semibold))
-          .padding(.horizontal, 14).padding(.top, 10)
-        VStack(spacing: 4) {
+      VStack(alignment: .leading, spacing: 14) {
+        Copy("settings.title")
+          .font(.system(size: 15, weight: .semibold))
+          .padding(.horizontal, 10)
+          .padding(.top, 8)
+        VStack(spacing: 2) {
           ForEach(SettingsCategory.available) { category in
+            let selected = selection == category
             Button {
               selection = category
             } label: {
-              HStack(spacing: 10) {
-                Image(systemName: category.symbol).frame(width: 20).accessibilityHidden(true)
+              HStack(spacing: 9) {
+                Image(systemName: category.symbol)
+                  .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
+                  .foregroundStyle(selected ? .primary : .secondary)
+                  .frame(width: 18)
+                  .accessibilityHidden(true)
                 Copy(category.titleKey)
+                  .font(.system(size: 13, weight: selected ? .medium : .regular))
+                  .foregroundStyle(selected ? .primary : .secondary)
                 Spacer(minLength: 0)
               }
-              .font(.body)
-              .padding(.horizontal, 12).padding(.vertical, 11)
+              .padding(.horizontal, 10)
+              .padding(.vertical, 8)
               .contentShape(Rectangle())
               .background(
-                selection == category ? palette.selection : .clear,
-                in: RoundedRectangle(cornerRadius: 8))
+                selected ? palette.selection : .clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(.plain)
-            .accessibilityAddTraits(selection == category ? .isSelected : [])
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("settingsCategory.\(category.rawValue)")
           }
         }
         Spacer()
-        Text(verbatim: "ConnDock").font(.caption).foregroundStyle(.secondary)
-          .padding(.horizontal, 14)
+        HStack(spacing: 6) {
+          BrandIcon(size: 14)
+            .foregroundStyle(.secondary)
+          Text(verbatim: "ConnDock")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 4)
       }
       .padding(12)
-      .frame(width: 190)
-      .background(palette.sidebar)
-      Divider()
+      .frame(width: 204)
+      .background(palette.shell)
+
       detail(selection, showHeading: true)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(palette.border, lineWidth: 0.9)
+        }
+        .padding(.top, 10)
+        .padding(.trailing, 10)
+        .padding(.bottom, 10)
     }
+    .background(palette.shell)
   }
 
   #if os(iOS)
@@ -140,12 +166,15 @@ public struct SettingsScreen: View {
     let palette = WorkspacePalette(scheme: scheme)
     return VStack(alignment: .leading, spacing: 0) {
       if showHeading {
-        Copy(category.titleKey).font(.title2.weight(.semibold))
-          .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 8)
+        Copy(category.titleKey)
+          .font(.system(size: 18, weight: .semibold))
+          .padding(.horizontal, 24)
+          .padding(.top, 22)
+          .padding(.bottom, 6)
       }
       Form {
         settingsRows(category)
-          .listRowBackground(palette.raised)
+          .listRowBackground(palette.raised.opacity(scheme == .dark ? 0.72 : 0.55))
       }
       .formStyle(.grouped)
       .scrollContentBackground(.hidden)

@@ -143,6 +143,9 @@ final class RemoteFilesModel {
   private(set) var isLoading = false
   private(set) var transfers: [FileTransfer] = []
   private(set) var failedBrowsePath: String?
+  private(set) var subdirectoriesByPath: [String: [String]] = [:]
+  private(set) var loadedTreePaths: Set<String> = []
+  private(set) var loadingTreePaths: Set<String> = []
   var selectedName: String?
   var errorKey: String?
   var showUploadImporter = false
@@ -150,6 +153,8 @@ final class RemoteFilesModel {
   @ObservationIgnored private var browser: RemoteFiles?
   @ObservationIgnored private var browsing: Task<Void, Never>?
   @ObservationIgnored private var opening: RemoteOperation?
+  @ObservationIgnored private var treeTasks: [String: Task<Void, Never>] = [:]
+  @ObservationIgnored private var treeOperations: [String: RemoteOperation] = [:]
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var locationRevision = 0
 
@@ -175,6 +180,8 @@ final class RemoteFilesModel {
       suspendBrowser()
       entries = []
       selectedName = nil
+      subdirectoriesByPath.removeAll()
+      loadedTreePaths.removeAll()
       for transfer in transfers where transfer.status == .queued || transfer.status.isActive {
         transfer.connectionEnded(userInitiated: userInitiated)
       }
@@ -188,9 +195,88 @@ final class RemoteFilesModel {
     opening = nil
     browsing?.cancel()
     browsing = nil
+    cancelTreeLoads()
     browser?.close()
     browser = nil
     isLoading = false
+  }
+
+  private func cancelTreeLoads() {
+    for operation in treeOperations.values { operation.cancel() }
+    treeOperations.removeAll()
+    for task in treeTasks.values { task.cancel() }
+    treeTasks.removeAll()
+    loadingTreePaths.removeAll()
+  }
+
+  func recordDirectoryListing(path directoryPath: String, entries: [RemoteFileEntry]) {
+    let normalized = Self.normalizeTreePath(directoryPath)
+    let folders =
+      entries
+      .filter { $0.kind == .directory }
+      .map(\.name)
+      .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    subdirectoriesByPath[normalized] = folders
+    loadedTreePaths.insert(normalized)
+
+    // Ensure every ancestor along the current path points to its next segment
+    // so the tree displays the full chain from `/` without extra round-trips.
+    let ancestors = RemotePaths.breadcrumbs(normalized)
+    if ancestors.count >= 2 {
+      for idx in 0..<(ancestors.count - 1) {
+        let parent = ancestors[idx]
+        let childPath = ancestors[idx + 1]
+        if let childName = childPath.split(separator: "/").last.map(String.init) {
+          var existing = subdirectoriesByPath[parent] ?? []
+          if !existing.contains(childName) {
+            existing.append(childName)
+            existing.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+            subdirectoriesByPath[parent] = existing
+          }
+        }
+      }
+    }
+
+    if subdirectoriesByPath.count > 128 {
+      let protected = Set(ancestors)
+      for key in subdirectoriesByPath.keys where !protected.contains(key) {
+        subdirectoriesByPath.removeValue(forKey: key)
+        loadedTreePaths.remove(key)
+        if subdirectoriesByPath.count <= 128 { break }
+      }
+    }
+  }
+
+  func loadSubdirectories(of directoryPath: String, force: Bool = false) {
+    let normalized = Self.normalizeTreePath(directoryPath)
+    guard isConnected, !loadingTreePaths.contains(normalized) else { return }
+    if !force && loadedTreePaths.contains(normalized) { return }
+    let revision = generation
+    let operation = RemoteOperation()
+    treeOperations[normalized] = operation
+    loadingTreePaths.insert(normalized)
+    treeTasks[normalized] = Task { [weak self] in
+      guard let self else { return }
+      defer {
+        self.treeOperations.removeValue(forKey: normalized)
+        self.treeTasks.removeValue(forKey: normalized)
+        self.loadingTreePaths.remove(normalized)
+      }
+      do {
+        let client = try await connection.openFilesCancellable(operation: operation)
+        defer { client.close() }
+        let directory = try await client.listDirectory(path: normalized)
+        guard !Task.isCancelled, self.isConnected, self.generation == revision else { return }
+        self.recordDirectoryListing(path: directory.path, entries: directory.entries)
+      } catch {
+        // Leave partial/existing tree nodes intact; main browser reports SFTP errors.
+      }
+    }
+  }
+
+  static func normalizeTreePath(_ raw: String) -> String {
+    let trimmed = raw.trimmingTrailingSlashes
+    return trimmed.isEmpty ? "/" : trimmed
   }
 
   func retryBrowse() { browse(failedBrowsePath) }
@@ -230,6 +316,7 @@ final class RemoteFilesModel {
         guard revision == generation, !Task.isCancelled else { return }
         entries = directory.entries
         path = directory.path
+        recordDirectoryListing(path: directory.path, entries: directory.entries)
         selectedName = name.flatMap { candidate in
           directory.entries.contains { $0.name == candidate } ? candidate : nil
         }

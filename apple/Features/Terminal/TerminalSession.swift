@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SSHCoreBridge
+import SwiftTerm
 
 struct ConnectionTarget: Equatable, Sendable {
   var displayName: String
@@ -54,7 +55,9 @@ final class TerminalSession {
   private(set) var rows: UInt32 = 24
   private(set) var remoteTitle: String?
   private(set) var remoteDirectory: String?
+  static let maxCommandHistory = 100
   var commandDraft = ""
+  private(set) var commandHistory: [String] = []
   var localErrorKey: String?
   var onHostKey: ((HostKeyChallenge) -> Void)?
   var onEnded: ((UUID) -> Void)?
@@ -69,6 +72,7 @@ final class TerminalSession {
   @ObservationIgnored private var polling: Task<Void, Never>?
   @ObservationIgnored private var inputRetry: Task<Void, Never>?
   @ObservationIgnored private var pendingInput = Data()
+  @ObservationIgnored private var commandCapture = TerminalCommandCapture()
   @ObservationIgnored private var terminalSurface: TerminalSurface?
   @ObservationIgnored private var receivedEnd = false
 
@@ -164,8 +168,7 @@ final class TerminalSession {
       self.connection = connection
       if !isConnectionTest {
         files = RemoteFilesModel(connection: connection)
-        monitor = ServerMonitorModel(
-          connection: connection, pausedByDefault: connectionOptions.bastionMode)
+        monitor = ServerMonitorModel(connection: connection)
         tunnels = TunnelSessionModel(connection: connection)
       }
       startPolling(connection)
@@ -357,6 +360,47 @@ final class TerminalSession {
     }
   }
 
+  func recordCommand(_ raw: String) {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.utf8.count < 16 * 1024 else { return }
+    commandHistory.removeAll { $0 == trimmed }
+    commandHistory.insert(trimmed, at: 0)
+    if commandHistory.count > Self.maxCommandHistory {
+      commandHistory.removeLast(commandHistory.count - Self.maxCommandHistory)
+    }
+  }
+
+  func clearCommandHistory() {
+    commandHistory.removeAll(keepingCapacity: false)
+  }
+
+  func observeDirectTerminalInput(_ bytes: [UInt8], from view: TerminalView) {
+    guard canSendInput else { return }
+    let terminal = view.getTerminal()
+    if let command = commandCapture.consume(
+      bytes, isAlternateScreen: terminal.isCurrentBufferAlternate,
+      activeLine: { Self.logicalLine(at: terminal.getCursorLocation().y, in: terminal) })
+    {
+      recordCommand(command)
+    }
+  }
+
+  private static func logicalLine(at cursorRow: Int, in terminal: Terminal) -> String {
+    guard cursorRow >= 0 else { return "" }
+    var startRow = cursorRow
+    var steps = 0
+    while startRow > 0, steps < 8, terminal.getLine(row: startRow)?.isWrapped == true {
+      startRow -= 1
+      steps += 1
+    }
+    var combined = ""
+    for row in startRow...cursorRow {
+      guard let line = terminal.getLine(row: row) else { continue }
+      combined += line.translateToString(trimRight: row == cursorRow)
+    }
+    return combined
+  }
+
   func send(_ bytes: [UInt8]) {
     guard isConnected, !connectionOptions.filesOnly, !bytes.isEmpty else { return }
     guard pendingInput.count + bytes.count <= 256 * 1024 else {
@@ -458,6 +502,8 @@ final class TerminalSession {
     state = .disconnected
     pendingInput.removeAll(keepingCapacity: false)
     commandDraft = ""
+    commandHistory.removeAll(keepingCapacity: false)
+    commandCapture.reset()
   }
 
   private func fail(_ error: Error) {
@@ -504,5 +550,147 @@ extension FailureCode {
     case .inputBackpressure: "ssh.error.inputBackpressure"
     case .internal: "ssh.error.internal"
     }
+  }
+}
+
+/// Captures shell commands typed directly in the terminal into session-only
+/// memory while ignoring alternate-screen apps (vim/top/less) and non-echoed
+/// secret prompts (sudo/passwd/ssh passwords).
+struct TerminalCommandCapture: Sendable {
+  private var typedBuffer = ""
+  private var usedLineEditing = false
+
+  mutating func reset() {
+    typedBuffer.removeAll(keepingCapacity: false)
+    usedLineEditing = false
+  }
+
+  mutating func consume(
+    _ bytes: [UInt8], isAlternateScreen: Bool, activeLine: () -> String
+  ) -> String? {
+    if isAlternateScreen {
+      reset()
+      return nil
+    }
+    guard !bytes.isEmpty else { return nil }
+
+    let newlineCount = bytes.reduce(0) { count, byte in
+      count + ((byte == 0x0D || byte == 0x0A) ? 1 : 0)
+    }
+    if newlineCount > 1 {
+      reset()
+      return nil
+    }
+
+    if bytes.first == 0x1B {
+      usedLineEditing = true
+      return nil
+    }
+
+    var submitted = false
+    var scalarBytes: [UInt8] = []
+    for byte in bytes {
+      switch byte {
+      case 0x03, 0x04, 0x15:  // Ctrl+C, Ctrl+D, Ctrl+U
+        reset()
+        return nil
+      case 0x09, 0x12:  // Tab completion, Ctrl+R reverse search
+        usedLineEditing = true
+      case 0x08, 0x7F:  // Backspace / DEL
+        flushScalars(&scalarBytes)
+        if !typedBuffer.isEmpty { typedBuffer.removeLast() }
+      case 0x0D, 0x0A:  // Enter
+        flushScalars(&scalarBytes)
+        submitted = true
+      case 0x00..<0x20:
+        flushScalars(&scalarBytes)
+        usedLineEditing = true
+      default:
+        scalarBytes.append(byte)
+      }
+    }
+    flushScalars(&scalarBytes)
+
+    guard submitted else {
+      if typedBuffer.utf8.count > 4096 { reset() }
+      return nil
+    }
+
+    let typed = typedBuffer
+    let edited = usedLineEditing
+    reset()
+
+    return Self.extractCommand(typed: typed, usedLineEditing: edited, screenLine: activeLine())
+  }
+
+  private mutating func flushScalars(_ pending: inout [UInt8]) {
+    guard !pending.isEmpty else { return }
+    if let text = String(bytes: pending, encoding: .utf8) {
+      typedBuffer.append(text)
+    }
+    pending.removeAll(keepingCapacity: true)
+  }
+
+  static func extractCommand(typed: String, usedLineEditing: Bool, screenLine: String) -> String? {
+    guard !looksLikeSecretPrompt(screenLine) else { return nil }
+    if typed.first == " " || typed.first == "\t" { return nil }
+
+    let trimmedTyped = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !usedLineEditing {
+      guard !trimmedTyped.isEmpty, screenLine.contains(trimmedTyped) else { return nil }
+      return isRecordableCommand(trimmedTyped) ? trimmedTyped : nil
+    }
+
+    if let extracted = extractAfterPrompt(screenLine) {
+      return isRecordableCommand(extracted) ? extracted : nil
+    }
+
+    if !trimmedTyped.isEmpty, screenLine.contains(trimmedTyped) {
+      return isRecordableCommand(trimmedTyped) ? trimmedTyped : nil
+    }
+    return nil
+  }
+
+  private static func looksLikeSecretPrompt(_ line: String) -> Bool {
+    let lower = line.lowercased()
+    let markers = [
+      "password", "passphrase", "passcode", "otp", "verification code",
+      "mfa", "2fa", "secret", "pin:", "token:", "密码", "口令", "验证码",
+    ]
+    return markers.contains { lower.contains($0) }
+  }
+
+  private static func extractAfterPrompt(_ line: String) -> String? {
+    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let delimiters = ["$ ", "# ", "% ", "❯ ", "> "]
+    var earliest: Range<String.Index>?
+    for delimiter in delimiters {
+      if let range = trimmed.range(of: delimiter) {
+        let prefix = trimmed[..<range.lowerBound]
+        guard prefix.count <= 96 else { continue }
+        if let current = earliest {
+          if range.lowerBound < current.lowerBound { earliest = range }
+        } else {
+          earliest = range
+        }
+      }
+    }
+    guard let earliest else { return nil }
+    let after = String(trimmed[earliest.upperBound...])
+    if after.first == " " || after.first == "\t" { return nil }
+    let command = after.trimmingCharacters(in: .whitespacesAndNewlines)
+    return command.isEmpty ? nil : command
+  }
+
+  private static func isRecordableCommand(_ command: String) -> Bool {
+    guard command.count >= 2, command.utf8.count <= 4096 else { return false }
+    guard
+      !command.unicodeScalars.contains(where: { $0.value < 32 || (127...159).contains($0.value) })
+    else { return false }
+    let lower = command.lowercased()
+    if ["yes", "no"].contains(lower) { return false }
+    if command.allSatisfy(\.isNumber) { return false }
+    return true
   }
 }

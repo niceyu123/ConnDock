@@ -108,29 +108,24 @@ public struct WorkspaceRoot: View {
     var body: some View {
       @Bindable var preferences = preferences
       let palette = WorkspacePalette(scheme: scheme)
-      let leftHeaderWidth: CGFloat = preferences.sidebarVisible ? preferences.sidebarWidth : 132
+      let leftClusterWidth: CGFloat = preferences.sidebarVisible ? preferences.sidebarWidth : 114
 
       VStack(spacing: 0) {
-        // 1. 顶部全局导航 (Header & Tabs) 与上下对齐
+        // 1. 顶部全局导航（与红绿灯同行紧邻排列，消除顶部多余空白）
         HStack(spacing: 0) {
-          // 顶栏左侧固定区 (展开宽度严格与下方左栏一致，折叠保留品牌图标与展开按钮)
-          HStack(spacing: 6) {
-            Spacer(minLength: 70)  // Native window controls.
-            if !preferences.sidebarVisible {
-              BrandIcon(size: 16)
-                .foregroundStyle(.secondary)
-            }
+          HStack(spacing: 3) {
+            Color.clear.frame(width: 78, height: 1)  // Native traffic lights.
             Button {
               withAnimation(.easeInOut(duration: 0.2)) {
                 preferences.sidebarVisible.toggle()
               }
             } label: {
               Image(systemName: "sidebar.left")
-                .font(.system(size: 13.5))
-                .foregroundStyle(preferences.sidebarVisible ? palette.accent : .secondary)
-                .frame(width: 28, height: 28)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(preferences.sidebarVisible ? .primary : .secondary)
+                .frame(width: 26, height: 26)
             }
-            .buttonStyle(SidebarButtonStyle(selected: preferences.sidebarVisible))
+            .buttonStyle(SidebarButtonStyle())
             .accessibilityLabel(
               preferences.text(
                 preferences.sidebarVisible ? "layout.hideSidebar" : "layout.showSidebar")
@@ -140,41 +135,36 @@ public struct WorkspaceRoot: View {
                 preferences.sidebarVisible ? "layout.hideSidebar" : "layout.showSidebar")
             )
             .accessibilityIdentifier("toggleSidebar")
+
+            Spacer(minLength: 0)
           }
-          .padding(.trailing, 8)
-          .frame(width: leftHeaderWidth)
+          .frame(width: leftClusterWidth)
           .animation(.easeInOut(duration: 0.2), value: preferences.sidebarVisible)
 
-          // Match both the lower resize handle's width and its visible line.
-          Color.clear
-            .frame(width: preferences.sidebarVisible ? ResizableDivider.handleThickness : 1)
-            .overlay(alignment: .leading) {
-              Rectangle()
-                .fill(palette.border)
-                .frame(width: 1)
-                .offset(x: preferences.sidebarVisible ? ResizableDivider.handleThickness / 2 : 0)
-            }
-
-          // 顶部中间多会话标签与右侧工具区
           HStack(spacing: 0) {
             TerminalTabBar(toolbarCompact: true)
 
             Spacer(minLength: 8)
 
-            // 顶栏右侧工具区
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
               Button {
-                workspace.showQuickConnect = true
+                withAnimation(.easeInOut(duration: 0.2)) {
+                  preferences.filesVisible.toggle()
+                }
               } label: {
-                Image(systemName: "bolt.horizontal")
-                  .font(.system(size: 13))
-                  .foregroundStyle(.secondary)
-                  .frame(width: 28, height: 28)
+                Image(systemName: "rectangle.bottomthird.inset.filled")
+                  .font(.system(size: 12.5, weight: .medium))
+                  .foregroundStyle(preferences.filesVisible ? .primary : .secondary)
+                  .frame(width: 26, height: 26)
               }
               .buttonStyle(SidebarButtonStyle())
-              .accessibilityLabel(preferences.text("quickConnect.title"))
-              .help("\(preferences.text("quickConnect.title")) (⌘P)")
-              .accessibilityIdentifier("openQuickConnect")
+              .accessibilityLabel(
+                preferences.text(preferences.filesVisible ? "layout.hideFiles" : "layout.showFiles")
+              )
+              .help(
+                preferences.text(preferences.filesVisible ? "layout.hideFiles" : "layout.showFiles")
+              )
+              .accessibilityIdentifier("layout.toggleBottomPanel")
 
               Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -182,11 +172,11 @@ public struct WorkspaceRoot: View {
                 }
               } label: {
                 Image(systemName: "sidebar.right")
-                  .font(.system(size: 13.5))
-                  .foregroundStyle(preferences.inspectorVisible ? palette.accent : .secondary)
-                  .frame(width: 28, height: 28)
+                  .font(.system(size: 13, weight: .medium))
+                  .foregroundStyle(preferences.inspectorVisible ? .primary : .secondary)
+                  .frame(width: 26, height: 26)
               }
-              .buttonStyle(SidebarButtonStyle(selected: preferences.inspectorVisible))
+              .buttonStyle(SidebarButtonStyle())
               .accessibilityLabel(
                 preferences.text(
                   preferences.inspectorVisible ? "layout.hideInspector" : "layout.showInspector")
@@ -198,17 +188,13 @@ public struct WorkspaceRoot: View {
               .accessibilityIdentifier("layout.toggleRightPanel")
             }
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.trailing, 8)
+            .padding(.trailing, 10)
           }
         }
         .frame(height: 38)
-        .background(palette.tabBar)
         .background(WindowDragArea())
-        .overlay(alignment: .bottom) {
-          Rectangle().fill(palette.border).frame(height: 1)
-        }
 
-        // 2. 主体三栏独立折叠布局
+        // 2. 主体布局：左侧无缝侧边栏 + 右侧内嵌圆角工作区卡片
         HStack(spacing: 0) {
           if preferences.sidebarVisible {
             HostSidebar()
@@ -216,40 +202,50 @@ public struct WorkspaceRoot: View {
               .transition(.move(edge: .leading))
             ResizableDivider(
               dimension: $preferences.sidebarWidth, axis: .horizontal,
-              range: 200...340, labelKey: "layout.resizeSidebar")
+              range: 200...340, labelKey: "layout.resizeSidebar", showsLine: false)
           }
 
-          VStack(spacing: 0) {
-            TerminalWorkspace(showTabs: false)
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
+          HStack(spacing: 0) {
+            VStack(spacing: 0) {
+              TerminalWorkspace(showTabs: false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if preferences.filesVisible {
-              ResizableDivider(
-                dimension: $preferences.filesHeight, axis: .vertical,
-                range: 160...420, direction: -1,
-                labelKey: "layout.resizeFiles")
+              if preferences.filesVisible {
+                ResizableDivider(
+                  dimension: $preferences.filesHeight, axis: .vertical,
+                  range: 160...420, direction: -1,
+                  labelKey: "layout.resizeFiles")
+              }
+              FilesPanel()
+                .frame(height: preferences.filesVisible ? preferences.filesHeight : 34)
             }
-            FilesPanel()
-              .frame(height: preferences.filesVisible ? preferences.filesHeight : 32)
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-          if preferences.inspectorVisible {
-            ResizableDivider(
-              dimension: $preferences.inspectorWidth, axis: .horizontal,
-              range: 240...360, direction: -1,
-              labelKey: "layout.resizeInspector")
-            MonitorPanel()
-              .frame(width: preferences.inspectorWidth)
-              .transition(.move(edge: .trailing))
+            if preferences.inspectorVisible {
+              ResizableDivider(
+                dimension: $preferences.inspectorWidth, axis: .horizontal,
+                range: 240...360, direction: -1,
+                labelKey: "layout.resizeInspector")
+              MonitorPanel()
+                .frame(width: preferences.inspectorWidth)
+                .transition(.move(edge: .trailing))
+            }
           }
+          .background(palette.canvas)
+          .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+          .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .strokeBorder(palette.border, lineWidth: 0.9)
+          }
+          .padding(.leading, preferences.sidebarVisible ? 0 : 8)
+          .padding(.trailing, 8)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .animation(.easeInOut(duration: 0.2), value: preferences.sidebarVisible)
         .animation(.easeInOut(duration: 0.2), value: preferences.filesVisible)
         .animation(.easeInOut(duration: 0.2), value: preferences.inspectorVisible)
 
-        // 3. 底部轻量全局状态栏 (Footer) 高度固定 22px
-        Rectangle().fill(palette.border).frame(height: 1)
+        // 3. 底部轻量全局状态栏 (Footer) 无缝贴合外框
         HStack(spacing: 8) {
           HStack(spacing: 5) {
             if let session = workspace.selectedSession, session.isConnected {
@@ -286,11 +282,11 @@ public struct WorkspaceRoot: View {
           .font(.system(size: 10.5))
           .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 22)
-        .background(palette.panel)
+        .padding(.horizontal, 12)
+        .frame(height: 24)
       }
-      .background(palette.canvas)
+      .background(palette.shell)
+      .ignoresSafeArea(.container, edges: .top)
       .tint(palette.accent)
       .frame(minWidth: 1040, minHeight: 680)
       .focusedSceneValue(\.sshWorkspaceActive, true)
@@ -303,6 +299,14 @@ public struct WorkspaceRoot: View {
     func updateNSView(_ nsView: NSView, context: Context) {}
 
     private class DragView: NSView {
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask.insert(.fullSizeContentView)
+      }
+
       override func mouseDown(with event: NSEvent) {
         window?.performDrag(with: event)
       }
@@ -372,8 +376,10 @@ public struct WorkspaceRoot: View {
           .keyboardShortcut("]", modifiers: [.command, .shift])
           .disabled(workspace.tabs.count < 2)
         ForEach(1...9, id: \.self) { index in
-          Button("\(preferences.text("terminal.tab")) \(index)") {
+          Button {
             selectTab(number: index)
+          } label: {
+            Text(verbatim: "\(preferences.text("terminal.tab")) \(index)")
           }
           .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
           .disabled(workspace.tabs.count < 2 || (index < 9 && index > workspace.tabs.count))

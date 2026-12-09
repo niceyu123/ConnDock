@@ -1,3 +1,4 @@
+import AppKit
 import ConnDockKit
 import SwiftUI
 
@@ -11,6 +12,10 @@ struct ConnDockApp: App {
       WorkspaceRoot()
         .environment(preferences)
         .environment(workspace)
+        .preferredColorScheme(preferences.appearance.colorScheme)
+        .onChange(of: preferences.appearance, initial: true) { _, appearance in
+          applyAppearance(appearance)
+        }
     }
     .windowStyle(.hiddenTitleBar)
     .defaultSize(width: 1360, height: 820)
@@ -25,5 +30,14 @@ struct ConnDockApp: App {
         .environment(\.locale, preferences.language.locale)
         .preferredColorScheme(preferences.appearance.colorScheme)
     }
+  }
+
+  private func applyAppearance(_ appearance: AppAppearance) {
+    NSApp?.appearance =
+      switch appearance {
+      case .system: nil
+      case .light: NSAppearance(named: .aqua)
+      case .dark: NSAppearance(named: .darkAqua)
+      }
   }
 }
