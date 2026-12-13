@@ -59,7 +59,7 @@ final class TerminalSurface: NSObject, @preconcurrency TerminalViewDelegate {
       view.inputAccessoryView = nil
     #endif
     view.terminalDelegate = self
-    (view as? FocusedTerminalView)?.onFocus = { [weak session] in session?.onFocus?() }
+    view.onFocus = { [weak session] in session?.onFocus?() }
     #if os(macOS)
       // SwiftTerm's AppKit view is not an AX element by default. Expose the
       // input surface without publishing remote terminal contents as AX values.
@@ -73,9 +73,7 @@ final class TerminalSurface: NSObject, @preconcurrency TerminalViewDelegate {
     session?.resize(columns: newCols, rows: newRows)
   }
   func send(source: TerminalView, data: ArraySlice<UInt8>) {
-    let bytes = Array(data)
-    session?.observeDirectTerminalInput(bytes, from: source)
-    session?.send(bytes)
+    session?.send(Array(data))
   }
   func setTerminalTitle(source: TerminalView, title: String) {
     session?.updateRemoteTitle(title)
@@ -83,7 +81,12 @@ final class TerminalSurface: NSObject, @preconcurrency TerminalViewDelegate {
   func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
     session?.updateRemoteDirectory(directory)
   }
-  func scrolled(source: TerminalView, position: Double) {}
+  func scrolled(source: TerminalView, position: Double) {
+    #if os(macOS)
+      let show = position < 1 && source.canScroll
+      if session?.showsScrollToBottom != show { session?.showsScrollToBottom = show }
+    #endif
+  }
   // Remote escape sequences cannot silently open links or access the clipboard.
   func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
   func clipboardCopy(source: TerminalView, content: Data) {}
@@ -128,6 +131,9 @@ struct NativeTerminalView {
   var preset: TerminalColorPreset = .conndock
   var copyOnSelect = false
   var onRequestFind: (() -> Void)? = nil
+  var onPaste: ((String) -> Void)? = nil
+  var onSplit: ((TerminalSplitAxis) -> Void)? = nil
+  var onReconnect: (() -> Void)? = nil
   var localizedText: ((String) -> String)? = nil
 }
 
@@ -141,6 +147,13 @@ struct NativeTerminalView {
     let previewGreen: SwiftUI.Color
     let previewBlue: SwiftUI.Color
     let previewAmber: SwiftUI.Color
+    var previewSwatches: [SwiftUI.Color] {
+      ansi.map { color in
+        SwiftUI.Color(
+          red: Double(color.red) / 65535, green: Double(color.green) / 65535,
+          blue: Double(color.blue) / 65535)
+      }
+    }
 
     init(scheme: ColorScheme, preset: TerminalColorPreset = .conndock) {
       let spec = Self.spec(scheme: scheme, preset: preset)
@@ -279,6 +292,9 @@ struct NativeTerminalView {
       }
       view.copyOnSelectEnabled = copyOnSelect
       view.onRequestFind = onRequestFind
+      view.onPaste = onPaste
+      view.onSplit = onSplit
+      view.onReconnect = session?.isActive == false ? onReconnect : nil
       view.onRequestClear = { [weak session] in session?.send([12]) }
       view.localizedText = localizedText
       let isConnected = session?.isConnected == true

@@ -85,7 +85,7 @@ final class FileTransfer: Identifiable {
   let name: String
   let remotePath: String
   let source: URL?
-  let sourceAccess: FileUploadSource?
+  @ObservationIgnored private(set) var sourceAccess: FileUploadSource?
   var overwrite: Bool
   var status: TransferStatus = .queued
   var bytesTransferred: UInt64 = 0
@@ -98,9 +98,9 @@ final class FileTransfer: Identifiable {
   var savedLocalURL: URL?
   let localDestination: URL?
   #if os(macOS)
-    @ObservationIgnored let downloadDirectoryLease: DownloadDirectoryLease?
+    @ObservationIgnored private(set) var downloadDirectoryLease: DownloadDirectoryLease?
   #endif
-  @ObservationIgnored var task: Task<Void, Never>?
+  var task: Task<Void, Never>?
   @ObservationIgnored var remoteFile: RemoteFile?
   @ObservationIgnored var opening: RemoteOperation?
   @ObservationIgnored var diskFile: TransferDiskFile?
@@ -135,6 +135,28 @@ final class FileTransfer: Identifiable {
     }
   #endif
 
+  var inProgress: Bool { status.isActive || status == .queued }
+  var needsExport: Bool { status == .completed && downloadedURL != nil && savedLocalURL == nil }
+  var canClear: Bool { task == nil && !inProgress && !needsExport }
+  var canRetry: Bool { task == nil && (status == .failed || status == .cancelled) }
+
+  func releaseAccess() {
+    sourceAccess = nil
+    #if os(macOS)
+      downloadDirectoryLease = nil
+    #endif
+  }
+
+  func didExport(to destination: URL) {
+    guard needsExport else { return }
+    savedLocalURL = destination
+    downloadedURL = nil
+    if let diskFile {
+      self.diskFile = nil
+      Task { await diskFile.close(removeDownload: true) }
+    }
+  }
+
   var fractionCompleted: Double? {
     guard let totalBytes else { return nil }
     guard totalBytes > 0 else { return status == .completed ? 1 : 0 }
@@ -143,6 +165,8 @@ final class FileTransfer: Identifiable {
 
   func connectionEnded(userInitiated: Bool) {
     guard status.isActive || status == .queued else { return }
+    bytesPerSecond = nil
+    estimatedRemainingSeconds = nil
     if status == .finishing, direction == .upload {
       status = .failed
       errorKey = "remote.error.commitUnknown"
@@ -158,34 +182,217 @@ final class FileTransfer: Identifiable {
   }
 }
 
+// Swift String equality folds canonical Unicode equivalents. Remote paths do not.
+struct RemoteNameID: Hashable, Sendable, ExpressibleByStringLiteral {
+  init(stringLiteral value: String) { name = value }
+  let name: String
+  init(_ name: String) { self.name = name }
+  static func == (lhs: Self, rhs: Self) -> Bool { lhs.name.utf8.elementsEqual(rhs.name.utf8) }
+  func hash(into hasher: inout Hasher) {
+    for byte in name.utf8 { hasher.combine(byte) }
+  }
+}
+
+extension RemoteFileEntry {
+  var remoteNameID: RemoteNameID { RemoteNameID(name) }
+}
+
+enum RemoteFileSortKey {
+  case name, size, modified
+
+  func sortedEntries(_ entries: [RemoteFileEntry], ascending: Bool) -> [RemoteFileEntry] {
+    entries.sorted { lhs, rhs in
+      let lhsDir = lhs.kind == .directory
+      let rhsDir = rhs.kind == .directory
+      if lhsDir != rhsDir { return lhsDir }
+      let comparison: ComparisonResult
+      switch self {
+      case .name:
+        comparison = lhs.name.localizedStandardCompare(rhs.name)
+      case .size:
+        let l = lhs.size ?? 0
+        let r = rhs.size ?? 0
+        comparison =
+          l == r
+          ? lhs.name.localizedStandardCompare(rhs.name)
+          : (l < r ? .orderedAscending : .orderedDescending)
+      case .modified:
+        let l = lhs.modifiedSeconds ?? 0
+        let r = rhs.modifiedSeconds ?? 0
+        comparison =
+          l == r
+          ? lhs.name.localizedStandardCompare(rhs.name)
+          : (l < r ? .orderedAscending : .orderedDescending)
+      }
+      return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
+    }
+  }
+}
+
+struct RemoteFileFilter: Equatable {
+  let query: String
+  let hideDotFiles: Bool
+
+  func matches(_ name: String) -> Bool {
+    if hideDotFiles && name.hasPrefix(".") { return false }
+    return query.isEmpty || name.localizedCaseInsensitiveContains(query)
+  }
+}
+
+struct RemoteFileListing {
+  let rows: [RemoteFileEntry]
+  private let positions: [RemoteNameID: Int]
+
+  init(_ sorted: [RemoteFileEntry], filter: RemoteFileFilter) {
+    let visible =
+      filter.query.isEmpty && !filter.hideDotFiles
+      ? sorted : sorted.filter { filter.matches($0.name) }
+    rows = visible
+    positions = Dictionary(
+      visible.indices.lazy.map { (visible[$0].remoteNameID, $0) },
+      uniquingKeysWith: { first, _ in first })
+  }
+
+  func position(of name: String) -> Int? { positions[RemoteNameID(name)] }
+
+  func selection(_ names: Set<RemoteNameID>) -> [RemoteFileEntry] {
+    guard !names.isEmpty else { return [] }
+    // Preserve listing order and avoid collapsing names with distinct UTF-8 spellings.
+    if positions.count == rows.count {
+      if names.count == 1, let name = names.first {
+        guard let index = positions[name] else { return [] }
+        return [rows[index]]
+      }
+      if names.count < rows.count / 8 {
+        return names.compactMap { positions[$0] }.sorted().map { rows[$0] }
+      }
+    }
+    return rows.filter { names.contains($0.remoteNameID) }
+  }
+}
+
 /// Owns only runtime transfer state; paths, file contents and tasks are never put
 /// in SwiftData, preferences, logs, or the sync model.
 @MainActor @Observable
 final class RemoteFilesModel {
-  private(set) var entries: [RemoteFileEntry] = []
+  private(set) var entries: [RemoteFileEntry] = [] {
+    didSet {
+      sortedCache = nil
+      listingCache = nil
+    }
+  }
+
+  // Keep only the current sort and filter. Reading entries on cache hits preserves observation.
+  @ObservationIgnored private var sortedCache:
+    (key: RemoteFileSortKey, ascending: Bool, locale: String, rows: [RemoteFileEntry])?
+  @ObservationIgnored private var listingCache:
+    (filter: RemoteFileFilter, listing: RemoteFileListing)?
+
+  func listing(sort: RemoteFileSortKey, ascending: Bool, filter: RemoteFileFilter)
+    -> RemoteFileListing
+  {
+    let source = entries
+    let locale = Locale.current.identifier
+    let sorted: [RemoteFileEntry]
+    if let cached = sortedCache, cached.key == sort, cached.ascending == ascending,
+      cached.locale == locale
+    {
+      if let cachedList = listingCache, cachedList.filter == filter { return cachedList.listing }
+      sorted = cached.rows
+    } else {
+      sorted = sort.sortedEntries(source, ascending: ascending)
+      sortedCache = (sort, ascending, locale, sorted)
+    }
+    let result = RemoteFileListing(sorted, filter: filter)
+    listingCache = (filter, result)
+    return result
+  }
+
   private(set) var path: String?
   private(set) var isConnected = false
   private(set) var isLoading = false
+  static let transferLimit = 50
   private(set) var transfers: [FileTransfer] = []
   private(set) var failedBrowsePath: String?
-  private(set) var subdirectoriesByPath: [String: [String]] = [:]
-  private(set) var loadedTreePaths: Set<String> = []
-  private(set) var loadingTreePaths: Set<String> = []
-  var selectedName: String?
-  var errorKey: String?
+  private(set) var subdirectoriesByPath: [RemoteNameID: [String]] = [:]
+  private(set) var loadedTreePaths: Set<RemoteNameID> = []
+  private(set) var loadingTreePaths: Set<RemoteNameID> = []
+  private(set) var selectedNames: Set<RemoteNameID> = []
+  private var selectionAnchor: String?
+  private var cursor: String?
+  var selectedName: String? {
+    get { cursor }
+    set {
+      cursor = newValue
+      selectionAnchor = newValue
+      selectedNames = newValue.map { Set([RemoteNameID($0)]) } ?? []
+    }
+  }
+
+  func select(_ name: String, among listing: RemoteFileListing, extending: Bool, toggling: Bool) {
+    let visible = listing.rows
+    if extending, let anchor = selectionAnchor,
+      let start = listing.position(of: anchor),
+      let end = listing.position(of: name)
+    {
+      let range = visible[min(start, end)...max(start, end)].map(\.remoteNameID)
+      selectedNames = toggling ? selectedNames.union(range) : Set(range)
+      cursor = name
+    } else if toggling {
+      if selectedNames.remove(RemoteNameID(name)) != nil {
+        cursor = visible.first { selectedNames.contains($0.remoteNameID) }?.name
+      } else {
+        selectedNames.insert(RemoteNameID(name))
+        cursor = name
+      }
+      selectionAnchor = cursor
+    } else {
+      selectedName = name
+    }
+  }
+
+  func selectAll(_ visible: [RemoteFileEntry]) {
+    selectedNames = Set(visible.map(\.remoteNameID))
+    cursor = visible.first?.name
+    selectionAnchor = cursor
+  }
+
+  func retainSelection(matching matches: (String) -> Bool) {
+    selectedNames = selectedNames.filter { matches($0.name) }
+    if let cursor, !selectedNames.contains(RemoteNameID(cursor)) {
+      self.cursor = entries.first { selectedNames.contains($0.remoteNameID) }?.name
+    }
+    if let selectionAnchor, !selectedNames.contains(RemoteNameID(selectionAnchor)) {
+      self.selectionAnchor = cursor
+    }
+  }
+
+  // Retry belongs only to the failed directory request, never a later file operation.
+  var errorKey: String? {
+    didSet {
+      failedBrowsePath = nil
+      failedLocationIndex = nil
+    }
+  }
   var showUploadImporter = false
-  @ObservationIgnored private let connection: SshConnection
+  @ObservationIgnored private var connection: SshConnection?
   @ObservationIgnored private var browser: RemoteFiles?
   @ObservationIgnored private var browsing: Task<Void, Never>?
   @ObservationIgnored private var opening: RemoteOperation?
-  @ObservationIgnored private var treeTasks: [String: Task<Void, Never>] = [:]
-  @ObservationIgnored private var treeOperations: [String: RemoteOperation] = [:]
-  @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var treeTasks: [RemoteNameID: Task<Void, Never>] = [:]
+  @ObservationIgnored private var treeOperations: [RemoteNameID: RemoteOperation] = [:]
+  @ObservationIgnored private var pendingRefresh: Set<RemoteNameID> = []
+  @ObservationIgnored private var browserSuspended = false
+  private var generation = 0
+  var directoryRevision: Int { generation }
   @ObservationIgnored private var locationRevision = 0
 
   init(connection: SshConnection) { self.connection = connection }
 
-  var selectedEntry: RemoteFileEntry? { entries.first { $0.name == selectedName } }
+  var selectedEntry: RemoteFileEntry? {
+    guard selectedNames.count == 1, let selectedName else { return nil }
+    return entries.first { $0.name.utf8.elementsEqual(selectedName.utf8) }
+  }
   var canDownloadSelection: Bool {
     isConnected && (selectedEntry?.kind == .regular || selectedEntry?.kind == .symlink)
   }
@@ -196,10 +403,24 @@ final class RemoteFilesModel {
   }
 
   func isCurrentUploadDestination(_ destination: UploadDestination) -> Bool {
-    isConnected && path == destination.path && locationRevision == destination.revision
+    isConnected && path?.utf8.elementsEqual(destination.path.utf8) == true
+      && locationRevision == destination.revision
+  }
+
+  private func openFiles(operation: RemoteOperation) async throws -> RemoteFiles {
+    guard isConnected, let connection else { throw RemoteFailure.Failure(code: .notConnected) }
+    return try await connection.openFilesCancellable(operation: operation)
+  }
+
+  // A suspended session can resume. Only a permanent end releases retry grants.
+  func endSession(userInitiated: Bool) {
+    setConnected(false, userInitiated: userInitiated)
+    connection = nil
+    for transfer in transfers where transfer.task == nil { transfer.releaseAccess() }
   }
 
   func setConnected(_ connected: Bool, userInitiated: Bool = false) {
+    guard connection != nil else { return }
     isConnected = connected
     if !connected {
       suspendBrowser()
@@ -213,7 +434,19 @@ final class RemoteFilesModel {
     }
   }
 
+  func resumeBrowser() {
+    browserSuspended = false
+    if path != nil, isConnected, !isLoading {
+      browse()
+    }
+  }
+
   func suspendBrowser() {
+    browserSuspended = true
+    pendingRefresh.removeAll()
+    sortedCache = nil
+    listingCache = nil
+    selectedName = nil
     generation += 1
     locationRevision += 1
     opening?.cancel()
@@ -241,19 +474,19 @@ final class RemoteFilesModel {
       .filter { $0.kind == .directory }
       .map(\.name)
       .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    subdirectoriesByPath[normalized] = folders
-    loadedTreePaths.insert(normalized)
+    subdirectoriesByPath[RemoteNameID(normalized)] = folders
+    loadedTreePaths.insert(RemoteNameID(normalized))
 
     // Ensure every ancestor along the current path points to its next segment
     // so the tree displays the full chain from `/` without extra round-trips.
     let ancestors = RemotePaths.breadcrumbs(normalized)
     if ancestors.count >= 2 {
       for idx in 0..<(ancestors.count - 1) {
-        let parent = ancestors[idx]
+        let parent = RemoteNameID(ancestors[idx])
         let childPath = ancestors[idx + 1]
         if let childName = childPath.split(separator: "/").last.map(String.init) {
           var existing = subdirectoriesByPath[parent] ?? []
-          if !existing.contains(childName) {
+          if !existing.contains(where: { $0.utf8.elementsEqual(childName.utf8) }) {
             existing.append(childName)
             existing.sort { $0.localizedStandardCompare($1) == .orderedAscending }
             subdirectoriesByPath[parent] = existing
@@ -263,7 +496,7 @@ final class RemoteFilesModel {
     }
 
     if subdirectoriesByPath.count > 128 {
-      let protected = Set(ancestors)
+      let protected = Set(ancestors.map { RemoteNameID($0) })
       for key in subdirectoriesByPath.keys where !protected.contains(key) {
         subdirectoriesByPath.removeValue(forKey: key)
         loadedTreePaths.remove(key)
@@ -274,22 +507,28 @@ final class RemoteFilesModel {
 
   func loadSubdirectories(of directoryPath: String, force: Bool = false) {
     let normalized = Self.normalizeTreePath(directoryPath)
-    guard isConnected, !loadingTreePaths.contains(normalized) else { return }
-    if !force && loadedTreePaths.contains(normalized) { return }
+    let key = RemoteNameID(normalized)
+    guard isConnected, !loadingTreePaths.contains(key) else { return }
+    if !force && loadedTreePaths.contains(key) { return }
     let revision = generation
     let operation = RemoteOperation()
-    treeOperations[normalized] = operation
-    loadingTreePaths.insert(normalized)
-    treeTasks[normalized] = Task { [weak self] in
+    treeOperations[key] = operation
+    loadingTreePaths.insert(key)
+    treeTasks[key] = Task { [weak self] in
       guard let self else { return }
       defer {
-        self.treeOperations.removeValue(forKey: normalized)
-        self.treeTasks.removeValue(forKey: normalized)
-        self.loadingTreePaths.remove(normalized)
+        if self.treeOperations[key] === operation {
+          self.treeOperations.removeValue(forKey: key)
+          self.treeTasks.removeValue(forKey: key)
+          self.loadingTreePaths.remove(key)
+        }
       }
       do {
-        let client = try await connection.openFilesCancellable(operation: operation)
+        let client = try await openFiles(operation: operation)
         defer { client.close() }
+        guard !Task.isCancelled, self.isConnected, self.generation == revision,
+          self.treeOperations[key] === operation
+        else { return }
         let directory = try await client.listDirectory(path: normalized)
         guard !Task.isCancelled, self.isConnected, self.generation == revision else { return }
         self.recordDirectoryListing(path: directory.path, entries: directory.entries)
@@ -304,13 +543,36 @@ final class RemoteFilesModel {
     return trimmed.isEmpty ? "/" : trimmed
   }
 
-  func retryBrowse() { browse(failedBrowsePath) }
+  // Session-local navigation. Commit the cursor only after a successful listing.
+  private(set) var locations: [String] = []
+  private(set) var locationIndex = -1
+  private var failedLocationIndex: Int?
+  var canGoBack: Bool { locationIndex > 0 }
+  var canGoForward: Bool { locationIndex + 1 < locations.count }
+
+  func moveInHistory(by offset: Int) {
+    let index = locationIndex + offset
+    guard !isLoading, locations.indices.contains(index) else { return }
+    browse(locations[index], selecting: nil, historyIndex: index)
+  }
+
+  func retryBrowse() {
+    browse(failedBrowsePath, selecting: nil, historyIndex: failedLocationIndex)
+  }
 
   func browse(_ requestedPath: String? = nil, selecting name: String? = nil) {
+    browse(requestedPath, selecting: name, historyIndex: nil)
+  }
+
+  private func browse(_ requestedPath: String?, selecting name: String?, historyIndex: Int?) {
     guard isConnected else { return }
-    if let requestedPath, requestedPath != path { locationRevision += 1 }
+    if let requestedPath, path?.utf8.elementsEqual(requestedPath.utf8) != true {
+      locationRevision += 1
+    }
+    pendingRefresh.removeAll()
     generation += 1
     let revision = generation
+    cancelTreeLoads()
     let destination = requestedPath ?? path ?? "."
     opening?.cancel()
     let operation = RemoteOperation()
@@ -322,7 +584,6 @@ final class RemoteFilesModel {
     browsing?.cancel()
     isLoading = true
     errorKey = nil
-    failedBrowsePath = nil
     browsing = Task { [weak self] in
       guard let self else { return }
       do {
@@ -330,7 +591,7 @@ final class RemoteFilesModel {
         if let existing = browser {
           client = existing
         } else {
-          client = try await connection.openFilesCancellable(operation: operation)
+          client = try await openFiles(operation: operation)
           guard revision == generation, !Task.isCancelled else {
             client.close()
             return
@@ -340,19 +601,30 @@ final class RemoteFilesModel {
         let directory = try await client.listDirectory(path: destination)
         guard revision == generation, !Task.isCancelled else { return }
         entries = directory.entries
+        if let historyIndex {
+          locationIndex = historyIndex
+          locations[historyIndex] = directory.path
+        } else if path?.utf8.elementsEqual(directory.path.utf8) != true {
+          locations.removeSubrange((locationIndex + 1)...)
+          locations.append(directory.path)
+          if locations.count > 50 { locations.removeFirst() }
+          locationIndex = locations.count - 1
+        }
         path = directory.path
         recordDirectoryListing(path: directory.path, entries: directory.entries)
         selectedName = name.flatMap { candidate in
-          directory.entries.contains { $0.name == candidate } ? candidate : nil
+          directory.entries.contains { $0.name.utf8.elementsEqual(candidate.utf8) }
+            ? candidate : nil
         }
       } catch {
         guard revision == generation, !Task.isCancelled else { return }
-        if path == nil || destination == path {
+        if path == nil || path?.utf8.elementsEqual(destination.utf8) == true {
           entries = []
           selectedName = nil
         }
-        failedBrowsePath = destination
         errorKey = remoteErrorKey(error)
+        failedBrowsePath = destination
+        failedLocationIndex = historyIndex
         let code = remoteCode(error)
         if code != .notFound && code != .permissionDenied && code != .invalidPath {
           browser?.close()
@@ -362,6 +634,11 @@ final class RemoteFilesModel {
       if revision == generation {
         isLoading = false
         browsing = nil
+        let refreshCurrent = path.map { pendingRefresh.contains(RemoteNameID($0)) } ?? false
+        pendingRefresh.removeAll()
+        if refreshCurrent, errorKey == nil, !browserSuspended {
+          browse(selecting: selectedName)
+        }
       }
     }
   }
@@ -388,6 +665,86 @@ final class RemoteFilesModel {
     }
   }
 
+  #if os(macOS)
+    struct Batch: Identifiable {
+      let id = UUID()
+      let directory: String
+      let entries: [RemoteFileEntry]
+      fileprivate let revision: Int
+    }
+
+    func makeBatch(_ selection: [RemoteFileEntry]) -> Batch? {
+      guard isConnected, !isLoading, let path, !selection.isEmpty else { return nil }
+      let names = Set(selection.map(\.remoteNameID))
+      let current = entries.filter { names.contains($0.remoteNameID) }
+      guard names.count == selection.count, current.count == names.count,
+        Dictionary(current.map { ($0.remoteNameID, $0) }, uniquingKeysWith: { first, _ in first })
+          == Dictionary(uniqueKeysWithValues: selection.map { ($0.remoteNameID, $0) }),
+        selection.allSatisfy({ (try? RemotePaths.child(path, name: $0.name)) != nil })
+      else {
+        errorKey = "sftp.error.staleSelection"
+        return nil
+      }
+      return Batch(directory: path, entries: selection, revision: generation)
+    }
+
+    func isCurrent(_ batch: Batch) -> Bool {
+      isConnected && generation == batch.revision
+        && path?.utf8.elementsEqual(batch.directory.utf8) == true
+    }
+
+    func downloadBatch(_ batch: Batch, to lease: DownloadDirectoryLease) {
+      guard isCurrent(batch), !isLoading else {
+        errorKey = "sftp.error.staleSelection"
+        return
+      }
+      guard batch.entries.allSatisfy({ $0.kind == .regular || $0.kind == .symlink }) else {
+        errorKey = "sftp.batch.filesOnly"
+        return
+      }
+      guard transfers.count + batch.entries.count <= Self.transferLimit else {
+        errorKey = "sftp.error.queueFull"
+        return
+      }
+      do {
+        let queued = try batch.entries.map { entry in
+          let path = try RemotePaths.child(batch.directory, name: entry.name)
+          return FileTransfer(
+            direction: .download, name: entry.name, remotePath: path,
+            source: nil, overwrite: false, downloadDirectoryLease: lease)
+        }
+        transfers.append(contentsOf: queued)
+        startQueuedTransfers()
+      } catch { errorKey = remoteErrorKey(error) }
+    }
+
+    func removeBatch(_ batch: Batch, stillSelected: () -> Bool, progress: (Int) -> Void) async
+      -> String?
+    {
+      guard isCurrent(batch), !isLoading, stillSelected() else {
+        return "sftp.error.staleSelection"
+      }
+      var failure: String? = "sftp.batch.interrupted"
+      await mutate(in: batch.directory) { client, parent in
+        failure = nil
+        for (index, entry) in batch.entries.enumerated() {
+          guard isCurrent(batch), stillSelected(), !Task.isCancelled else {
+            failure = "sftp.batch.interrupted"
+            break
+          }
+          do {
+            try await client.remove(path: RemotePaths.child(parent, name: entry.name))
+            progress(index + 1)
+          } catch {
+            failure = remoteErrorKey(error)
+            break
+          }
+        }
+      }
+      return errorKey ?? failure
+    }
+  #endif
+
   func remove(_ entry: RemoteFileEntry, in directory: String? = nil) async {
     await mutate(in: directory) { client, parent in
       try await client.remove(path: RemotePaths.child(parent, name: entry.name))
@@ -404,7 +761,7 @@ final class RemoteFilesModel {
   private func mutate(
     in directory: String?, _ operation: (RemoteFiles, String) async throws -> Void
   ) async {
-    if let directory, directory != path || isLoading {
+    if let directory, path?.utf8.elementsEqual(directory.utf8) != true || isLoading {
       errorKey = "sftp.error.staleSelection"
       return
     }
@@ -418,14 +775,17 @@ final class RemoteFilesModel {
         client = existing
       } else {
         let openOp = RemoteOperation()
-        let opened = try await connection.openFilesCancellable(operation: openOp)
-        guard revision == generation else {
+        opening = openOp
+        defer { if opening === openOp { opening = nil } }
+        let opened = try await openFiles(operation: openOp)
+        guard revision == generation, isConnected else {
           opened.close()
           return
         }
         browser = opened
         client = opened
       }
+      try Task.checkCancellation()
       try await operation(client, path)
     } catch {
       if revision == generation { errorKey = remoteErrorKey(error) }
@@ -457,70 +817,90 @@ final class RemoteFilesModel {
 
   static let maxEditableFileBytes = 512 * 1024
 
-  func readTextFile(at remotePath: String) async throws -> String {
+  private func openEditorFile(at path: String, writeSize: UInt64? = nil) async throws -> RemoteFile
+  {
     guard isConnected else { throw RemoteFailure.Failure(code: .notConnected) }
     let operation = RemoteOperation()
-    let ownedClient: RemoteFiles?
-    let client: RemoteFiles
-    if let existing = browser {
-      ownedClient = nil
-      client = existing
-    } else {
-      let opened = try await connection.openFilesCancellable(operation: operation)
-      ownedClient = opened
-      client = opened
-    }
-    defer { ownedClient?.close() }
-    let reader = try await client.openReaderCancellable(path: remotePath, operation: operation)
-    if let size = reader.size(), size > UInt64(Self.maxEditableFileBytes) {
-      reader.cancel()
-      throw RemoteFileEditError.tooLarge
-    }
-    var bytes = Data()
-    while true {
+    return try await withTaskCancellationHandler {
       try Task.checkCancellation()
-      let chunk = try await reader.readChunk()
-      if chunk.isEmpty { break }
-      if bytes.count + chunk.count > Self.maxEditableFileBytes {
+      let client: RemoteFiles
+      let owned = browser == nil
+      if let browser {
+        client = browser
+      } else {
+        client = try await openFiles(operation: operation)
+      }
+      // The returned file owns its own channel, independent of the directory client.
+      defer { if owned { client.close() } }
+      try Task.checkCancellation()
+      if let writeSize {
+        return try await client.openWriterCancellable(
+          path: path, size: writeSize, overwrite: true, operation: operation)
+      }
+      return try await client.openReaderCancellable(path: path, operation: operation)
+    } onCancel: {
+      operation.cancel()
+    }
+  }
+
+  func readTextFile(at remotePath: String) async throws -> String {
+    let reader = try await openEditorFile(at: remotePath)
+    return try await withTaskCancellationHandler {
+      if let size = reader.size(), size > UInt64(Self.maxEditableFileBytes) {
         reader.cancel()
         throw RemoteFileEditError.tooLarge
       }
-      bytes.append(chunk)
+      var bytes = Data()
+      while true {
+        try Task.checkCancellation()
+        let chunk = try await reader.readChunk()
+        if chunk.isEmpty { break }
+        if bytes.count + chunk.count > Self.maxEditableFileBytes {
+          reader.cancel()
+          throw RemoteFileEditError.tooLarge
+        }
+        bytes.append(chunk)
+      }
+      try await reader.finish()
+      guard !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) else {
+        throw RemoteFileEditError.binaryNotSupported
+      }
+      return text
+    } onCancel: {
+      reader.cancel()
     }
-    try await reader.finish()
-    guard !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) else {
-      throw RemoteFileEditError.binaryNotSupported
+  }
+
+  private func refreshAfterWrite(to remotePath: String) {
+    guard isConnected, !browserSuspended else { return }
+    if isLoading {
+      // A concurrent listing may already have taken its snapshot.
+      pendingRefresh.insert(RemoteNameID(RemotePaths.parent(remotePath)))
+      return
     }
-    return text
+    guard let path, RemotePaths.parent(remotePath).utf8.elementsEqual(path.utf8) else { return }
+    browse(selecting: selectedEntry?.name)
   }
 
   func writeTextFile(_ content: String, to remotePath: String) async throws {
     guard isConnected else { throw RemoteFailure.Failure(code: .notConnected) }
     let bytes = Data(content.utf8)
     guard bytes.count <= Self.maxEditableFileBytes else { throw RemoteFileEditError.tooLarge }
-    let operation = RemoteOperation()
-    let ownedClient: RemoteFiles?
-    let client: RemoteFiles
-    if let existing = browser {
-      ownedClient = nil
-      client = existing
-    } else {
-      let opened = try await connection.openFilesCancellable(operation: operation)
-      ownedClient = opened
-      client = opened
-    }
-    defer { ownedClient?.close() }
-    let writer = try await client.openWriterCancellable(
-      path: remotePath, size: UInt64(bytes.count), overwrite: true, operation: operation)
-    var offset = 0
-    while offset < bytes.count {
+    let writer = try await openEditorFile(at: remotePath, writeSize: UInt64(bytes.count))
+    try await withTaskCancellationHandler {
+      var offset = 0
+      while offset < bytes.count {
+        try Task.checkCancellation()
+        let end = min(bytes.count, offset + TransferDiskFile.chunkBytes)
+        try await writer.writeChunk(bytes: Data(bytes[offset..<end]))
+        offset = end
+      }
       try Task.checkCancellation()
-      let end = min(bytes.count, offset + TransferDiskFile.chunkBytes)
-      try await writer.writeChunk(bytes: Data(bytes[offset..<end]))
-      offset = end
+      try await writer.finish()
+    } onCancel: {
+      writer.cancel()
     }
-    try await writer.finish()
-    if browser != nil { browse() }
+    if !Task.isCancelled { refreshAfterWrite(to: remotePath) }
   }
 
   #if os(macOS)
@@ -528,7 +908,7 @@ final class RemoteFilesModel {
       _ entry: RemoteFileEntry? = nil, from directory: String? = nil,
       to localDestination: URL? = nil, toDirectory lease: DownloadDirectoryLease? = nil
     ) {
-      if let directory, directory != path || isLoading {
+      if let directory, path?.utf8.elementsEqual(directory.utf8) != true || isLoading {
         errorKey = "sftp.error.staleSelection"
         return
       }
@@ -549,7 +929,7 @@ final class RemoteFilesModel {
         errorKey = "remote.error.notConnected"
         return false
       }
-      guard transfers.count < 50 else {
+      guard transfers.count < Self.transferLimit else {
         errorKey = "sftp.error.queueFull"
         return false
       }
@@ -572,7 +952,7 @@ final class RemoteFilesModel {
       _ entry: RemoteFileEntry? = nil, from directory: String? = nil,
       to localDestination: URL? = nil
     ) {
-      if let directory, directory != path || isLoading {
+      if let directory, path?.utf8.elementsEqual(directory.utf8) != true || isLoading {
         errorKey = "sftp.error.staleSelection"
         return
       }
@@ -593,7 +973,7 @@ final class RemoteFilesModel {
         errorKey = "remote.error.notConnected"
         return false
       }
-      guard transfers.count < 50 else {
+      guard transfers.count < Self.transferLimit else {
         errorKey = "sftp.error.queueFull"
         return false
       }
@@ -625,7 +1005,9 @@ final class RemoteFilesModel {
   }
 
   func retry(_ transfer: FileTransfer, overwrite: Bool = false) {
-    guard isConnected, transfer.status == .failed || transfer.status == .cancelled else { return }
+    guard isConnected, transfer.canRetry, transfers.contains(where: { $0 === transfer }) else {
+      return
+    }
     transfer.overwrite = transfer.overwrite || overwrite
     transfer.bytesTransferred = 0
     transfer.totalBytes = nil
@@ -640,22 +1022,50 @@ final class RemoteFilesModel {
     startQueuedTransfers()
   }
 
+  #if os(macOS)
+    func queuePosition(_ transfer: FileTransfer) -> Int? {
+      guard transfer.status == .queued else { return nil }
+      var position = 0
+      for item in transfers where item.status == .queued {
+        position += 1
+        if item === transfer { return position }
+      }
+      return nil
+    }
+
+    func moveToFront(_ transfer: FileTransfer) {
+      guard isConnected, transfer.status == .queued,
+        let first = transfers.firstIndex(where: { $0.status == .queued }),
+        let index = transfers.firstIndex(where: { $0 === transfer }), index > first
+      else { return }
+      transfers.remove(at: index)
+      transfers.insert(transfer, at: first)
+    }
+  #endif
+
   func clearFinishedTransfers() {
-    transfers.removeAll { !$0.status.isActive && $0.status != .queued }
+    transfers.removeAll { $0.canClear && $0.status == .completed }
+  }
+
+  func dismissTransfer(_ transfer: FileTransfer) {
+    guard transfer.canClear else { return }
+    transfers.removeAll { $0.id == transfer.id }
   }
 
   private func startQueuedTransfers() {
     guard isConnected else { return }
-    var available = 2 - transfers.filter { $0.status.isActive }.count
+    var available = 2 - transfers.filter { $0.task != nil }.count
     for transfer in transfers where transfer.status == .queued && available > 0 {
       available -= 1
       transfer.status = .running
       transfer.task = Task { [weak self, weak transfer] in
         guard let self, let transfer else { return }
         await run(transfer)
-        transfer.task = nil
         transfer.remoteFile = nil
         transfer.opening = nil
+        if !transfer.needsExport { transfer.diskFile = nil }
+        if transfer.status == .completed || connection == nil { transfer.releaseAccess() }
+        transfer.task = nil
         startQueuedTransfers()
       }
     }
@@ -674,7 +1084,7 @@ final class RemoteFilesModel {
         ownedClient = nil
         client = existing
       } else {
-        let opened = try await connection.openFilesCancellable(operation: operation)
+        let opened = try await openFiles(operation: operation)
         ownedClient = opened
         client = opened
       }
@@ -747,7 +1157,9 @@ final class RemoteFilesModel {
       try await remote.finish()
       transfer.bytesTransferred = count
       if transfer.direction == .download {
+        try Task.checkCancellation()
         let tempURL = try await disk.finishDownload()
+        try Task.checkCancellation()
         #if os(macOS)
           if let destination = transfer.localDestination {
             try await FileExportIO.copy(source: tempURL, destination: destination)
@@ -769,8 +1181,11 @@ final class RemoteFilesModel {
       } else {
         await disk.close(removeDownload: false)
       }
+      // A committed local export stays available even if SSH ended during the final move.
+      guard transfer.status == .finishing || transfer.savedLocalURL != nil else { return }
+      transfer.errorKey = nil
       transfer.status = .completed
-      if transfer.direction == .upload, browser != nil { browse() }
+      if transfer.direction == .upload { refreshAfterWrite(to: transfer.remotePath) }
     } catch {
       transfer.remoteFile?.cancel()
       transfer.bytesPerSecond = nil

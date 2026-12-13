@@ -108,27 +108,46 @@ struct QuickConnectSpec: Equatable, Sendable {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @State private var selectedIndex = 0
+    @State private var selectedID: String?
+    @State private var scope: Scope = .all
+
+    private enum Scope: String, CaseIterable {
+      case all = "hosts.filterAll"
+      case tabs = "quickConnect.tabs"
+      case hosts = "quickConnect.hosts"
+      case favorites = "hosts.filterFavorites"
+      case recent = "hosts.filterRecent"
+      case snippets = "commands.title"
+    }
     @FocusState private var searchFocused: Bool
 
     private enum PaletteItem: Identifiable {
       case direct(QuickConnectSpec)
       case tab(WorkspaceTab)
       case host(StoredHost)
-      case command(SavedCommand)
+      case command(SavedCommand, UUID)
 
       var id: String {
         switch self {
         case .direct(let spec): "direct.\(spec.username)@\(spec.host):\(spec.port)"
         case .tab(let tab): "tab.\(tab.id.uuidString)"
         case .host(let host): "host.\(host.id.uuidString)"
-        case .command(let cmd): "cmd.\(cmd.id.uuidString)"
+        case .command(let cmd, let sessionID): "cmd.\(sessionID).\(cmd.id)"
         }
       }
     }
 
     private var trimmedQuery: String {
       query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var placeholder: String {
+      switch scope {
+      case .all: "quickConnect.placeholder"
+      case .tabs: "quickConnect.searchTabs"
+      case .hosts, .favorites, .recent: "quickConnect.searchHosts"
+      case .snippets: "quickConnect.searchSnippets"
+      }
     }
 
     private var directSpec: QuickConnectSpec? {
@@ -139,75 +158,77 @@ struct QuickConnectSpec: Equatable, Sendable {
       let candidates = workspace.tabs.filter {
         !$0.isWelcome || workspace.session(for: $0.id) != nil
       }
-      guard !trimmedQuery.isEmpty else { return Array(candidates.prefix(5)) }
+      let terms = trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+      guard !terms.isEmpty else { return candidates }
       return candidates.filter { tab in
-        if let title = tab.title, title.localizedCaseInsensitiveContains(trimmedQuery) {
-          return true
-        }
-        if let session = workspace.session(for: tab.id) {
-          return session.target.host.localizedCaseInsensitiveContains(trimmedQuery)
-            || session.target.username.localizedCaseInsensitiveContains(trimmedQuery)
-        }
-        return false
+        let target = workspace.session(for: tab.id)?.target
+        let endpoint = target.map { "\($0.username)@\($0.host):\($0.port)" } ?? ""
+        let fields = [tab.title ?? "", target?.title ?? "", endpoint]
+        return terms.allSatisfy { term in fields.contains { $0.localizedStandardContains(term) } }
       }
     }
 
     private var matchingHosts: [StoredHost] {
-      let all = workspace.library?.matching(search: trimmedQuery) ?? []
-      return Array(all.prefix(12))
+      workspace.library?.matching(
+        search: trimmedQuery, favoritesOnly: scope == .favorites,
+        recentOnly: scope == .recent) ?? []
     }
 
     private var matchingCommands: [SavedCommand] {
       guard workspace.selectedSession?.canSendInput == true else { return [] }
-      let all = workspace.commandLibrary.commands
-      guard !trimmedQuery.isEmpty else { return Array(all.prefix(4)) }
-      return Array(
-        all.filter {
-          $0.name.localizedCaseInsensitiveContains(trimmedQuery)
-            || $0.command.localizedCaseInsensitiveContains(trimmedQuery)
-        }.prefix(8))
+      return workspace.commandLibrary.matching(trimmedQuery)
     }
 
     private var items: [PaletteItem] {
       var list: [PaletteItem] = []
-      if let directSpec { list.append(.direct(directSpec)) }
-      list.append(contentsOf: matchingTabs.map(PaletteItem.tab))
-      list.append(contentsOf: matchingHosts.map(PaletteItem.host))
-      list.append(contentsOf: matchingCommands.map(PaletteItem.command))
+      if scope == .all, let directSpec { list.append(.direct(directSpec)) }
+      if scope == .all || scope == .tabs {
+        list.append(contentsOf: matchingTabs.map(PaletteItem.tab))
+      }
+      if scope == .all || scope == .hosts || scope == .favorites || scope == .recent {
+        list.append(contentsOf: matchingHosts.map(PaletteItem.host))
+      }
+      if scope == .all || scope == .snippets, let session = workspace.selectedSession {
+        list.append(contentsOf: matchingCommands.map { .command($0, session.id) })
+      }
       return list
     }
 
     var body: some View {
       let palette = WorkspacePalette(scheme: scheme)
       let currentItems = items
+      let selection =
+        selectedID.flatMap { id in currentItems.first { $0.id == id } } ?? currentItems.first
 
       VStack(spacing: 0) {
         HStack(spacing: 8) {
           Image(systemName: "magnifyingglass")
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.secondary)
-          TextField(preferences.text("quickConnect.placeholder"), text: $query)
+          TextField(preferences.text(placeholder), text: $query)
             .textFieldStyle(.plain)
             .font(.system(size: 14))
             .autocorrectionDisabled()
             .focused($searchFocused)
-            .onSubmit { activateSelection(in: currentItems) }
+            .onKeyPress(keys: [.return], phases: .down) { press in
+              guard press.modifiers == .option else { return .ignored }
+              if case .host(let host)? = selection { openInNewTab(host) }
+              return .handled
+            }
+            .onSubmit { if let selection { execute(selection) } }
             .accessibilityIdentifier("quickConnectField")
           if !query.isEmpty {
             Button {
               query = ""
+              searchFocused = true
             } label: {
               Image(systemName: "xmark.circle.fill")
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(preferences.text("hosts.clearSearch"))
           }
-          Text(verbatim: "ESC")
-            .font(.system(size: 10, weight: .medium, design: .rounded))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
+          ShortcutHint(keys: "Esc").foregroundStyle(.secondary)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -215,40 +236,72 @@ struct QuickConnectSpec: Equatable, Sendable {
 
         Rectangle().fill(palette.border).frame(height: 1)
 
+        HStack(spacing: 12) {
+          Picker(preferences.text("quickConnect.scope"), selection: $scope) {
+            ForEach(Scope.allCases, id: \.self) { option in
+              Copy(option.rawValue).tag(option)
+            }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .accessibilityLabel(preferences.text("quickConnect.scope"))
+          Text(currentItems.count, format: .number)
+            .monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 26)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+
         if currentItems.isEmpty {
           EmptyPanel(
             symbol: "bolt.horizontal.circle", title: "quickConnect.empty",
-            detail: "quickConnect.hint", compact: true)
+            detail: scope == .snippets && workspace.selectedSession?.canSendInput != true
+              ? "quickConnect.needsTerminal"
+              : (scope == .all ? "quickConnect.hint" : "quickConnect.refine"),
+            compact: true)
         } else {
           ScrollViewReader { scroll in
             ScrollView {
               LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(currentItems.enumerated()), id: \.element.id) { index, item in
-                  rowView(
-                    item: item, selected: index == clampedSelection(count: currentItems.count),
-                    palette: palette
-                  )
+                ForEach(currentItems) { item in
+                  HStack(spacing: 4) {
+                    Button {
+                      execute(item)
+                    } label: {
+                      rowView(item: item, palette: palette)
+                    }
+                    .buttonStyle(SidebarButtonStyle(selected: item.id == selection?.id))
+                    .accessibilityAddTraits(item.id == selection?.id ? .isSelected : [])
+                    if case .host(let host) = item {
+                      IconButton(
+                        key: "hosts.openNewTab", symbol: "plus.rectangle.on.rectangle", macSize: 26
+                      ) {
+                        openInNewTab(host)
+                      }
+                      .buttonStyle(SidebarButtonStyle())
+                      .foregroundStyle(.secondary)
+                    }
+                  }
                   .id(item.id)
-                  .onTapGesture { execute(item) }
                 }
               }
               .padding(8)
             }
-            .onChange(of: selectedIndex) { _, newValue in
-              let idx = clampedSelection(count: currentItems.count)
-              if currentItems.indices.contains(idx) {
-                scroll.scrollTo(currentItems[idx].id, anchor: .center)
-              }
-              if newValue != idx { selectedIndex = idx }
+            .onChange(of: selection?.id, initial: true) { _, id in
+              if let id { scroll.scrollTo(id) }
             }
           }
         }
 
         Rectangle().fill(palette.border).frame(height: 1)
         HStack(spacing: 12) {
-          Copy("quickConnect.footerHint")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          Group {
+            if case .host? = selection {
+              Copy("quickConnect.hostHint")
+            } else {
+              Copy(scope == .all ? "quickConnect.footerHint" : "quickConnect.navigation")
+            }
+          }
+          .font(.caption)
+          .foregroundStyle(.secondary)
           Spacer()
           Button(preferences.text("action.cancel")) { dismiss() }
             .buttonStyle(.plain)
@@ -260,23 +313,18 @@ struct QuickConnectSpec: Equatable, Sendable {
         .padding(.vertical, 8)
         .background(palette.panel)
       }
-      .frame(width: 560, height: 420)
+      .frame(width: 590, height: 456)
       .background(palette.canvas)
       .tint(palette.accent)
       .preferredColorScheme(preferences.appearance.colorScheme)
-      .onKeyPress(.upArrow) {
-        guard !currentItems.isEmpty else { return .ignored }
-        selectedIndex =
-          (clampedSelection(count: currentItems.count) - 1 + currentItems.count)
-          % currentItems.count
-        return .handled
+      .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
+        moveSelection(press.key == .upArrow ? -1 : 1, in: currentItems)
       }
-      .onKeyPress(.downArrow) {
-        guard !currentItems.isEmpty else { return .ignored }
-        selectedIndex = (clampedSelection(count: currentItems.count) + 1) % currentItems.count
-        return .handled
+      .onChange(of: query) { _, _ in selectedID = nil }
+      .onChange(of: scope) { _, _ in
+        selectedID = nil
+        searchFocused = true
       }
-      .onChange(of: query) { _, _ in selectedIndex = 0 }
       .task {
         await Task.yield()
         searchFocused = true
@@ -286,14 +334,15 @@ struct QuickConnectSpec: Equatable, Sendable {
       }
     }
 
-    private func clampedSelection(count: Int) -> Int {
-      guard count > 0 else { return 0 }
-      return max(0, min(selectedIndex, count - 1))
+    private func moveSelection(_ offset: Int, in items: [PaletteItem]) -> KeyPress.Result {
+      guard !items.isEmpty else { return .ignored }
+      let current = selectedID.flatMap { id in items.firstIndex { $0.id == id } } ?? 0
+      selectedID = items[(current + offset + items.count) % items.count].id
+      return .handled
     }
 
     @ViewBuilder
-    private func rowView(item: PaletteItem, selected: Bool, palette: WorkspacePalette) -> some View
-    {
+    private func rowView(item: PaletteItem, palette: WorkspacePalette) -> some View {
       HStack(spacing: 10) {
         switch item {
         case .direct(let spec):
@@ -306,7 +355,7 @@ struct QuickConnectSpec: Equatable, Sendable {
                 .font(.system(size: 12.5, weight: .semibold))
               if spec.isJumpServerFormat {
                 Copy("host.bastionMode.badge")
-                  .font(.system(size: 9.5, weight: .semibold))
+                  .font(.system(size: 11, weight: .semibold))
                   .foregroundStyle(palette.accentText)
                   .padding(.horizontal, 5)
                   .padding(.vertical, 1)
@@ -320,17 +369,20 @@ struct QuickConnectSpec: Equatable, Sendable {
           }
           Spacer()
           Copy("quickConnect.kind.direct")
-            .font(.caption2)
+            .font(.caption)
             .foregroundStyle(.secondary)
 
         case .tab(let tab):
           let session = workspace.session(for: tab.id)
+          if let badge = session?.connectionOptions.environmentBadge {
+            HostEnvironmentLabel(badge: badge, compact: true)
+          }
           Image(systemName: "macwindow")
             .foregroundStyle(session?.isConnected == true ? .green : .secondary)
             .frame(width: 18)
           VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: tab.title ?? "\(preferences.text("terminal.tab")) \(tab.ordinal)")
-              .font(.system(size: 12.5, weight: .medium))
+              .font(.system(size: 13, weight: .medium))
               .lineLimit(1)
             if let session {
               Text(
@@ -342,8 +394,11 @@ struct QuickConnectSpec: Equatable, Sendable {
             }
           }
           Spacer()
+          if let session {
+            Copy(session.statusKey).font(.caption).foregroundStyle(.secondary)
+          }
           Copy("quickConnect.kind.tab")
-            .font(.caption2)
+            .font(.caption)
             .foregroundStyle(.secondary)
 
         case .host(let host):
@@ -354,15 +409,14 @@ struct QuickConnectSpec: Equatable, Sendable {
           VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
               Text(verbatim: host.title)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
+              if host.favorite {
+                Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange)
+                  .accessibilityLabel(preferences.text("hosts.favorite"))
+              }
               if let env = options?.environmentBadge {
-                Copy(env.shortKey)
-                  .font(.system(size: 9, weight: .semibold))
-                  .foregroundStyle(env.tintColor)
-                  .padding(.horizontal, 4.5)
-                  .padding(.vertical, 1)
-                  .background(env.tintColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                HostEnvironmentLabel(badge: env, compact: true)
               }
               if options?.bastionMode == true {
                 Image(systemName: "shield.lefthalf.filled")
@@ -376,27 +430,30 @@ struct QuickConnectSpec: Equatable, Sendable {
               .lineLimit(1)
           }
           Spacer()
-          Button {
-            dismiss()
-            Task { await workspace.connectSavedHost(host.id, newTab: true) }
-          } label: {
-            Image(systemName: "plus.rectangle.on.rectangle")
-              .font(.system(size: 11))
-              .foregroundStyle(.secondary)
+          if scope == .recent, let date = host.lastConnectedAt {
+            Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+              .help(
+                Text(
+                  date,
+                  format: .dateTime.year().month().day().hour().minute().locale(
+                    preferences.language.locale)))
+          } else if let groupID = host.groupID,
+            let group = workspace.library?.groups.first(where: { $0.id == groupID })
+          {
+            Text(verbatim: group.name)
+              .font(.caption).foregroundStyle(.secondary).frame(maxWidth: 100, alignment: .trailing)
           }
-          .buttonStyle(.plain)
-          .help(preferences.text("hosts.openNewTab"))
           Copy("quickConnect.kind.host")
-            .font(.caption2)
+            .font(.caption)
             .foregroundStyle(.secondary)
 
-        case .command(let cmd):
-          Image(systemName: "terminal")
+        case .command(let cmd, _):
+          Image(systemName: cmd.isFavorite ? "star.fill" : "terminal")
             .foregroundStyle(.secondary)
             .frame(width: 18)
           VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: cmd.name)
-              .font(.system(size: 12.5, weight: .medium))
+            Text(verbatim: [cmd.category, cmd.name].compactMap { $0 }.joined(separator: " · "))
+              .font(.system(size: 13, weight: .medium))
               .lineLimit(1)
             Text(verbatim: cmd.command)
               .font(.system(size: 11, design: .monospaced))
@@ -404,23 +461,22 @@ struct QuickConnectSpec: Equatable, Sendable {
               .lineLimit(1)
           }
           Spacer()
-          Copy("quickConnect.kind.command")
-            .font(.caption2)
+          Copy(cmd.canInsert ? "quickConnect.insert" : "commands.showInPanel")
+            .font(.caption)
             .foregroundStyle(.secondary)
         }
       }
+      .lineLimit(1)
+      .truncationMode(.middle)
       .padding(.horizontal, 10)
       .padding(.vertical, 7)
-      .background(
-        selected ? palette.selection : Color.clear, in: RoundedRectangle(cornerRadius: 7)
-      )
       .contentShape(Rectangle())
     }
 
-    private func activateSelection(in currentItems: [PaletteItem]) {
-      let idx = clampedSelection(count: currentItems.count)
-      guard currentItems.indices.contains(idx) else { return }
-      execute(currentItems[idx])
+    private func openInNewTab(_ host: StoredHost) {
+      let id = host.id
+      dismiss()
+      Task { await workspace.connectSavedHost(id, newTab: true) }
     }
 
     private func execute(_ item: PaletteItem) {
@@ -432,10 +488,8 @@ struct QuickConnectSpec: Equatable, Sendable {
         workspace.activateTerminal(tab.id)
       case .host(let host):
         Task { await workspace.connectSavedHost(host.id) }
-      case .command(let cmd):
-        if let session = workspace.selectedSession, session.canSendInput {
-          session.commandDraft = cmd.command
-        }
+      case .command(let cmd, let sessionID):
+        workspace.chooseSnippet(cmd, for: sessionID)
       }
     }
   }

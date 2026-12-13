@@ -129,6 +129,8 @@ private struct ConfigurationBackupSheet: View {
   @State private var errorKey: String?
   @State private var report: ConfigurationImportReport?
   @State private var exported = false
+  @State private var duplicateIDs: Set<UUID> = []
+  @State private var duplicatesOnly = false
 
   private var importing: Bool { operation.data != nil }
   private var finished: Bool { report != nil || exported }
@@ -142,18 +144,30 @@ private struct ConfigurationBackupSheet: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section {
-          if let name = operation.name { Text(verbatim: name).font(.headline) }
-          Copy("backup.description").foregroundStyle(.secondary)
-          Copy(importing ? "backup.importDetail" : "backup.passwordDetail")
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        if !exported {
+          Section {
+            if let name = operation.name {
+              Text(verbatim: name).font(.headline).lineLimit(2).truncationMode(.middle)
+            }
+            if !finished && snapshot == nil {
+              Copy("backup.description").foregroundStyle(.secondary)
+              Copy(importing ? "backup.importDetail" : "backup.passwordDetail")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
         }
         if !finished && snapshot == nil {
           Section {
             SecureField(preferences.text("backup.password"), text: $password)
               .textContentType(importing ? .password : .newPassword)
               .accessibilityIdentifier("backupPassword")
+            if password.utf8.count > 1024
+              || (!importing && !password.isEmpty && password.count < 12)
+            {
+              SymbolLabel(key: "backup.error.password", symbol: "exclamationmark.circle")
+                .font(.caption).foregroundStyle(.orange)
+            }
             if !importing {
               SecureField(preferences.text("backup.confirmPassword"), text: $confirmation)
                 .textContentType(.newPassword)
@@ -169,12 +183,19 @@ private struct ConfigurationBackupSheet: View {
             countRow("backup.hosts", snapshot.hosts.count)
             countRow("backup.groups", snapshot.groups.count)
             countRow("backup.credentials", snapshot.credentialCount)
+            countRow("backup.expectedNew", snapshot.hosts.count - duplicateIDs.count)
+            if !duplicateIDs.isEmpty {
+              countRow("backup.expectedSkipped", duplicateIDs.count).foregroundStyle(.orange)
+              Toggle(preferences.text("backup.onlyDuplicates"), isOn: $duplicatesOnly)
+            }
             Copy("backup.duplicatesDetail").foregroundStyle(.secondary)
           } header: {
             Copy("backup.preview")
           }
           Section {
-            ForEach(snapshot.hosts, id: \.id) { host in
+            ForEach(
+              snapshot.hosts.filter { !duplicatesOnly || duplicateIDs.contains($0.id) }, id: \.id
+            ) { host in
               VStack(alignment: .leading, spacing: 4) {
                 Text(
                   verbatim: host.configuration.displayName.isEmpty
@@ -184,7 +205,23 @@ private struct ConfigurationBackupSheet: View {
                     "\(host.configuration.username)@\(host.configuration.hostname):\(host.configuration.port)"
                 )
                 .font(.caption.monospaced()).foregroundStyle(.secondary)
-                Copy(host.configuration.authMethod.titleKey).font(.caption)
+                HStack(spacing: 8) {
+                  Copy(host.configuration.authMethod.titleKey).font(.caption)
+                  if let badge = host.configuration.connectionOptions?.environmentBadge {
+                    HostEnvironmentLabel(badge: badge, compact: true)
+                  }
+                  if host.credential != nil {
+                    Image(systemName: "key.fill").font(.caption).foregroundStyle(.secondary)
+                      .accessibilityLabel(preferences.text("backup.credentials"))
+                      .help(preferences.text("backup.credentials"))
+                  }
+                  Spacer()
+                  if duplicateIDs.contains(host.id) {
+                    SymbolLabel(key: "backup.willSkip", symbol: "forward.end").foregroundStyle(
+                      .orange
+                    ).font(.caption)
+                  }
+                }
               }
               .padding(.vertical, 4)
             }
@@ -199,11 +236,17 @@ private struct ConfigurationBackupSheet: View {
             countRow("backup.importedCredentials", report.importedCredentials)
             countRow("backup.skippedHosts", report.skippedHosts)
           } header: {
-            Copy("backup.complete")
+            SymbolLabel(key: "backup.complete", symbol: "checkmark.circle.fill").foregroundStyle(
+              .green)
           }
           .accessibilityIdentifier("configurationImportResult")
         }
-        if exported { Copy("backup.exported").accessibilityIdentifier("configurationExportResult") }
+        if exported {
+          SymbolLabel(key: "backup.exported", symbol: "checkmark.circle.fill").foregroundStyle(
+            .green
+          )
+          .accessibilityIdentifier("configurationExportResult")
+        }
         if busy { ProgressView(preferences.text("backup.processing")) }
         if let errorKey { Copy(errorKey).foregroundStyle(.red) }
       }
@@ -264,12 +307,12 @@ private struct ConfigurationBackupSheet: View {
       }
     }
     #if os(macOS)
-      .frame(width: 620, height: 640)
+      .frame(minWidth: 520, idealWidth: 620, minHeight: 420, idealHeight: 620)
     #endif
   }
 
   private func countRow(_ key: String, _ count: Int) -> some View {
-    LabeledContent(preferences.text(key)) { Text(count, format: .number) }
+    LabeledContent(preferences.text(key)) { Text(count, format: .number).monospacedDigit() }
   }
 
   private func proceed() {
@@ -284,11 +327,26 @@ private struct ConfigurationBackupSheet: View {
           report = try await library.importConfiguration(snapshot)
           self.snapshot = nil
         } else if let encrypted = operation.data {
-          let decoded = try await Task.detached(priority: .userInitiated) {
-            try ConfigurationSnapshot.decode(
+          let existing = library.hosts.map { ($0.hostname, $0.port, $0.username) }
+          let (decoded, skipped) = try await Task.detached(priority: .userInitiated) {
+            let decoded = try ConfigurationSnapshot.decode(
               ConfigurationArchiveCryptor.open(encrypted, password: backupPassword))
+            // Follow import order. An earlier row in this archive may already own the endpoint.
+            var seen = existing
+            var skipped = Set<UUID>()
+            for item in decoded.hosts {
+              let host = item.configuration
+              if seen.contains(where: { host.matchesEndpoint($0.0, port: $0.1, username: $0.2) }) {
+                skipped.insert(item.id)
+              } else {
+                seen.append((host.hostname, host.port, host.username))
+              }
+            }
+            return (decoded, skipped)
           }.value
           try Task.checkCancellation()
+          duplicateIDs = skipped
+          duplicatesOnly = false
           snapshot = decoded
           password = ""
         } else {

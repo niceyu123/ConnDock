@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// Antigravity-inspired monochrome-first palette: seamless matte outer shell
-/// paired with crisp inset rounded surfaces in both light and dark modes.
-/// Terminal surfaces are always opaque.
+/// Shared chrome for the macOS workspace. The terminal has its own opaque palette.
 struct WorkspacePalette {
   let scheme: ColorScheme
 
@@ -32,10 +30,13 @@ struct WorkspacePalette {
     scheme == .dark ? Self.rgb(0x202024) : Self.rgb(0xF1F1F4)
   }
   var selection: Color {
-    scheme == .dark ? Self.rgb(0x26262B) : Self.rgb(0xEAEAEF)
+    scheme == .dark ? Self.rgb(0x26354B) : Self.rgb(0xE0EBFD)
   }
   var hover: Color {
-    scheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.045)
+    scheme == .dark ? Color.white.opacity(0.085) : Color.black.opacity(0.065)
+  }
+  var warning: Color {
+    scheme == .dark ? Self.rgb(0xFFCA75) : Self.rgb(0x904400)
   }
   var terminal: Color {
     scheme == .dark ? .black : .white
@@ -46,9 +47,12 @@ struct WorkspacePalette {
   var terminalSecondary: Color {
     scheme == .dark ? Self.rgb(0x9CA3AF) : Self.rgb(0x71717A)
   }
-  /// Native control tint (safe with system white labels on borderedProminent buttons).
+  /// Native controls and filled buttons use a darker blue than small foreground symbols.
   var accent: Color {
-    scheme == .dark ? Self.rgb(0x3B7CE6) : Self.rgb(0x2563EB)
+    scheme == .dark ? Self.rgb(0x3265C6) : Self.rgb(0x225AD0)
+  }
+  var accentForeground: Color {
+    scheme == .dark ? Self.rgb(0x94BEFF) : Self.rgb(0x154DB6)
   }
   /// Monochrome high-contrast CTA fill (ink-black in Light, crisp off-white in Dark).
   var primaryButton: Color {
@@ -71,7 +75,7 @@ struct WorkspacePalette {
     scheme == .dark ? Self.rgb(0x26262B) : Self.rgb(0xE5E5E9)
   }
 
-  private static func rgb(_ hex: UInt32) -> Color {
+  fileprivate static func rgb(_ hex: UInt32) -> Color {
     Color(
       red: Double((hex >> 16) & 0xFF) / 255.0,
       green: Double((hex >> 8) & 0xFF) / 255.0,
@@ -81,12 +85,13 @@ struct WorkspacePalette {
 }
 
 extension HostEnvironmentBadge {
-  var tintColor: Color {
+  func tintColor(in scheme: ColorScheme) -> Color {
+    let dark = scheme == .dark
     switch self {
-    case .production: Color(red: 0.96, green: 0.42, blue: 0.42)
-    case .staging: Color(red: 0.96, green: 0.65, blue: 0.28)
-    case .testing: Color(red: 0.30, green: 0.78, blue: 0.48)
-    case .development: Color(red: 0.52, green: 0.72, blue: 0.98)
+    case .production: return WorkspacePalette.rgb(dark ? 0xFCA5A5 : 0xB91C1C)
+    case .staging: return WorkspacePalette.rgb(dark ? 0xFCD34D : 0x92400E)
+    case .testing: return WorkspacePalette.rgb(dark ? 0x86EFAC : 0x166534)
+    case .development: return WorkspacePalette.rgb(dark ? 0x93C5FD : 0x1D4ED8)
     }
   }
 }

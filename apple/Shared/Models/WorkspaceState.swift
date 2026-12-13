@@ -5,12 +5,14 @@ import SwiftTerm
 
 #if os(macOS)
   import AppKit
+  import Network
 #endif
 
 public struct WorkspaceTab: Identifiable, Equatable {
   public let id: UUID
   public let ordinal: Int
   public var title: String?
+  var isPinned = false
   public var isWelcome: Bool { ordinal == 0 && title == nil }
 
   public init(id: UUID, ordinal: Int, title: String? = nil) {
@@ -29,18 +31,70 @@ enum WorkspaceTool: String, Identifiable {
 public final class WorkspaceState {
   let commandLibrary = CommandLibrary()
   public private(set) var tabs: [WorkspaceTab]
+  private(set) var selectionRevision: UInt64 = 0
   public var selection: UUID {
-    didSet { if selection != oldValue { terminalFindRequest = nil } }
+    didSet {
+      if selection != oldValue {
+        selectionRevision &+= 1
+        #if os(macOS)
+          sessions[oldValue]?.pasteReview = nil
+          if let old = sessions[oldValue], old.reconnectTask != nil { old.cancelReconnect() }
+        #endif
+        sessions[selection]?.hasUnreadOutput = false
+        terminalFindRequest = nil
+        #if os(macOS)
+          draftRequest = nil
+          commandToReveal = nil
+        #endif
+      }
+    }
   }
   private(set) var terminalFindRequest: UUID?
-  private(set) var terminalSplits: [TerminalSplit] = []
+  private(set) var terminalSplits: [TerminalSplit] = [] {
+    didSet {
+      for tab in visibleTerminalTabs { sessions[tab.id]?.hasUnreadOutput = false }
+    }
+  }
   public var showNewHost = false
   public var showQuickConnect = false
   public var showSSHConfigImport = false
   public var searchFocused = false
   public var search = ""
+  #if os(macOS)
+    var hostFilter: HostFilter = .all
+    var hostEnvironmentFilter: HostEnvironmentBadge?
+    var collapsedGroupIDs: Set<UUID> = []
+    var favoritesExpanded = true
+
+    struct DraftRequest: Identifiable {
+      let id = UUID()
+      let sessionID: UUID
+      let text: String
+    }
+    var draftRequest: DraftRequest?
+    var commandToReveal: UUID?
+
+    func requestDraft(_ text: String, for sessionID: UUID) {
+      guard let session = selectedSession, session.id == sessionID, session.canSendInput,
+        TerminalInput.command(text) != nil
+      else { return }
+      draftRequest = DraftRequest(sessionID: sessionID, text: text)
+    }
+
+    func chooseSnippet(_ item: SavedCommand, for sessionID: UUID) {
+      guard let session = selectedSession, session.id == sessionID, session.canSendInput else {
+        return
+      }
+      if item.canInsert {
+        requestDraft(item.command, for: sessionID)
+      } else {
+        commandToReveal = item.id
+      }
+    }
+  #endif
   var selectedHostID: UUID?
   var selectedGroupID: UUID?
+  var newHostGroupID: UUID?
   var editingHostID: UUID?
   var editingGroupID: UUID?
   var showGroupEditor = false
@@ -152,6 +206,27 @@ public final class WorkspaceState {
     } catch { libraryErrorKey = "storage.error.unavailable" }
   }
 
+  func togglePin(_ id: UUID) {
+    guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+    var tab = tabs.remove(at: index)
+    tab.isPinned.toggle()
+    let boundary = tabs.firstIndex { !$0.isPinned } ?? tabs.endIndex
+    tabs.insert(tab, at: boundary)
+  }
+
+  func moveTab(_ id: UUID, to destination: UUID) -> Bool {
+    guard id != destination, let source = tabs.firstIndex(where: { $0.id == id }),
+      let target = tabs.firstIndex(where: { $0.id == destination })
+    else { return false }
+    // A drag can reach the edge of the other group without changing pin state.
+    let boundary = tabs.firstIndex { !$0.isPinned } ?? tabs.endIndex
+    let newIndex = tabs[source].isPinned ? min(target, boundary - 1) : max(target, boundary)
+    guard newIndex != source else { return false }
+    let moving = tabs.remove(at: source)
+    tabs.insert(moving, at: newIndex)
+    return true
+  }
+
   public func addTerminal() {
     let tab = WorkspaceTab(id: UUID(), ordinal: nextOrdinal)
     nextOrdinal += 1
@@ -183,6 +258,17 @@ public final class WorkspaceState {
     else { return }
     terminalSplits.removeAll { $0.contains(selection) || $0.contains(tabID) }
     terminalSplits.append(TerminalSplit(first: selection, second: tabID, axis: axis))
+  }
+
+  func focusOtherPane() {
+    guard let other = selectedSplit?.companion(of: selection) else { return }
+    activateTerminal(other)
+  }
+
+  func swapSelectedPanes() {
+    guard let index = terminalSplits.firstIndex(where: { $0.contains(selection) }) else { return }
+    let pair = terminalSplits[index]
+    terminalSplits[index] = TerminalSplit(first: pair.second, second: pair.first, axis: pair.axis)
   }
 
   func joinSelectedSplit() { terminalSplits.removeAll { $0.contains(selection) } }
@@ -223,6 +309,57 @@ public final class WorkspaceState {
 
   public var selectedTab: WorkspaceTab? {
     tabs.first(where: { $0.id == selection })
+  }
+
+  // A display alias belongs to this session only. Connecting again sets the target title.
+  func renameTab(_ id: UUID, sessionID: UUID, to name: String) {
+    guard let session = sessions[id], session.id == sessionID,
+      let index = tabs.firstIndex(where: { $0.id == id })
+    else { return }
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count <= 64,
+      !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    else { return }
+    tabs[index].title = trimmed.isEmpty ? session.target.title : trimmed
+  }
+
+  #if os(macOS)
+    struct SessionEndRequest {
+      let tabID: UUID
+      let sessionID: UUID
+      let endpoint: String
+      let closesTab: Bool
+      let transfers: Int
+      let forwards: Int
+    }
+    var pendingSessionEnd: SessionEndRequest?
+
+    func confirmEnd(_ request: SessionEndRequest) {
+      guard let session = sessions[request.tabID], session.id == request.sessionID else { return }
+      if request.closesTab {
+        closeTab(request.tabID)
+      } else if session.state == .connected {
+        removeTrustPrompt(for: session.id)
+        session.disconnect()
+      }
+    }
+  #endif
+
+  func requestSessionEnd(_ id: UUID, closesTab: Bool = true) {
+    #if os(macOS)
+      guard pendingSessionEnd == nil else { return }
+      if let session = sessions[id], session.state == .connected, !session.isConnectionTest {
+        let target = session.target
+        let forwards =
+          (session.tunnels?.activeCount ?? 0) + (session.tunnels?.startingIDs.count ?? 0)
+        pendingSessionEnd = SessionEndRequest(
+          tabID: id, sessionID: session.id,
+          endpoint: "\(target.username)@\(target.host):\(target.port)", closesTab: closesTab,
+          transfers: session.files?.transfers.filter(\.inProgress).count ?? 0, forwards: forwards)
+        return
+      }
+    #endif
+    if closesTab { closeTab(id) } else if selection == id { disconnectSelected() }
   }
 
   public func closeTab(_ id: UUID) {
@@ -281,6 +418,10 @@ public final class WorkspaceState {
       if current.isActive { addTerminal() } else { current.close() }
     }
     let id = selection
+    #if os(macOS)
+      draftRequest = nil
+      commandToReveal = nil
+    #endif
     terminalFindRequest = nil
     if let index = tabs.firstIndex(where: { $0.id == id }) { tabs[index].title = target.title }
     let session = TerminalSession(
@@ -288,9 +429,23 @@ public final class WorkspaceState {
       connectionOptions: options)
     sessions[id] = session
     session.onFocus = { [weak self] in self?.focusTerminal(id) }
+    #if os(macOS)
+      session.onPasteLimit = { [weak self] in self?.operationErrorKey = "terminal.paste.tooLarge" }
+    #endif
+    session.onOutput = { [weak self, weak session] in
+      guard let self, let session, self.sessions[id] === session,
+        self.selection != id, self.selectedSplit?.contains(id) != true
+      else { return }
+      session.hasUnreadOutput = true
+    }
     session.onAuthentication = { [weak self] id in self?.queueAuthentication(id) }
     session.onHostKey = { [weak self] challenge in self?.enqueueTrust(challenge) }
-    session.onEnded = { [weak self] id in self?.removeTrustPrompt(for: id) }
+    session.onEnded = { [weak self, weak session] id in
+      self?.removeTrustPrompt(for: id)
+      #if os(macOS)
+        if let session, session.autoReconnect { self?.scheduleReconnect(session) }
+      #endif
+    }
     if let sourceHostID, !testOnly {
       session.onConnected = { [weak self] in
         do { try self?.library?.markConnected(sourceHostID) } catch {
@@ -337,10 +492,161 @@ public final class WorkspaceState {
     return true
   }
 
+  #if os(macOS)
+    @ObservationIgnored weak var workspaceWindow: NSWindow?
+    private(set) var networkAvailable = true
+    private var sleeping = false
+    @ObservationIgnored private var pathCheck: Task<Void, Never>?
+
+    func observeNetwork() async {
+      let monitor = NWPathMonitor()
+      let (changes, continuation) = AsyncStream<Bool>.makeStream(
+        bufferingPolicy: .bufferingNewest(1))
+      monitor.pathUpdateHandler = { path in continuation.yield(path.status == .satisfied) }
+      monitor.start(queue: DispatchQueue(label: "ConnDock.network"))
+      defer {
+        monitor.cancel()
+        continuation.finish()
+        pathCheck?.cancel()
+      }
+      var first = true
+      for await available in changes {
+        networkAvailable = available
+        if !first {
+          for session in sessions.values { session.cancelProbe() }
+          scheduleChecks()
+        }
+        first = false
+      }
+    }
+
+    func systemWillSleep() {
+      sleeping = true
+      pathCheck?.cancel()
+      for session in sessions.values { session.prepareForSleep() }
+    }
+
+    func systemDidWake() {
+      sleeping = false
+      for session in sessions.values { session.resumeAfterSleep() }
+      scheduleChecks()
+    }
+
+    private func scheduleChecks() {
+      pathCheck?.cancel()
+      guard !sleeping, networkAvailable else { return }
+      pathCheck = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        guard let self, !self.sleeping, self.networkAvailable else { return }
+        for session in self.sessions.values
+        where !session.connectionOptions.bastionMode && !session.connectionOptions.filesOnly {
+          session.checkTransport()
+        }
+      }
+    }
+
+    func allowsReconnect(_ session: TerminalSession) -> Bool {
+      guard !session.isConnectionTest, let id = session.sourceHostID,
+        let library, let host = library.host(id), host.credentialRef != nil,
+        host.target.hasSameIdentity(as: session.target),
+        host.authMethod.needsCredential,
+        library.connectionOptions(for: id) == session.connectionOptions,
+        !session.connectionOptions.bastionMode, !session.connectionOptions.allowInteractive,
+        session.connectionOptions.jumpHostID == nil
+      else { return false }
+      return (try? trustStore.fingerprint(host: session.target.host, port: session.target.port))
+        != nil
+    }
+
+    private func canRetry(_ session: TerminalSession) -> Bool {
+      !Task.isCancelled && session.autoReconnect && selectedSession === session && !isBackgrounded
+        && openingHostID == nil && !showNewHost && !showQuickConnect && !showGroupEditor
+        && trustPrompt == nil && authenticationPrompt == nil
+    }
+
+    private var workspaceIsActive: Bool {
+      guard let workspaceWindow else { return false }
+      return NSApplication.shared.isActive && workspaceWindow.isKeyWindow
+        && workspaceWindow.attachedSheet == nil
+    }
+
+    private func scheduleReconnect(_ session: TerminalSession) {
+      guard session.endReason == .failure, session.failure == .connectionLost,
+        session.connectMilliseconds != nil, session.localErrorKey == nil,
+        let id = session.sourceHostID, canRetry(session), allowsReconnect(session),
+        let library, let host = library.host(id),
+        let fingerprint = try? trustStore.fingerprint(
+          host: host.hostname, port: session.target.port)
+      else {
+        session.cancelReconnect()
+        return
+      }
+      let revision = host.syncRevision
+      let reference = host.credentialRef
+      session.waitingToReconnect = true
+      session.reconnectTask = Task { [weak self, weak session] in
+        guard let self, let session else { return }
+        defer {
+          session.waitingToReconnect = false
+          session.reconnectCountdown = nil
+          session.reconnectTask = nil
+          session.autoReconnect = false
+        }
+        let deadline = SuspendingClock.now.advanced(by: .seconds(65))
+        var remaining = 5
+        while remaining > 0 || self.sleeping || !self.networkAvailable || !self.workspaceIsActive {
+          guard self.canRetry(session) else { return }
+          guard SuspendingClock.now < deadline else {
+            session.reconnectIssue = "ssh.recovery.manual"
+            return
+          }
+          let ready = !self.sleeping && self.networkAvailable && self.workspaceIsActive
+          session.reconnectCountdown = ready ? remaining : nil
+          do { try await Task.sleep(for: .seconds(1)) } catch { return }
+          remaining =
+            ready && !self.sleeping && self.networkAvailable && self.workspaceIsActive
+            ? remaining - 1 : 5
+        }
+        guard self.canRetry(session), self.workspaceIsActive, !self.sleeping else { return }
+        guard SuspendingClock.now < deadline else {
+          session.reconnectIssue = "ssh.recovery.manual"
+          return
+        }
+        session.reconnectCountdown = 0
+        guard self.networkAvailable, !library.isBusy, self.allowsReconnect(session),
+          let saved = library.host(id), saved.syncRevision == revision,
+          saved.credentialRef == reference,
+          let credential = try? await library.credential(for: saved, allowsUserInteraction: false),
+          self.canRetry(session), !self.sleeping, self.workspaceIsActive, self.networkAvailable,
+          !library.isBusy,
+          library.host(id)?.syncRevision == revision, library.host(id)?.credentialRef == reference,
+          self.allowsReconnect(session),
+          (try? self.trustStore.fingerprint(host: saved.hostname, port: session.target.port))
+            == fingerprint, SuspendingClock.now < deadline
+        else {
+          if self.canRetry(session) { session.reconnectIssue = "ssh.recovery.manual" }
+          return
+        }
+        // Keep the old terminal and transfer results available for inspection.
+        session.autoReconnect = false
+        session.reconnectTask = nil
+        self.addTerminal()
+        self.selectedHostID = id
+        self.connect(
+          target: session.target, authentication: credential.request,
+          sourceHostID: id, options: session.connectionOptions)
+      }
+    }
+  #endif
+
   func requestReconnect() {
     guard openingHostID == nil, !isBackgrounded, !showNewHost,
       selectedSession?.isActive != true
     else { return }
+    #if os(macOS)
+      selectedSession?.cancelReconnect()
+      selectedSession?.reconnectIssue = nil
+    #endif
     if let selectedHostID, selectedSession == nil {
       Task { await connectSavedHost(selectedHostID) }
       return
@@ -379,6 +685,24 @@ public final class WorkspaceState {
 
   func session(for tab: UUID) -> TerminalSession? { sessions[tab] }
 
+  #if os(macOS)
+    // A saved host may be open in several tabs, even after its endpoint was edited.
+    func connectedHostIDs(in hosts: [StoredHost]) -> Set<UUID> {
+      var targets: [UUID: [ConnectionTarget]] = [:]
+      for session in sessions.values where session.isConnected {
+        guard let id = session.sourceHostID else { continue }
+        targets[id, default: []].append(session.target)
+      }
+      guard !targets.isEmpty else { return [] }
+      return Set(
+        hosts.compactMap { host -> UUID? in
+          guard let candidates = targets[host.id] else { return nil }
+          let target = host.target
+          return candidates.contains { $0.hasSameIdentity(as: target) } ? host.id : nil
+        })
+    }
+  #endif
+
   func isConnected(_ host: StoredHost) -> Bool {
     sessions.values.contains {
       $0.sourceHostID == host.id && $0.target.hasSameIdentity(as: host.target) && $0.isConnected
@@ -406,6 +730,7 @@ public final class WorkspaceState {
   }
 
   func finishHostEditing() {
+    newHostGroupID = nil
     editingHostID = nil
     reconnectTarget = nil
     reconnectOptions = nil
@@ -592,6 +917,7 @@ public final class WorkspaceState {
       guard let jumpAuth = try await library.authentication(for: host) else {
         throw HostLibraryError.jumpCredential
       }
+      try Task.checkCancellation()
       var jumpOptions = library.connectionOptions(for: jumpID)
       jumpOptions.filesOnly = true
       let parent = TerminalSession(id: UUID(), target: host.target, connectionOptions: jumpOptions)

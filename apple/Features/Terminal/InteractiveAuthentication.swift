@@ -27,7 +27,8 @@ struct InteractiveAuthenticationSheet: View {
             verbatim:
               "\(challenge.target.username)@\(challenge.target.host):\(challenge.target.port)"
           )
-          .font(.headline).textSelection(.enabled)
+          .font(.system(.body, design: .monospaced).weight(.medium))
+          .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           Copy("ssh.interactive.notice").foregroundStyle(.secondary)
           if !challenge.name.isEmpty { Text(verbatim: challenge.name) }
           if !challenge.instructions.isEmpty { Text(verbatim: challenge.instructions) }
@@ -36,10 +37,16 @@ struct InteractiveAuthenticationSheet: View {
           if index < responses.count {
             let binding = Binding(
               get: { responses[index] }, set: { responses[index] = String($0.prefix(2048)) })
-            if prompt.echo {
-              TextField(text: binding) { Text(verbatim: prompt.prompt) }.autocorrectionDisabled()
-            } else {
-              SecureField(text: binding) { Text(verbatim: prompt.prompt) }
+            VStack(alignment: .leading, spacing: 6) {
+              Text(verbatim: prompt.prompt)
+                .font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+              if prompt.echo {
+                TextField(text: binding) { Text(verbatim: prompt.prompt) }.autocorrectionDisabled()
+                  .labelsHidden()
+              } else {
+                SecureField(text: binding) { Text(verbatim: prompt.prompt) }.labelsHidden()
+              }
             }
           }
         }
@@ -61,7 +68,7 @@ struct InteractiveAuthenticationSheet: View {
     .onDisappear { responses.removeAll() }
     .interactiveDismissDisabled()
     #if os(macOS)
-      .frame(width: 600, height: 440)
+      .frame(minWidth: 500, idealWidth: 580, minHeight: 320, idealHeight: 440)
     #endif
   }
   private func submit(_ answers: [String]?) {

@@ -19,6 +19,31 @@ struct SymbolLabel: View {
   }
 }
 
+struct HostEnvironmentLabel: View {
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(AppPreferences.self) private var preferences
+  let badge: HostEnvironmentBadge
+  var compact = false
+
+  var body: some View {
+    let tint = badge.tintColor(in: scheme)
+    let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+    Copy(compact ? badge.shortKey : badge.titleKey)
+      .font(.system(size: 11, weight: .semibold))
+      .foregroundStyle(tint)
+      .lineLimit(1)
+      .padding(.horizontal, compact ? 5 : 7)
+      .padding(.vertical, 2)
+      .background(tint.opacity(contrast == .increased ? 0.05 : 0.10), in: shape)
+      .overlay {
+        shape.strokeBorder(tint.opacity(contrast == .increased ? 0.8 : 0.22), lineWidth: 1)
+      }
+      .accessibilityLabel(preferences.text(badge.titleKey))
+      .help(preferences.text(badge.titleKey))
+  }
+}
+
 struct EmptyPanel: View {
   let symbol: String
   let title: String
@@ -26,21 +51,76 @@ struct EmptyPanel: View {
   var compact = false
 
   var body: some View {
-    VStack(spacing: compact ? 10 : 16) {
-      Image(systemName: symbol)
-        .font(.system(size: compact ? 24 : 40, weight: .light))
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      Copy(title).font(compact ? .headline : .title2.weight(.semibold))
-      Copy(detail)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: 350)
+    ViewThatFits(in: .vertical) {
+      VStack(spacing: compact ? 8 : 12) {
+        Image(systemName: symbol)
+          .font(.system(size: compact ? 24 : 36, weight: .regular))
+          .foregroundStyle(.secondary)
+          .accessibilityHidden(true)
+        message
+      }
+      .padding(.vertical, compact ? 12 : 24)
+      .fixedSize(horizontal: false, vertical: true)
+      message.fixedSize(horizontal: false, vertical: true)
+      ScrollView { message.frame(maxWidth: .infinity) }
     }
-    .padding(compact ? 20 : 32)
+    .multilineTextAlignment(.center)
+    .padding(.horizontal, compact ? 12 : 20)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private var message: some View {
+    VStack(spacing: 5) {
+      Copy(title).font(compact ? .headline : .title2.weight(.semibold))
+      Copy(detail).font(.callout).foregroundStyle(.secondary)
+    }
+    .frame(maxWidth: 360)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+struct ShortcutHint: View {
+  @Environment(\.colorSchemeContrast) private var contrast
+  let keys: String
+  var ink: Color = .primary
+
+  var body: some View {
+    Text(verbatim: keys)
+      .font(.system(size: 11, weight: .medium, design: .rounded))
+      .lineLimit(1)
+      .padding(.horizontal, 5)
+      .padding(.vertical, 2)
+      .background(ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+      .overlay {
+        RoundedRectangle(cornerRadius: 4)
+          .strokeBorder(ink.opacity(contrast == .increased ? 0.65 : 0.16), lineWidth: 0.75)
+          .allowsHitTesting(false)
+      }
+      .fixedSize()
+  }
+}
+
+struct WorkspaceSearchField: ViewModifier {
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  var focused: Bool
+
+  func body(content: Content) -> some View {
+    let palette = WorkspacePalette(scheme: scheme)
+    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+    return
+      content
+      .padding(.horizontal, 9)
+      .frame(minHeight: 28)
+      .background(focused ? palette.activeTab : palette.raised, in: shape)
+      .overlay {
+        shape.strokeBorder(
+          focused
+            ? palette.accentForeground
+            : (contrast == .increased ? palette.terminalSecondary : palette.activeTabBorder),
+          lineWidth: focused ? 1.5 : 1
+        ).allowsHitTesting(false)
+      }
   }
 }
 
@@ -48,7 +128,7 @@ struct IconButton: View {
   @Environment(AppPreferences.self) private var preferences
   let key: String
   let symbol: String
-  var macSize: CGFloat = 24
+  var macSize: CGFloat = 26
   let action: () -> Void
   private var targetSize: CGFloat {
     #if os(macOS)
@@ -59,9 +139,136 @@ struct IconButton: View {
   }
   var body: some View {
     Button(action: action) {
-      Image(systemName: symbol).frame(width: targetSize, height: targetSize)
+      Image(systemName: symbol)
+        .frame(width: targetSize, height: targetSize)
+        .contentShape(Rectangle())
     }
     .accessibilityLabel(preferences.text(key))
     .help(preferences.text(key))
+  }
+}
+
+#if os(macOS)
+  struct SidebarHighlight: ViewModifier {
+    var selected = false
+    var pressed = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovered = false
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+      let palette = WorkspacePalette(scheme: scheme)
+      let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+      let outlined = selected || (hovered && isEnabled && contrast == .increased)
+      content
+        .background(selected ? palette.selection : Color.clear, in: shape)
+        .overlay {
+          if isEnabled && (pressed || hovered) {
+            shape.fill(pressed ? palette.accentForeground.opacity(0.16) : palette.hover)
+              .allowsHitTesting(false)
+          }
+          if outlined {
+            shape.strokeBorder(
+              palette.accentForeground.opacity(contrast == .increased ? 0.95 : 0.36),
+              lineWidth: 1
+            ).allowsHitTesting(false)
+          }
+        }
+        .opacity(isEnabled ? 1 : (contrast == .increased ? 0.65 : 0.48))
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+    }
+  }
+
+  struct SidebarButtonStyle: ButtonStyle {
+    var selected = false
+
+    func makeBody(configuration: Configuration) -> some View {
+      configuration.label
+        .modifier(SidebarHighlight(selected: selected, pressed: configuration.isPressed))
+    }
+  }
+#endif
+
+struct PanelNotice: View {
+  @Environment(AppPreferences.self) private var preferences
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  let key: String
+  var retry: (() -> Void)? = nil
+  var close: (() -> Void)? = nil
+
+  var body: some View {
+    let warning = WorkspacePalette(scheme: scheme).warning
+    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+    HStack(alignment: .center, spacing: 7) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .foregroundStyle(warning).accessibilityHidden(true)
+      Copy(key).font(.callout).foregroundStyle(.primary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if let retry {
+        Button(preferences.text("action.retry"), action: retry)
+          .controlSize(.small).fixedSize()
+      }
+      if let close {
+        IconButton(key: "action.close", symbol: "xmark", macSize: 22, action: close)
+          .font(.caption.weight(.medium))
+          #if os(macOS)
+            .buttonStyle(SidebarButtonStyle())
+          #else
+            .buttonStyle(.plain)
+          #endif
+      }
+    }
+    .padding(.horizontal, 9).padding(.vertical, 6)
+    .background(warning.opacity(0.08), in: shape)
+    .overlay {
+      shape.strokeBorder(warning.opacity(contrast == .increased ? 0.8 : 0.22), lineWidth: 1)
+        .allowsHitTesting(false)
+    }
+  }
+}
+
+struct FilterEmptyState: View {
+  @Environment(AppPreferences.self) private var preferences
+  let message: String
+  var actionKey = "hosts.resetFilter"
+  let reset: () -> Void
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 9) {
+        label
+        resetButton
+      }.fixedSize()
+      VStack(spacing: 5) {
+        label
+        resetButton
+      }.multilineTextAlignment(.center)
+    }
+    .padding(.horizontal, 10)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private var label: some View {
+    SymbolLabel(key: message, symbol: "line.3.horizontal.decrease.circle")
+      .font(.callout).foregroundStyle(.secondary)
+  }
+  private var resetButton: some View {
+    Button(preferences.text(actionKey), action: reset).buttonStyle(.link).controlSize(.small)
+  }
+}
+
+struct PanelLoading: View {
+  let key: String
+  var body: some View {
+    HStack(spacing: 8) {
+      ProgressView().controlSize(.small).accessibilityHidden(true)
+      Copy(key).font(.callout).foregroundStyle(.secondary)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .accessibilityElement(children: .combine)
   }
 }

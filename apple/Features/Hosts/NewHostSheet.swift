@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct NewHostSheet: View {
+  @Environment(\.colorScheme) private var scheme
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
   @Environment(\.dismiss) private var dismiss
@@ -52,6 +53,7 @@ struct NewHostSheet: View {
   @State private var inlineTestStatus: InlineTestStatus = .idle
   @State private var inlineTestSession: TerminalSession?
   @State private var inlineTestTask: Task<Void, Never>?
+  @State private var inlineTestID: UUID?
   @State private var inlineHostKeyChallenge: HostKeyChallenge?
   @State private var inlineAuthChallenge: InteractiveChallenge?
   @State private var inlineAuthSession: TerminalSession?
@@ -67,7 +69,7 @@ struct NewHostSheet: View {
   init(
     host: StoredHost? = nil, target: ConnectionTarget? = nil, requireCredential: Bool = false,
     testOnly: Bool = false, persistenceAvailable: Bool = true,
-    connectionOptions: HostConnectionOptions? = nil
+    connectionOptions: HostConnectionOptions? = nil, initialGroupID: UUID? = nil
   ) {
     savedID = host?.id
     revision = host?.syncRevision
@@ -94,7 +96,9 @@ struct NewHostSheet: View {
         _showJumpServerHelper = State(initialValue: true)
       }
     }
-    _groupID = State(initialValue: host?.groupID)
+    let newGroup = host == nil && target == nil ? initialGroupID : nil
+    _groupID = State(initialValue: host?.groupID ?? newGroup)
+    _showOrganizationOptions = State(initialValue: newGroup != nil)
     _favorite = State(initialValue: host?.favorite ?? false)
     _notes = State(initialValue: host?.notes ?? "")
     _saveConfiguration = State(initialValue: persistenceAvailable && (host != nil || target == nil))
@@ -111,18 +115,37 @@ struct NewHostSheet: View {
     }
   }
 
-  private var draft: HostDraft? {
-    guard let port = UInt16(port), port > 0 else { return nil }
-    let normalizedHost =
-      hostname
-      .replacingOccurrences(of: "。", with: ".")
+  private var normalizedHost: String {
+    hostname.replacingOccurrences(of: "。", with: ".")
       .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  #if os(macOS)
+    // Only offer a fill action for an empty new configuration. Never replace an existing identity.
+    private var pastedEndpoint: QuickConnectSpec? {
+      guard savedID == nil, !testOnly, normalizedUsername.isEmpty,
+        port.isEmpty || port == "22", password.isEmpty, privateKey.isEmpty, passphrase.isEmpty,
+        agentSocket.isEmpty,
+        let spec = QuickConnectSpec.parse(normalizedHost),
+        !spec.username.contains(":"), !spec.isJumpServerFormat
+      else { return nil }
+      return spec
+    }
+  #endif
+
+  private var normalizedUsername: String {
+    username.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var draft: HostDraft? {
+    guard let port = UInt16(port), port > 0,
+      HostDraft.validHostname(normalizedHost), HostDraft.validUsername(normalizedUsername)
+    else { return nil }
     var value = HostDraft(
       displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
       hostname: normalizedHost, port: port,
-      username: username.trimmingCharacters(in: .whitespacesAndNewlines), authMethod: authentication
+      username: normalizedUsername, authMethod: authentication
     )
-    guard !value.hostname.isEmpty, !value.username.isEmpty else { return nil }
     value.id = savedID
     value.revision = revision
     value.groupID = groupID
@@ -179,15 +202,41 @@ struct NewHostSheet: View {
               }
             }
             .accessibilityIdentifier("connectionHost")
+          if !hostname.isEmpty && !HostDraft.validHostname(normalizedHost) {
+            #if os(macOS)
+              if let spec = pastedEndpoint {
+                HStack(spacing: 8) {
+                  Text(verbatim: "\(spec.username)@\(spec.host):\(spec.port)")
+                    .font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                  Spacer(minLength: 0)
+                  Button(preferences.text("host.fillEndpoint")) {
+                    username = spec.username
+                    hostname = spec.host
+                    port = String(spec.port)
+                  }.controlSize(.small)
+                }
+              } else {
+                fieldWarning("host.invalidAddress")
+              }
+            #else
+              fieldWarning("host.invalidAddress")
+            #endif
+          }
           TextField(preferences.text("host.port"), text: $port).accessibilityIdentifier(
             "connectionPort")
+          if (UInt16(port) ?? 0) == 0 {
+            fieldWarning("host.invalidPort")
+          }
           TextField(preferences.text("host.username"), text: $username).autocorrectionDisabled()
             .accessibilityIdentifier("connectionUsername")
+          if !username.isEmpty && !HostDraft.validUsername(normalizedUsername) {
+            fieldWarning("host.invalidUsername")
+          }
           Picker(preferences.text("host.environment"), selection: $environmentBadge) {
             Copy("host.env.none").tag(HostEnvironmentBadge?.none)
             ForEach(HostEnvironmentBadge.allCases) { badge in
               HStack(spacing: 6) {
-                Circle().fill(badge.tintColor).frame(width: 8, height: 8)
+                Circle().fill(badge.tintColor(in: scheme)).frame(width: 8, height: 8)
                 Copy(badge.titleKey)
               }
               .tag(Optional(badge))
@@ -348,7 +397,7 @@ struct NewHostSheet: View {
         }
         if isSaving { ProgressView(preferences.text("host.saving")) }
       }
-      .disabled(isSaving)
+      .disabled(isSaving || inlineTestStatus == .testing)
       .formStyle(.grouped)
       #if os(macOS)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -361,7 +410,18 @@ struct NewHostSheet: View {
                     : savedID == nil ? "action.newHost" : "host.edit")
               )
               .font(.headline)
-              Spacer()
+              .fixedSize(horizontal: true, vertical: false)
+              Spacer(minLength: 4)
+              if let environmentBadge {
+                HostEnvironmentLabel(badge: environmentBadge, compact: true)
+              }
+              if let draft {
+                Text(verbatim: "\(draft.username)@\(draft.hostname):\(draft.port)")
+                .font(.system(size: 11, design: .monospaced))
+                .lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(.secondary)
+                .help(Text(verbatim: "\(draft.username)@\(draft.hostname):\(draft.port)"))
+              }
               closeButton
             }
             .padding(.horizontal, 16)
@@ -381,11 +441,18 @@ struct NewHostSheet: View {
             Divider()
             HStack(spacing: 12) {
               if !testOnly {
-                testConnectionButton.buttonStyle(.bordered)
+                if inlineTestStatus == .testing {
+                  Button(preferences.text("host.cancelTest")) { cancelInlineTest() }
+                  .buttonStyle(.bordered)
+                } else {
+                  testConnectionButton.buttonStyle(.bordered)
+                }
               }
               Spacer()
               saveButton.buttonStyle(.bordered)
+              .disabled(inlineTestStatus == .testing)
               connectButton.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+              .disabled(inlineTestStatus == .testing)
             }.padding(16)
           }.background(.bar)
         }
@@ -415,6 +482,11 @@ struct NewHostSheet: View {
       #endif
     }
     .interactiveDismissDisabled(isSaving)
+    .onChange(of: draft?.target) { _, _ in invalidateTestResult() }
+    .onChange(of: draft?.connectionOptions) { _, _ in invalidateTestResult() }
+    .onChange(of: enteredCredential) { _, _ in invalidateTestResult() }
+    .onChange(of: agentSocket) { _, _ in invalidateTestResult() }
+    .onChange(of: agentDirectory) { _, _ in invalidateTestResult() }
     .task {
       if let savedID {
         tags = workspace.library?.tags(for: savedID).joined(separator: ", ") ?? ""
@@ -430,7 +502,7 @@ struct NewHostSheet: View {
       }
     }
     #if os(macOS)
-      .frame(width: 540, height: 680)
+      .frame(minWidth: 520, idealWidth: 560, minHeight: 440, idealHeight: 650)
     #endif
     .onDisappear {
       cancelInlineTest()
@@ -584,7 +656,20 @@ struct NewHostSheet: View {
     .disabled(!canConnect).accessibilityIdentifier("connectionConnect")
   }
 
+  private func fieldWarning(_ key: String) -> some View {
+    SymbolLabel(key: key, symbol: "exclamationmark.triangle")
+      .font(.callout)
+      .foregroundStyle(.red)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func invalidateTestResult() {
+    if inlineTestStatus != .idle { cancelInlineTest() }
+  }
+
   private func cancelInlineTest() {
+    inlineTestID = nil
+    inlineTestStatus = .idle
     inlineTestTask?.cancel()
     inlineTestTask = nil
     inlineTestSession?.close()
@@ -621,6 +706,8 @@ struct NewHostSheet: View {
     guard let draft else { return }
     cancelInlineTest()
     errorKey = nil
+    let testID = UUID()
+    inlineTestID = testID
     inlineTestStatus = .testing
     let started = ContinuousClock.now
     let currentSavedID = savedID
@@ -632,7 +719,14 @@ struct NewHostSheet: View {
     let options = draft.connectionOptions ?? HostConnectionOptions()
 
     inlineTestTask = Task {
+      defer {
+        if inlineTestID == testID {
+          inlineTestID = nil
+          inlineTestTask = nil
+        }
+      }
       do {
+        try Task.checkCancellation()
         var credential = entered
         if credential == nil, reuseCredential, let currentSavedID,
           let library = workspace.library, let host = library.host(currentSavedID)
@@ -644,6 +738,7 @@ struct NewHostSheet: View {
           }
           credential = try await library.credential(for: host)
         }
+        try Task.checkCancellation()
         guard let authentication = enteredAuth ?? credential?.request else {
           throw HostLibraryError.credential
         }
@@ -654,9 +749,11 @@ struct NewHostSheet: View {
           target: draft.target, authentication: authentication, sourceHostID: hostID,
           options: options, agentDirectory: currentAgentDirectory,
           onHostKey: { challenge in
+            guard inlineTestID == testID else { return }
             inlineHostKeyChallenge = challenge
           },
           onAuthentication: { authSession in
+            guard inlineTestID == testID else { return }
             if let challenge = authSession.authenticationChallenge {
               inlineAuthSession = authSession
               inlineAuthChallenge = challenge
@@ -848,12 +945,18 @@ struct HostKeySheet: View {
             Text(verbatim: challenge.algorithm)
           }
           Text(verbatim: challenge.fingerprint)
-            .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            .font(.system(.body, design: .monospaced).weight(.medium))
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 7))
             .accessibilityIdentifier("hostKeyFingerprint")
         } header: {
           Copy("ssh.trust.fingerprint")
         }
-        Section { Copy("ssh.trust.explanation") }
+        Section {
+          SymbolLabel(key: "ssh.trust.explanation", symbol: "shield")
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
       .formStyle(.grouped)
       .navigationTitle(preferences.text("ssh.trust.title"))
@@ -873,7 +976,7 @@ struct HostKeySheet: View {
     }
     .interactiveDismissDisabled()
     #if os(macOS)
-      .frame(width: 600, height: 400)
+      .frame(minWidth: 500, idealWidth: 580, minHeight: 340, idealHeight: 410)
     #endif
   }
 

@@ -132,6 +132,11 @@ struct BackupHostConfiguration: Codable, Equatable, Sendable {
   var tags: [String]? = nil
   var connectionOptions: HostConnectionOptions? = nil
 
+  func matchesEndpoint(_ host: String, port: Int, username: String) -> Bool {
+    self.port == port && self.username == username
+      && hostname.caseInsensitiveCompare(host) == .orderedSame
+  }
+
   @MainActor init(_ host: StoredHost) {
     displayName = host.displayName
     hostname = host.hostname

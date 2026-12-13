@@ -60,6 +60,10 @@ public final class AppPreferences {
   public var terminalColorPreset: TerminalColorPreset {
     didSet { defaults.set(terminalColorPreset.rawValue, forKey: "terminal.colorPreset") }
   }
+  static let monitorIntervals = [2, 5, 10, 30]
+  var monitorInterval: Int {
+    didSet { defaults.set(monitorInterval, forKey: "monitor.interval") }
+  }
   public var terminalCopyOnSelect: Bool {
     didSet { defaults.set(terminalCopyOnSelect, forKey: "terminal.copyOnSelect") }
   }
@@ -71,14 +75,40 @@ public final class AppPreferences {
       defaults.set(storedTerminalFontSize, forKey: "terminal.fontSize")
     }
   }
+  // Automatic layout changes never overwrite the user's panel choices.
+  var focusMode = false
+  var hasWorkspaceSession = false
+  var compactWorkspace = false
+  var compactHostRows: Bool {
+    didSet { defaults.set(compactHostRows, forKey: "hosts.compactRows") }
+  }
+  private var preferredSidebar: Bool
+  private var preferredInspector: Bool?
+  private var preferredFiles: Bool?
+
   public var sidebarVisible: Bool {
-    didSet { defaults.set(sidebarVisible, forKey: "layout.sidebarVisible") }
+    get { !focusMode && preferredSidebar }
+    set {
+      focusMode = false
+      preferredSidebar = newValue
+      defaults.set(newValue, forKey: "layout.sidebarVisible")
+    }
   }
   public var inspectorVisible: Bool {
-    didSet { defaults.set(inspectorVisible, forKey: "layout.inspectorVisible") }
+    get { !focusMode && (preferredInspector ?? (hasWorkspaceSession && !compactWorkspace)) }
+    set {
+      focusMode = false
+      preferredInspector = newValue
+      defaults.set(newValue, forKey: "layout.inspectorVisible")
+    }
   }
   public var filesVisible: Bool {
-    didSet { defaults.set(filesVisible, forKey: "layout.filesVisible") }
+    get { !focusMode && (preferredFiles ?? hasWorkspaceSession) }
+    set {
+      focusMode = false
+      preferredFiles = newValue
+      defaults.set(newValue, forKey: "layout.filesVisible")
+    }
   }
   public var sidebarWidth: Double {
     didSet { defaults.set(sidebarWidth, forKey: "layout.sidebarWidth") }
@@ -105,6 +135,9 @@ public final class AppPreferences {
 
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
+    compactHostRows = defaults.bool(forKey: "hosts.compactRows")
+    let interval = defaults.integer(forKey: "monitor.interval")
+    monitorInterval = Self.monitorIntervals.contains(interval) ? interval : 5
     remoteBookmarks = RemoteBookmarkStore(defaults: defaults)
     tunnelRules = TunnelRuleStore(defaults: defaults)
     language =
@@ -119,9 +152,9 @@ public final class AppPreferences {
     terminalCopyOnSelect = defaults.object(forKey: "terminal.copyOnSelect") as? Bool ?? false
     storedTerminalFontSize = Self.dimension(
       defaults.double(forKey: "terminal.fontSize"), fallback: 13, range: 10...24)
-    sidebarVisible = defaults.object(forKey: "layout.sidebarVisible") as? Bool ?? true
-    inspectorVisible = defaults.object(forKey: "layout.inspectorVisible") as? Bool ?? true
-    filesVisible = defaults.object(forKey: "layout.filesVisible") as? Bool ?? true
+    preferredSidebar = defaults.object(forKey: "layout.sidebarVisible") as? Bool ?? true
+    preferredInspector = defaults.object(forKey: "layout.inspectorVisible") as? Bool
+    preferredFiles = defaults.object(forKey: "layout.filesVisible") as? Bool
     sidebarWidth = Self.dimension(
       defaults.double(forKey: "layout.sidebarWidth"), fallback: 228, range: 200...340)
     inspectorWidth = Self.dimension(
@@ -162,8 +195,10 @@ public final class AppPreferences {
 
   public func resetLayout() {
     sidebarVisible = true
-    inspectorVisible = true
-    filesVisible = true
+    preferredInspector = nil
+    preferredFiles = nil
+    defaults.removeObject(forKey: "layout.inspectorVisible")
+    defaults.removeObject(forKey: "layout.filesVisible")
     sidebarWidth = 228
     inspectorWidth = 264
     filesHeight = 230

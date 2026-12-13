@@ -15,11 +15,25 @@ struct HostGroupSheet: View {
     _name = State(initialValue: group?.name ?? "")
   }
 
+  private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var duplicate: Bool {
+    workspace.library?.groups.contains {
+      $0.id != id && $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
+    } == true
+  }
+
   var body: some View {
     NavigationStack {
       Form {
         TextField(preferences.text("group.name"), text: $name).accessibilityIdentifier("groupName")
-        if let errorKey { Copy(errorKey).foregroundStyle(.red) }
+          .onChange(of: name) { _, _ in errorKey = nil }
+        if duplicate {
+          Copy(HostLibraryError.duplicateGroup.localizationKey).foregroundStyle(.red)
+        } else if trimmed.count > 64 {
+          Copy("group.tooLong").foregroundStyle(.red)
+        } else if let errorKey {
+          Copy(errorKey).foregroundStyle(.red)
+        }
       }
       .formStyle(.grouped)
       .navigationTitle(preferences.text(id == nil ? "group.new" : "group.rename"))
@@ -41,8 +55,10 @@ struct HostGroupSheet: View {
               errorKey =
                 (error as? HostLibraryError)?.localizationKey ?? "storage.error.unavailable"
             }
-          }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityIdentifier("groupSave")
+          }.disabled(
+            trimmed.isEmpty || trimmed.count > 64 || duplicate || workspace.library?.isBusy == true
+          )
+          .accessibilityIdentifier("groupSave")
         }
       }
     }

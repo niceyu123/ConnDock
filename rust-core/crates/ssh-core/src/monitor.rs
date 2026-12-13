@@ -13,12 +13,19 @@ printf '__CONNDOCK_STAT__\n'; cat /proc/stat || exit 73
 printf '__CONNDOCK_MEMORY__\n'; cat /proc/meminfo || exit 73
 printf '__CONNDOCK_NETWORK__\n'; cat /proc/net/dev || exit 73
 printf '__CONNDOCK_UPTIME__\n'; cat /proc/uptime || exit 73
+printf '__CONNDOCK_LOAD__\n'; cat /proc/loadavg 2>/dev/null
 printf '__CONNDOCK_DISK__\n'; df -Pk / || exit 73
+printf '__CONNDOCK_MOUNTS__\n'
+df -Plk 2>/dev/null | awk '/^\/dev\// && $6 != "/" && length($0) <= 512 && ++n <= 32 {print}'
 printf '__CONNDOCK_END__\n'
 "#;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinuxSample {
+    pub logical_cpus: u32,
+    pub load_average: Option<[f64; 3]>,
+    pub swap: Option<(u64, u64)>,
+    pub mounts: Vec<MountUsage>,
     pub system: String,
     pub uptime_seconds: f64,
     pub memory_total: u64,
@@ -32,7 +39,20 @@ pub struct LinuxSample {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct MountUsage {
+    pub path: String,
+    pub total: u64,
+    pub used: u64,
+    pub percent: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct LinuxMetrics {
+    pub interface_rates: BTreeMap<String, (f64, f64)>,
+    pub logical_cpus: u32,
+    pub load_average: Option<[f64; 3]>,
+    pub swap: Option<(u64, u64)>,
+    pub mounts: Vec<MountUsage>,
     pub system: String,
     pub uptime_seconds: f64,
     pub cpu_percent: Option<f64>,
@@ -111,9 +131,7 @@ impl LinuxMonitor {
                         Some(_) => return Err(RemoteError::RemoteFailure),
                         None => return Err(RemoteError::ConnectionLost),
                     }
-                    let text =
-                        std::str::from_utf8(&output).map_err(|_| RemoteError::MalformedData)?;
-                    let current = parse_linux_sample(text)?;
+                    let current = parse_output(&output)?;
                     let now = Instant::now();
                     let metrics =
                         current.metrics(previous.as_ref().map(|(time, sample)| {
@@ -127,6 +145,31 @@ impl LinuxMonitor {
         })
         .await
     }
+}
+
+// Linux mount paths need not be UTF-8. Drop only malformed optional rows;
+// keep strict decoding for the mandatory metrics and framing.
+fn parse_output(output: &[u8]) -> Result<LinuxSample, RemoteError> {
+    if let Ok(text) = std::str::from_utf8(output) {
+        return parse_linux_sample(text);
+    }
+    let mut mounts = false;
+    let mut cleaned = String::with_capacity(output.len());
+    for line in output.split_inclusive(|byte| *byte == b'\n') {
+        match std::str::from_utf8(line) {
+            Ok(text) => {
+                match text.trim_end() {
+                    "__CONNDOCK_MOUNTS__" => mounts = true,
+                    "__CONNDOCK_END__" => mounts = false,
+                    _ => {}
+                }
+                cleaned.push_str(text);
+            }
+            Err(_) if mounts => continue,
+            Err(_) => return Err(RemoteError::MalformedData),
+        }
+    }
+    parse_linux_sample(&cleaned)
 }
 
 pub fn parse_linux_sample(input: &str) -> Result<LinuxSample, RemoteError> {
@@ -151,7 +194,7 @@ pub fn parse_linux_sample(input: &str) -> Result<LinuxSample, RemoteError> {
     };
     let mut sections = Vec::with_capacity(6);
     for label in &labels[1..] {
-        let marker = format!("__CONNDOCK_{label}__\n");
+        let marker = format!("\n__CONNDOCK_{label}__\n");
         let (value, rest) = remainder
             .split_once(&marker)
             .ok_or(RemoteError::MalformedData)?;
@@ -203,6 +246,33 @@ pub fn parse_linux_sample(input: &str) -> Result<LinuxSample, RemoteError> {
     if memory_total == 0 || memory_available > memory_total {
         return Err(RemoteError::MalformedData);
     }
+    let logical_cpus = sections[1]
+        .lines()
+        .filter_map(|line| {
+            line.split_whitespace()
+                .next()?
+                .strip_prefix("cpu")?
+                .parse::<u32>()
+                .ok()
+        })
+        .count() as u32;
+    let swap = memory
+        .get("SwapTotal")
+        .zip(memory.get("SwapFree"))
+        .and_then(|(&total, &free)| Some((total, total.checked_sub(free)?)));
+    let load_average = sections[4]
+        .split_once("__CONNDOCK_LOAD__\n")
+        .and_then(|(_, load)| {
+            let mut values = load.split_whitespace();
+            let mut next = || {
+                values
+                    .next()?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+            };
+            Some([next()?, next()?, next()?])
+        });
     let uptime_seconds = sections[4]
         .split_whitespace()
         .next()
@@ -212,7 +282,12 @@ pub fn parse_linux_sample(input: &str) -> Result<LinuxSample, RemoteError> {
     if !uptime_seconds.is_finite() || uptime_seconds < 0.0 {
         return Err(RemoteError::MalformedData);
     }
-    let disk = sections[5]
+    let (root, extra) = sections[5]
+        .split_once("__CONNDOCK_MOUNTS__")
+        .unwrap_or((sections[5], ""));
+    let mounts = extra.lines().filter_map(parse_mount).take(32).collect();
+    let disk = root
+        .trim()
         .lines()
         .last()
         .ok_or(RemoteError::MalformedData)?
@@ -266,6 +341,10 @@ pub fn parse_linux_sample(input: &str) -> Result<LinuxSample, RemoteError> {
         }
     }
     Ok(LinuxSample {
+        logical_cpus,
+        load_average,
+        swap,
+        mounts,
         system: sections[0].to_owned(),
         uptime_seconds,
         memory_total,
@@ -279,6 +358,32 @@ pub fn parse_linux_sample(input: &str) -> Result<LinuxSample, RemoteError> {
     })
 }
 
+fn parse_mount(line: &str) -> Option<MountUsage> {
+    let mut fields = line.split_whitespace();
+    fields.next()?.strip_prefix("/dev/")?;
+    let total = fields.next()?.parse::<u64>().ok()?.checked_mul(1024)?;
+    let used = fields.next()?.parse::<u64>().ok()?.checked_mul(1024)?;
+    fields.next()?;
+    let percent = fields.next()?.strip_suffix('%')?.parse::<u64>().ok()?;
+    let path = line.split_once('%')?.1.trim();
+    if total == 0
+        || used > total
+        || percent > 100
+        || !path.starts_with('/')
+        || path == "/"
+        || path.len() > 512
+        || path.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(MountUsage {
+        path: path.to_owned(),
+        total,
+        used,
+        percent,
+    })
+}
+
 fn number(text: &str) -> Result<u64, RemoteError> {
     text.parse().map_err(|_| RemoteError::MalformedData)
 }
@@ -286,6 +391,11 @@ fn number(text: &str) -> Result<u64, RemoteError> {
 impl LinuxSample {
     pub fn metrics(&self, previous: Option<(&Self, f64)>) -> LinuxMetrics {
         let mut metrics = LinuxMetrics {
+            logical_cpus: self.logical_cpus,
+            load_average: self.load_average,
+            swap: self.swap,
+            mounts: self.mounts.clone(),
+            interface_rates: BTreeMap::new(),
             system: self.system.clone(),
             uptime_seconds: self.uptime_seconds,
             cpu_percent: None,
@@ -319,6 +429,9 @@ impl LinuxSample {
                 if let Some((old_rx, old_tx)) = before.interfaces.get(name)
                     && let (Some(rx), Some(tx)) = (rx.checked_sub(*old_rx), tx.checked_sub(*old_tx))
                 {
+                    metrics
+                        .interface_rates
+                        .insert(name.clone(), (rx as f64 / seconds, tx as f64 / seconds));
                     network.push((rx, tx));
                 }
             }

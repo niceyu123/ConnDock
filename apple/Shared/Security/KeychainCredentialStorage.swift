@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import SSHCoreBridge
 import Security
 
@@ -83,7 +84,9 @@ actor KeychainCredentialStorage: CredentialStorage {
   private func read(reference: String, allowInteraction: Bool) throws -> SavedCredential? {
     var attributes = query(reference)
     if !allowInteraction {
-      attributes[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+      let context = LAContext()
+      context.interactionNotAllowed = true
+      attributes[kSecUseAuthenticationContext as String] = context
     }
     attributes[kSecReturnData as String] = true
     attributes[kSecMatchLimit as String] = kSecMatchLimitOne

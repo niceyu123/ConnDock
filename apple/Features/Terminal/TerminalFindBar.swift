@@ -9,6 +9,7 @@ struct TerminalFindBar: View {
   @State private var query = ""
   @State private var searchedQuery: String?
   @State private var hasMatch = false
+  @State private var matchPosition = ""
   @FocusState private var isFocused: Bool
 
   var body: some View {
@@ -30,9 +31,18 @@ struct TerminalFindBar: View {
           find(forward: false)
           return .handled
         }
+      #if os(macOS)
+        if !query.isEmpty {
+          IconButton(key: "hosts.clearSearch", symbol: "xmark.circle.fill", macSize: 20) {
+            query = ""
+            isFocused = true
+          }.foregroundStyle(.secondary)
+        }
+      #endif
       if !query.isEmpty, searchedQuery == query {
-        Copy(hasMatch ? "terminal.find.match" : "terminal.find.noMatch")
-          .font(.caption2).foregroundStyle(.secondary)
+        Text(verbatim: hasMatch ? matchPosition : preferences.text("terminal.find.noMatch"))
+          .monospacedDigit().lineLimit(1).fixedSize()
+          .font(.caption).foregroundStyle(hasMatch ? Color.secondary : Color.orange)
           .accessibilityIdentifier("terminalFindStatus")
       }
       IconButton(key: "terminal.find.previous", symbol: "chevron.up") { find(forward: false) }
@@ -42,7 +52,12 @@ struct TerminalFindBar: View {
       IconButton(key: "terminal.find.close", symbol: "xmark", action: close)
         .accessibilityIdentifier("terminalFindClose")
     }
-    .font(.callout).buttonStyle(.plain)
+    .font(.callout)
+    #if os(macOS)
+      .buttonStyle(SidebarButtonStyle())
+    #else
+      .buttonStyle(.plain)
+    #endif
     .padding(.horizontal, 8).padding(.vertical, 4)
     .task(id: request) {
       await Task.yield()
@@ -64,6 +79,20 @@ struct TerminalFindBar: View {
   private func find(forward: Bool) {
     guard !query.isEmpty else { return }
     hasMatch = forward ? terminal.findNext(query) : terminal.findPrevious(query)
+    if hasMatch {
+      #if os(macOS)
+        // Probe one extra result so exactly 1,000 matches still have an exact count.
+        let summary = terminal.searchMatchSummary(query, limit: 1001)
+        let count = summary.total > 1000 ? "1000+" : String(summary.total)
+        if summary.index > 0 && summary.index <= 1000 {
+          matchPosition = "\(summary.index) / \(count)"
+        } else {
+          matchPosition = summary.total > 1000 ? count : preferences.text("terminal.find.match")
+        }
+      #else
+        matchPosition = preferences.text("terminal.find.match")
+      #endif
+    }
     searchedQuery = query
   }
 

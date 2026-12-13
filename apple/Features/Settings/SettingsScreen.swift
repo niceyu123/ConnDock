@@ -6,7 +6,7 @@ import SwiftUI
 #endif
 
 private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
-  case general, appearance, terminal, security, mcp, about
+  case general, appearance, terminal, shortcuts, security, mcp, about
   var id: String { rawValue }
   var titleKey: String { "settings.\(rawValue)" }
   var symbol: String {
@@ -14,16 +14,46 @@ private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
     case .general: "gearshape"
     case .appearance: "circle.lefthalf.filled"
     case .terminal: "terminal"
+    case .shortcuts: "keyboard"
     case .security: "lock.shield"
     case .mcp: "point.3.connected.trianglepath.dotted"
     case .about: "info.circle"
     }
   }
+  var searchKeys: [String] {
+    switch self {
+    case .general:
+      [
+        "settings.language", "settings.downloadLocation", "backup.title", "backup.export",
+        "backup.import", "sftp.followTerminal", "settings.sessionTools", "settings.monitorInterval",
+      ]
+    case .appearance:
+      [
+        "settings.mode", "layout.title", "layout.sidebar", "layout.inspector", "layout.files",
+        "layout.reset", "hosts.compactRows", "sftp.showTree", "settings.panelSizes",
+        "settings.treeWidth",
+      ] + AppAppearance.allCases.map(\.titleKey)
+    case .terminal:
+      [
+        "settings.terminalFont", "settings.terminalFontSize", "settings.terminalColors",
+        "settings.terminalPalette", "settings.copyOnSelect",
+      ] + TerminalColorPreset.allCases.map(\.titleKey)
+    case .shortcuts: ["settings.focusMode", "terminal.find.title", "terminal.tab.list"]
+    case .security:
+      [
+        "settings.credentials", "settings.recording", "privacy.title", "privacy.telemetry",
+        "settings.keychainLocal",
+      ]
+    case .mcp: ["mcp.audit", "mcp.commandPolicy", "privacy.mcpDetail"]
+    case .about: ["settings.release", "settings.buildType", "settings.rustBridge"]
+    }
+  }
+
   static var available: [Self] {
     #if os(macOS)
       allCases
     #else
-      allCases.filter { $0 != .mcp }
+      allCases.filter { $0 != .mcp && $0 != .shortcuts }
     #endif
   }
 }
@@ -34,6 +64,11 @@ public struct SettingsScreen: View {
   @State private var selection: SettingsCategory = .general
   @State private var path: [SettingsCategory] = []
   @State private var coreVersion: String?
+  @State private var folderError = false
+  @State private var categoryQuery = ""
+  @State private var shortcutQuery = ""
+  @State private var showSizes = false
+  @State private var confirmLayoutReset = false
   private let onClose: (() -> Void)?
 
   public init(onClose: (() -> Void)? = nil) { self.onClose = onClose }
@@ -64,6 +99,15 @@ public struct SettingsScreen: View {
     .tint(WorkspacePalette(scheme: scheme).accent)
   }
 
+  private var matchingCategories: [SettingsCategory] {
+    let terms = categoryQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+    guard !terms.isEmpty else { return SettingsCategory.available }
+    return SettingsCategory.available.filter { category in
+      let names = ([category.titleKey] + category.searchKeys).map { preferences.text($0) }
+      return terms.allSatisfy { term in names.contains { $0.localizedStandardContains(term) } }
+    }
+  }
+
   private var splitSettings: some View {
     let palette = WorkspacePalette(scheme: scheme)
     return HStack(spacing: 0) {
@@ -72,16 +116,28 @@ public struct SettingsScreen: View {
           .font(.system(size: 15, weight: .semibold))
           .padding(.horizontal, 10)
           .padding(.top, 8)
+        #if os(macOS)
+          SettingsSearchField(key: "settings.findCategory", query: $categoryQuery) {
+            if let first = matchingCategories.first {
+              selection = first
+              categoryQuery = ""
+            }
+          }
+        #endif
         VStack(spacing: 2) {
-          ForEach(SettingsCategory.available) { category in
+          if matchingCategories.isEmpty {
+            Copy("settings.noMatches").font(.callout).foregroundStyle(.secondary)
+          }
+          ForEach(matchingCategories) { category in
             let selected = selection == category
             Button {
               selection = category
+              categoryQuery = ""
             } label: {
               HStack(spacing: 9) {
                 Image(systemName: category.symbol)
                   .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                  .foregroundStyle(selected ? .primary : .secondary)
+                  .foregroundStyle(selected ? palette.accentForeground : Color.secondary)
                   .frame(width: 18)
                   .accessibilityHidden(true)
                 Copy(category.titleKey)
@@ -92,11 +148,14 @@ public struct SettingsScreen: View {
               .padding(.horizontal, 10)
               .padding(.vertical, 8)
               .contentShape(Rectangle())
-              .background(
-                selected ? palette.selection : .clear,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .buttonStyle(.plain)
+            #if os(macOS)
+              .buttonStyle(SidebarButtonStyle(selected: selected))
+            #else
+              .buttonStyle(.plain)
+              .background(
+                selected ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 6))
+            #endif
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("settingsCategory.\(category.rawValue)")
           }
@@ -176,12 +235,19 @@ public struct SettingsScreen: View {
           .padding(.top, 22)
           .padding(.bottom, 6)
       }
+      #if os(macOS)
+        if category == .shortcuts {
+          SettingsSearchField(key: "settings.findShortcut", query: $shortcutQuery)
+            .padding(.horizontal, 22).padding(.top, 6)
+        }
+      #endif
       Form {
         settingsRows(category)
           .listRowBackground(palette.raised.opacity(scheme == .dark ? 0.72 : 0.55))
       }
       .formStyle(.grouped)
       .scrollContentBackground(.hidden)
+      .id(category)
     }
     .background(palette.canvas)
     .task(id: category) {
@@ -215,11 +281,13 @@ public struct SettingsScreen: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
+                .help(Text(verbatim: preferences.effectiveDownloadDirectoryDisplayPath))
             }
             Spacer(minLength: 8)
             if preferences.hasCustomDownloadDirectory {
               Button(preferences.text("settings.resetDefault")) {
                 preferences.resetDownloadDirectory()
+                folderError = false
               }
               .buttonStyle(.bordered)
               .controlSize(.small)
@@ -233,20 +301,86 @@ public struct SettingsScreen: View {
             .accessibilityIdentifier("settings.chooseDownloadFolder")
           }
         } footer: {
-          Copy("settings.downloadLocationDetail")
+          VStack(alignment: .leading, spacing: 4) {
+            if folderError {
+              SymbolLabel(key: "settings.folderError", symbol: "exclamationmark.triangle")
+                .foregroundStyle(.red)
+            }
+            Copy("settings.downloadLocationDetail")
+          }
         }
       #endif
       ConfigurationBackupSection()
+      #if os(macOS)
+        Section {
+          Toggle(
+            preferences.text("sftp.followTerminal"), isOn: $preferences.followTerminalDirectory)
+          Picker(
+            preferences.text("settings.monitorInterval"), selection: $preferences.monitorInterval
+          ) {
+            ForEach(AppPreferences.monitorIntervals, id: \.self) { seconds in
+              Text(verbatim: String(format: preferences.text("monitor.seconds"), Int32(seconds)))
+                .tag(seconds)
+            }
+          }
+        } header: {
+          Copy("settings.sessionTools")
+        }
+      #endif
     case .appearance:
       Section {
-        Picker(preferences.text("settings.mode"), selection: $preferences.appearance) {
-          ForEach(AppAppearance.allCases) { mode in Copy(mode.titleKey).tag(mode) }
-        }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("appearancePicker")
+        #if os(macOS)
+          HStack(spacing: 14) {
+            ForEach(AppAppearance.allCases) { mode in
+              appearanceChoice(mode)
+            }
+          }
+          .padding(.vertical, 6)
+          .accessibilityElement(children: .contain)
+          .accessibilityLabel(preferences.text("settings.mode"))
+          .accessibilityIdentifier("appearancePicker")
+        #else
+          Picker(preferences.text("settings.mode"), selection: $preferences.appearance) {
+            ForEach(AppAppearance.allCases) { mode in Copy(mode.titleKey).tag(mode) }
+          }
+          .pickerStyle(.segmented)
+          .accessibilityIdentifier("appearancePicker")
+        #endif
       } footer: {
         Copy("settings.appearanceDetail")
       }
+      #if os(macOS)
+        Section {
+          Toggle(preferences.text("layout.sidebar"), isOn: $preferences.sidebarVisible)
+          Toggle(preferences.text("layout.inspector"), isOn: $preferences.inspectorVisible)
+          Toggle(preferences.text("layout.files"), isOn: $preferences.filesVisible)
+          Toggle(preferences.text("sftp.showTree"), isOn: $preferences.sftpTreeVisible)
+          Toggle(preferences.text("hosts.compactRows"), isOn: $preferences.compactHostRows)
+          DisclosureGroup(preferences.text("settings.panelSizes"), isExpanded: $showSizes) {
+            dimension("layout.sidebar", $preferences.sidebarWidth, 200...340)
+            dimension("layout.inspector", $preferences.inspectorWidth, 240...360)
+            dimension("layout.files", $preferences.filesHeight, 160...420)
+            dimension("settings.treeWidth", $preferences.sftpTreeWidth, 140...320)
+            Copy("settings.panelSizesDetail").font(.caption).foregroundStyle(.secondary)
+          }
+          Button(preferences.text("layout.reset")) { confirmLayoutReset = true }
+            .confirmationDialog(
+              preferences.text("layout.reset"), isPresented: $confirmLayoutReset,
+              titleVisibility: .visible
+            ) {
+              Button(preferences.text("layout.reset")) { preferences.resetLayout() }
+              Button(preferences.text("action.cancel"), role: .cancel) {}
+            } message: {
+              Copy("settings.layoutDetail")
+            }
+        } header: {
+          Copy("layout.title")
+        } footer: {
+          Copy("settings.layoutDetail")
+        }
+      #endif
+    case .shortcuts:
+      shortcutSections
     case .terminal:
       Section {
         Picker(preferences.text("settings.terminalFont"), selection: $preferences.terminalFont) {
@@ -286,7 +420,14 @@ public struct SettingsScreen: View {
           terminalPreviewCard
             .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
         } header: {
-          Copy("settings.terminalPreview")
+          HStack {
+            Copy("settings.terminalPreview")
+            Spacer()
+            Copy(preferences.terminalFont.titleKey)
+            Text(preferences.terminalFontSize, format: .number.precision(.fractionLength(0)))
+              .monospacedDigit()
+            Copy(preferences.terminalColorPreset.titleKey)
+          }.lineLimit(1)
         }
       #endif
     case .security:
@@ -367,6 +508,115 @@ public struct SettingsScreen: View {
       }
     }
   }
+  private static let shortcuts: [(title: String, items: [(key: String, keys: String)])] = [
+    (
+      "settings.general",
+      [
+        ("action.newHost", "⌘N"),
+        ("action.findHost", "⌘K"),
+        ("quickConnect.title", "⌘P"),
+        ("settings.title", "⌘,"),
+      ]
+    ),
+    (
+      "settings.terminal",
+      [
+        ("action.newTerminal", "⌘T"),
+        ("action.closeTab", "⌘W"),
+        ("terminal.tab.list", "⇧⌘T"),
+        ("terminal.tab.previous", "⇧⌘["),
+        ("terminal.tab.next", "⇧⌘]"),
+        ("settings.firstTabs", "⌘1 – ⌘8"),
+        ("settings.lastTab", "⌘9"),
+        ("terminal.split.horizontal", "⌘D"),
+        ("terminal.split.vertical", "⇧⌘D"),
+        ("terminal.split.other", "⌥⌘]"),
+        ("terminal.split.swap", "⌥⌘S"),
+        ("terminal.find.title", "⌘F"),
+        ("terminal.font.increase", "⌘="),
+        ("terminal.font.decrease", "⌘−"),
+        ("terminal.font.reset", "⌘0"),
+      ]
+    ),
+    (
+      "layout.title",
+      [
+        ("settings.focusMode", "⇧⌘F"),
+        ("layout.sidebar", "⌘B"),
+        ("layout.inspector", "⌘I"),
+        ("layout.files", "⌘J"),
+      ]
+    ),
+    (
+      "sftp.files",
+      [
+        ("sftp.editPath", "⌘L"),
+        ("sftp.selectEntry", "↑ ↓"),
+        ("sftp.batch.extend", "⇧↑ ⇧↓"),
+        ("sftp.batch.selectAll", "⌘A"),
+        ("sftp.batch.copyPaths", "⌥⌘C"),
+        ("sftp.preview.selection", "␣"),
+        ("sftp.info", "⌥⌘I"),
+        ("sftp.rename", "F2"),
+        ("sftp.batch.delete", "⌘⌫"),
+        ("sftp.batch.clear", "Esc"),
+        ("sftp.openEntry", "↩"),
+        ("sftp.exitFilter", "Esc"),
+      ]
+    ),
+  ]
+
+  @ViewBuilder private var shortcutSections: some View {
+    let terms = shortcutQuery.replacingOccurrences(of: "+", with: " ").split(
+      whereSeparator: \.isWhitespace
+    ).map(String.init)
+    let groups = Self.shortcuts.map { group in
+      (
+        title: group.title,
+        items: group.items.filter { item in
+          guard !terms.isEmpty else { return true }
+          let aliases = item.keys.replacingOccurrences(of: "⌘", with: "cmd ")
+            .replacingOccurrences(of: "⇧", with: "shift ")
+            .replacingOccurrences(of: "⌥", with: "option ")
+          let text = [
+            preferences.text(group.title), preferences.text(item.key), item.keys, aliases,
+          ]
+          let tokens = aliases.lowercased().split(whereSeparator: \.isWhitespace)
+          return terms.allSatisfy { term in
+            if term.count == 1 && term.first?.isASCII == true && term.first?.isLetter == true {
+              return tokens.contains(Substring(term.lowercased()))
+            }
+            return text.contains { $0.localizedStandardContains(term) }
+          }
+        }
+      )
+    }.filter { !$0.items.isEmpty }
+    if groups.isEmpty {
+      HStack {
+        Copy("settings.noMatches").foregroundStyle(.secondary)
+        Spacer()
+        Button(preferences.text("hosts.clearSearch")) { shortcutQuery = "" }.buttonStyle(.link)
+      }
+    }
+    ForEach(groups, id: \.title) { group in
+      Section {
+        ForEach(group.items, id: \.key) { item in
+          LabeledContent {
+            ShortcutHint(keys: item.keys)
+          } label: {
+            Copy(item.key)
+          }
+        }
+      } header: {
+        HStack {
+          Copy(group.title)
+          Spacer()
+          Text(group.items.count, format: .number).monospacedDigit()
+        }
+      }
+    }
+  }
+
   private var buildTypeKey: String {
     switch Bundle.main.object(forInfoDictionaryKey: "ConnDockBuildConfiguration") as? String {
     case "Local": "settings.localBuild"
@@ -376,6 +626,87 @@ public struct SettingsScreen: View {
   }
 
   #if os(macOS)
+    private func dimension(_ key: String, _ value: Binding<Double>, _ range: ClosedRange<Double>)
+      -> some View
+    {
+      Stepper(value: value, in: range, step: 2) {
+        HStack {
+          Copy(key)
+          Spacer()
+          Text(value.wrappedValue, format: .number.precision(.fractionLength(0))).monospacedDigit()
+        }
+      }
+    }
+
+    private func appearanceChoice(_ mode: AppAppearance) -> some View {
+      let selected = preferences.appearance == mode
+      let palette = WorkspacePalette(scheme: scheme)
+      return Button {
+        preferences.appearance = mode
+      } label: {
+        VStack(spacing: 8) {
+          ZStack {
+            if mode == .system {
+              appearanceSample(.light)
+              appearanceSample(.dark).mask {
+                HStack(spacing: 0) {
+                  Color.clear
+                  Color.black
+                }
+              }
+            } else {
+              appearanceSample(mode == .dark ? .dark : .light)
+            }
+          }
+          .frame(maxWidth: .infinity).frame(height: 84)
+          .clipShape(RoundedRectangle(cornerRadius: 8))
+          .overlay {
+            RoundedRectangle(cornerRadius: 8)
+              .strokeBorder(
+                selected ? palette.accent : palette.activeTabBorder, lineWidth: selected ? 2 : 1)
+          }
+          .accessibilityHidden(true)
+          HStack(spacing: 5) {
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+              .foregroundStyle(selected ? palette.accentForeground : Color.secondary)
+            Copy(mode.titleKey).font(.callout.weight(selected ? .semibold : .regular))
+          }
+        }.contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(preferences.text(mode.titleKey))
+      .accessibilityAddTraits(selected ? .isSelected : [])
+      .accessibilityIdentifier("appearance.\(mode.rawValue)")
+    }
+
+    private func appearanceSample(_ appearance: ColorScheme) -> some View {
+      let colors = WorkspacePalette(scheme: appearance)
+      return VStack(alignment: .leading, spacing: 5) {
+        HStack(spacing: 3) {
+          ForEach(0..<3, id: \.self) { _ in
+            Circle().fill(colors.terminalSecondary.opacity(0.5)).frame(width: 4, height: 4)
+          }
+        }
+        HStack(alignment: .top, spacing: 7) {
+          VStack(spacing: 5) {
+            ForEach(0..<4, id: \.self) { row in
+              Capsule().fill(row == 0 ? colors.accent : colors.terminalSecondary.opacity(0.3))
+                .frame(width: 24, height: 4)
+            }
+          }.padding(.top, 4)
+          VStack(alignment: .leading, spacing: 5) {
+            Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+              .foregroundStyle(colors.accent)
+            Capsule().fill(colors.terminalSecondary.opacity(0.55)).frame(height: 3)
+            Capsule().fill(colors.terminalSecondary.opacity(0.35)).frame(width: 36, height: 3)
+            Spacer(minLength: 0)
+          }
+          .padding(7)
+          .background(colors.canvas, in: RoundedRectangle(cornerRadius: 4))
+        }
+      }.padding(9).background(colors.shell)
+    }
+
     private func chooseDownloadFolder() {
       let panel = NSOpenPanel()
       panel.canChooseDirectories = true
@@ -383,7 +714,12 @@ public struct SettingsScreen: View {
       panel.canCreateDirectories = true
       panel.allowsMultipleSelection = false
       if panel.runModal() == .OK, let url = panel.url {
-        try? preferences.setCustomDownloadDirectory(url)
+        do {
+          try preferences.setCustomDownloadDirectory(url)
+          folderError = false
+        } catch {
+          folderError = true
+        }
       }
     }
 
@@ -395,27 +731,43 @@ public struct SettingsScreen: View {
         preferences.terminalFont.nativeFont(size: CGFloat(preferences.terminalFontSize)))
       let bg = Color(nsColor: terminalPalette.background)
       let fg = Color(nsColor: terminalPalette.foreground)
+      let swatches = terminalPalette.previewSwatches
       let accentGreen = terminalPalette.previewGreen
       let accentBlue = terminalPalette.previewBlue
       let accentAmber = terminalPalette.previewAmber
 
-      return VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 0) {
-          Text(verbatim: "ops@web-01").foregroundStyle(accentGreen)
-          Text(verbatim: ":").foregroundStyle(fg)
-          Text(verbatim: "~/app").foregroundStyle(accentBlue)
-          Text(verbatim: "$ uptime && ls -la").foregroundStyle(fg)
+      return ScrollView(.horizontal, showsIndicators: true) {
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(spacing: 0) {
+            Text(verbatim: "ops@web-01").foregroundStyle(accentGreen)
+            Text(verbatim: ":").foregroundStyle(fg)
+            Text(verbatim: "~/app").foregroundStyle(accentBlue)
+            Text(verbatim: "$ ls -F").foregroundStyle(fg)
+          }
+          HStack(spacing: 12) {
+            Text(verbatim: "config.yaml").foregroundStyle(accentAmber)
+            Text(verbatim: "deploy.sh*").foregroundStyle(accentGreen)
+            Text(verbatim: "logs/").foregroundStyle(accentBlue)
+          }
+          HStack(spacing: 0) {
+            Text(verbatim: "$ cat ").foregroundStyle(fg)
+            Text(verbatim: "config.yaml").foregroundStyle(fg)
+              .background(Color(nsColor: terminalPalette.selection))
+            Rectangle().fill(Color(nsColor: terminalPalette.cursor))
+              .frame(
+                width: max(2, preferences.terminalFontSize * 0.14),
+                height: preferences.terminalFontSize * 1.15)
+          }
+          HStack(spacing: 2) {
+            ForEach(swatches.indices, id: \.self) { index in
+              swatches[index]
+                .frame(width: 15, height: 8)
+            }
+          }.clipShape(RoundedRectangle(cornerRadius: 3)).accessibilityHidden(true)
         }
-        Text(verbatim: " 19:24:08 up 14 days,  3:12,  1 user,  load average: 0.18, 0.24, 0.21")
-          .foregroundStyle(fg.opacity(0.85))
-        HStack(spacing: 12) {
-          Text(verbatim: "drwxr-xr-x").foregroundStyle(fg.opacity(0.65))
-          Text(verbatim: "config.yaml").foregroundStyle(accentAmber)
-          Text(verbatim: "deploy.sh").foregroundStyle(accentGreen)
-          Text(verbatim: "logs/").foregroundStyle(accentBlue)
-        }
+        .font(previewFont)
+        .fixedSize(horizontal: true, vertical: false)
       }
-      .font(previewFont)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(12)
       .background(bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -427,3 +779,31 @@ public struct SettingsScreen: View {
   #endif
 
 }
+
+#if os(macOS)
+  private struct SettingsSearchField: View {
+    @Environment(AppPreferences.self) private var preferences
+    let key: String
+    @Binding var query: String
+    var submit: () -> Void = {}
+    @FocusState private var focused: Bool
+
+    var body: some View {
+      HStack(spacing: 5) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+        TextField(preferences.text(key), text: $query).textFieldStyle(.plain)
+          .autocorrectionDisabled().focused($focused).onSubmit(submit)
+          .onExitCommand {
+            if query.isEmpty { focused = false } else { query = "" }
+          }
+        if !query.isEmpty {
+          IconButton(key: "hosts.clearSearch", symbol: "xmark.circle.fill", macSize: 18) {
+            query = ""
+            focused = true
+          }.buttonStyle(.plain).foregroundStyle(.secondary)
+        }
+      }
+      .font(.callout).modifier(WorkspaceSearchField(focused: focused))
+    }
+  }
+#endif

@@ -39,6 +39,17 @@ import SwiftTerm
     var onWindowAttachment: (() -> Void)?
     var onRequestFind: (() -> Void)?
     var onRequestClear: (() -> Void)?
+    var onPaste: ((String) -> Void)?
+    var onSplit: ((TerminalSplitAxis) -> Void)?
+    var onReconnect: (() -> Void)?
+
+    override func paste(_ sender: Any) {
+      guard isAccessibilityEnabled(), let value = NSPasteboard.general.string(forType: .string),
+        !value.isEmpty
+      else { return }
+      onFocus?()
+      onPaste?(value)
+    }
     var localizedText: ((String) -> String)?
     private lazy var focusObserver: TerminalFocusObserver = {
       let observer = TerminalFocusObserver(view: self)
@@ -65,7 +76,9 @@ import SwiftTerm
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+      onFocus?()
       let menu = NSMenu()
+      menu.autoenablesItems = false
       let text = localizedText ?? { $0 }
 
       let copyItem = NSMenuItem(
@@ -102,8 +115,34 @@ import SwiftTerm
       clearItem.isEnabled = isAccessibilityEnabled()
       menu.addItem(clearItem)
 
+      menu.addItem(.separator())
+      if onSplit != nil {
+        for axis in TerminalSplitAxis.allCases {
+          let item = NSMenuItem(
+            title: text(axis.key), action: #selector(contextSplit(_:)), keyEquivalent: "")
+          item.representedObject = axis.rawValue
+          item.target = self
+          menu.addItem(item)
+        }
+      }
+      if onReconnect != nil {
+        let item = NSMenuItem(
+          title: text("ssh.action.reconnect"), action: #selector(contextReconnect),
+          keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+      }
       return menu
     }
+
+    @objc private func contextSplit(_ sender: NSMenuItem) {
+      guard let raw = sender.representedObject as? String,
+        let axis = TerminalSplitAxis(rawValue: raw)
+      else { return }
+      onSplit?(axis)
+    }
+
+    @objc private func contextReconnect() { onReconnect?() }
 
     @objc private func contextCopy() {
       if selectionActive { copy(self) }

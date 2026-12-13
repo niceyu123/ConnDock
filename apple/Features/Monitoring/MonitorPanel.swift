@@ -46,29 +46,16 @@ struct MonitorPanel: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: 10) {
-          serverInfoCard(session: session, target: target, palette: palette)
-
-          if let session, let model = session.monitor {
+          if target != nil {
+            serverInfoCard(session: session, target: target, palette: palette)
+          }
+          if let session, session.isConnected, let model = session.monitor {
             LiveMonitorContent(
               model: model, bastionMode: session.connectionOptions.bastionMode
-            ).id(session.id)
+            ).monospacedDigit().id(session.id)
           } else {
-            HStack {
-              Text(preferences.text("monitor.resources"))
-                .font(.system(size: 12, weight: .semibold))
-              Spacer()
-            }
-            .padding(.top, 2)
-            VStack(spacing: 8) {
-              compactPlaceholder("monitor.cpu", symbol: "cpu", color: .blue, palette: palette)
-              compactPlaceholder(
-                "monitor.memory", symbol: "memorychip", color: .green, palette: palette)
-              compactPlaceholder(
-                "monitor.disk", symbol: "internaldrive", color: .purple, palette: palette)
-              compactNetworkPlaceholder(palette: palette)
-            }
             Copy("monitor.connectToCollect")
-              .font(.caption2)
+              .font(.caption)
               .foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
           }
@@ -107,7 +94,7 @@ struct MonitorPanel: View {
           HStack(spacing: 4) {
             Circle().fill(dotColor).frame(width: 6, height: 6)
             Copy(session?.statusKey ?? "terminal.disconnected")
-              .font(.system(size: 10.5))
+              .font(.system(size: 11))
               .foregroundStyle(isConnected ? .green : .secondary)
           }
         }
@@ -138,9 +125,9 @@ struct MonitorPanel: View {
                 }
               } label: {
                 Image(systemName: copiedHost ? "checkmark" : "doc.on.doc")
-                  .font(.system(size: 9.5))
+                  .font(.system(size: 11))
                   .foregroundStyle(copiedHost ? .green : .secondary)
-                  .frame(width: 18, height: 18)
+                  .frame(width: 24, height: 24)
               }
               .buttonStyle(.plain)
               .accessibilityLabel(preferences.text("monitor.copyHost"))
@@ -152,24 +139,18 @@ struct MonitorPanel: View {
         }
         .font(.system(size: 11))
 
-        compactInfoRow("monitor.os", value: session?.monitor?.latest?.system)
-        compactInfoRow(
-          "monitor.uptime", value: session?.monitor?.latest.map { uptime($0.uptimeSeconds) })
-        HStack {
-          Copy("monitor.latency").foregroundStyle(.secondary)
-          Spacer(minLength: 6)
-          if let ms = session?.monitor?.lastSampleDurationMs {
-            let color: Color = ms < 80 ? .green : ms < 200 ? .orange : .red
-            HStack(spacing: 4) {
-              Circle().fill(color).frame(width: 5.5, height: 5.5)
-              Text(verbatim: "\(ms) ms").monospacedDigit()
-            }
-            .foregroundStyle(color)
-          } else {
-            Text(verbatim: "--").foregroundStyle(.secondary)
+        #if os(macOS)
+          if let session, !session.isConnectionTest {
+            connectionDetails(session)
+          }
+        #endif
+        if let monitor = session?.monitor, let latest = monitor.latest {
+          compactInfoRow("monitor.os", value: latest.system)
+          compactInfoRow("monitor.uptime", value: uptime(latest.uptimeSeconds))
+          if let ms = monitor.lastSampleDurationMs {
+            compactInfoRow("monitor.sampleDuration", value: "\(ms) ms")
           }
         }
-        .font(.system(size: 11))
       }
     }
     .padding(10)
@@ -179,6 +160,55 @@ struct MonitorPanel: View {
         .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.75)
     }
   }
+
+  #if os(macOS)
+    @ViewBuilder private func connectionDetails(_ session: TerminalSession) -> some View {
+      @Bindable var session = session
+      if let elapsed = session.connectMilliseconds {
+        compactInfoRow("ssh.recovery.elapsed", value: "\(elapsed) ms")
+      }
+      if session.isConnected {
+        Divider()
+        HStack(spacing: 4) {
+          Group {
+            switch session.health {
+            case .idle: Copy("ssh.recovery.check")
+            case .checking:
+              ProgressView().controlSize(.mini)
+              Copy("ssh.state.checkingConnection")
+            case .verified(let milliseconds):
+              Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+              Copy("ssh.recovery.roundTrip")
+              Text(verbatim: "\(milliseconds) ms")
+            case .uncertain:
+              SymbolLabel(key: "ssh.recovery.uncertain", symbol: "exclamationmark.triangle")
+                .foregroundStyle(.orange)
+            }
+          }
+          Spacer(minLength: 2)
+          IconButton(key: "ssh.recovery.check", symbol: "arrow.clockwise", macSize: 24) {
+            session.checkTransport()
+          }
+          .buttonStyle(SidebarButtonStyle())
+          .disabled(session.health == .checking)
+        }
+        if let date = session.checkedAt {
+          HStack {
+            Copy("ssh.recovery.checkedAt")
+            Spacer()
+            Text(
+              date, format: .dateTime.hour().minute().second().locale(preferences.language.locale))
+          }.foregroundStyle(.secondary)
+        }
+        if session.autoReconnect || workspace.allowsReconnect(session) {
+          Toggle(preferences.text("ssh.recovery.auto"), isOn: $session.autoReconnect)
+            .toggleStyle(.switch).controlSize(.small)
+          Copy("ssh.recovery.autoDetail").foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
+  #endif
 
   private func uptime(_ seconds: Double) -> String {
     let formatter = DateComponentsFormatter()
@@ -206,51 +236,6 @@ struct MonitorPanel: View {
     }
     .font(.system(size: 11))
   }
-
-  private func compactPlaceholder(
-    _ key: String, symbol: String, color: Color, palette: WorkspacePalette
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        HStack(spacing: 5) {
-          Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
-          Copy(key).font(.system(size: 11.5, weight: .medium))
-        }
-        Spacer()
-        Copy("common.noData").font(.caption2).foregroundStyle(.secondary)
-      }
-      Capsule().fill(palette.panel).frame(height: 5)
-    }
-    .padding(9)
-    .background(palette.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: 9, style: .continuous)
-        .strokeBorder(palette.border.opacity(0.55), lineWidth: 0.75)
-    }
-  }
-
-  private func compactNetworkPlaceholder(palette: WorkspacePalette) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        HStack(spacing: 5) {
-          Image(systemName: "network").foregroundStyle(.cyan).accessibilityHidden(true)
-          Copy("monitor.network").font(.system(size: 11.5, weight: .medium))
-        }
-        Spacer()
-        Copy("common.noData").font(.caption2).foregroundStyle(.secondary)
-      }
-      HStack(spacing: 5) {
-        networkRateBadge(symbol: "arrow.up", color: .orange, text: "--", palette: palette)
-        networkRateBadge(symbol: "arrow.down", color: .green, text: "--", palette: palette)
-      }
-    }
-    .padding(9)
-    .background(palette.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: 9, style: .continuous)
-        .strokeBorder(palette.border.opacity(0.55), lineWidth: 0.75)
-    }
-  }
 }
 
 private func networkRateBadge(
@@ -264,7 +249,7 @@ private func networkRateBadge(
       .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
     Text(verbatim: text).lineLimit(1)
   }
-  .font(.system(size: 10.5).monospacedDigit())
+  .font(.system(size: 11).monospacedDigit())
   .frame(maxWidth: .infinity, alignment: .leading)
   .padding(.horizontal, 5).padding(.vertical, 3.5)
   .background(palette.panel, in: RoundedRectangle(cornerRadius: 6))
@@ -325,6 +310,19 @@ private struct LiveMonitorContent: View {
   @Environment(\.scenePhase) private var scenePhase
   @Bindable var model: ServerMonitorModel
   var bastionMode = false
+  @State private var sampleLimit = 36
+  @State private var hoveredKind: MetricKind?
+  @State private var hoveredIndex: Int?
+
+  private func point(at index: Int) -> MonitorPoint? {
+    let slice = model.history.suffix(sampleLimit)
+    guard index >= 0, index < slice.count else { return nil }
+    return slice[slice.startIndex + index]
+  }
+
+  private func intervalLabel(_ seconds: Int) -> String {
+    String(format: preferences.text("monitor.seconds"), Int32(seconds))
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -332,29 +330,54 @@ private struct LiveMonitorContent: View {
         Text(preferences.text("monitor.resources"))
           .font(.system(size: 12, weight: .semibold))
         Spacer()
-        IconButton(
-          key: model.isPaused ? "monitor.resume" : "monitor.pause",
-          symbol: model.isPaused ? "play.circle" : "pause.circle"
-        ) { model.togglePaused() }
-        #if os(macOS)
-          .buttonStyle(SidebarButtonStyle())
-        #else
-          .buttonStyle(.plain)
-        #endif
-        .font(.system(size: 12))
-        .foregroundStyle(model.isPaused ? .orange : .secondary)
-        .accessibilityIdentifier("monitor.togglePause")
+        Menu {
+          Section(preferences.text("monitor.interval")) {
+            Picker(
+              preferences.text("monitor.interval"),
+              selection: Binding(
+                get: { preferences.monitorInterval }, set: { preferences.monitorInterval = $0 }
+              )
+            ) {
+              ForEach(AppPreferences.monitorIntervals, id: \.self) { seconds in
+                Text(verbatim: intervalLabel(seconds)).tag(seconds)
+              }
+            }.pickerStyle(.inline)
+          }
+          Section(preferences.text("monitor.sampleRange")) {
+            Picker(preferences.text("monitor.sampleRange"), selection: $sampleLimit) {
+              ForEach([12, 36, 120], id: \.self) { limit in
+                Text(limit, format: .number).tag(limit)
+              }
+            }.pickerStyle(.inline)
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "timer")
+            Text(verbatim: intervalLabel(preferences.monitorInterval)).font(
+              .caption.monospacedDigit())
+          }
+        }
+        .fixedSize()
+        .help(preferences.text("monitor.options"))
+        .accessibilityLabel(preferences.text("monitor.options"))
+        if model.errorKey == nil && (!model.isPaused || model.latest != nil) {
+          IconButton(
+            key: model.isPaused ? "monitor.resume" : "monitor.pause",
+            symbol: model.isPaused ? "play.circle" : "pause.circle"
+          ) { model.togglePaused() }
+          #if os(macOS)
+            .buttonStyle(SidebarButtonStyle())
+          #else
+            .buttonStyle(.plain)
+          #endif
+          .font(.system(size: 14))
+          .foregroundStyle(model.isPaused ? .orange : .secondary)
+          .accessibilityIdentifier("monitor.togglePause")
+        }
       }
       if let error = model.errorKey {
-        HStack(alignment: .top, spacing: 6) {
-          Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-          Copy(resolvedErrorKey(error)).font(.caption2).fixedSize(horizontal: false, vertical: true)
-          Spacer(minLength: 0)
-          Button(preferences.text("action.retry")) { model.retry() }.font(.caption2)
-        }
-        .padding(8)
-        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-        .accessibilityIdentifier("monitor.error")
+        PanelNotice(key: resolvedErrorKey(error), retry: { model.retry() })
+          .accessibilityIdentifier("monitor.error")
       }
       if model.isPaused && model.latest == nil && model.errorKey == nil {
         let palette = WorkspacePalette(scheme: scheme)
@@ -364,7 +387,7 @@ private struct LiveMonitorContent: View {
               .foregroundStyle(bastionMode ? .secondary : palette.accentText)
               .font(.system(size: 11.5))
             Copy(bastionMode ? "monitor.bastionPaused" : "monitor.standbyDetail")
-              .font(.caption2)
+              .font(.caption)
               .foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
           }
@@ -372,7 +395,7 @@ private struct LiveMonitorContent: View {
             model.start()
           } label: {
             HStack(spacing: 5) {
-              Image(systemName: "play.fill").font(.system(size: 9.5))
+              Image(systemName: "play.fill").font(.system(size: 11))
               Copy("monitor.start").font(.system(size: 11.5, weight: .medium))
             }
             .frame(maxWidth: .infinity)
@@ -395,36 +418,38 @@ private struct LiveMonitorContent: View {
       if model.isCollecting && model.latest == nil {
         HStack(spacing: 6) {
           ProgressView().controlSize(.mini)
-          Copy("monitor.sampling").font(.caption2).foregroundStyle(.secondary)
+          Copy("monitor.sampling").font(.caption).foregroundStyle(.secondary)
         }
-      }
-      ForEach(MetricKind.allCases, id: \.rawValue) { kind in
-        card(kind)
-          .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-          .onTapGesture {
-            if model.isPaused && model.latest == nil {
-              model.start()
-            }
-          }
       }
       if let sampledAt = model.sampledAt {
-        HStack(spacing: 4) {
-          Copy("monitor.lastSample")
+        let stopped = model.errorKey != nil || model.isPaused || !model.isCollecting
+        HStack(spacing: 5) {
+          Image(systemName: stopped ? "pause.circle" : "clock")
+          Copy(stopped ? "monitor.snapshot" : "monitor.lastSample")
+          Spacer(minLength: 0)
           Text(
             sampledAt,
-            format: .dateTime.hour().minute().second().locale(preferences.language.locale)
-          )
-          .monospacedDigit()
+            format: .dateTime.hour().minute().second().locale(preferences.language.locale))
         }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .padding(.top, 2)
+        .font(.system(size: 11))
+        .foregroundStyle(stopped ? Color.orange : Color.secondary)
+        .help(
+          Text(
+            sampledAt,
+            format: .dateTime.year().month().day().hour().minute().second().locale(
+              preferences.language.locale)))
+        ForEach(MetricKind.allCases, id: \.rawValue) { kind in
+          card(kind)
+        }
       }
     }
     .onAppear {
+      model.intervalSeconds = preferences.monitorInterval
       model.setForeground(scenePhase == .active)
       model.setVisible(true)
     }
+    .onChange(of: preferences.monitorInterval) { _, seconds in model.intervalSeconds = seconds }
+    .onChange(of: sampleLimit) { _, _ in hoveredKind = nil }
     .onDisappear { model.setVisible(false) }
     .onChange(of: scenePhase) { _, value in model.setForeground(value == .active) }
   }
@@ -442,8 +467,10 @@ private struct LiveMonitorContent: View {
 
   private func card(_ kind: MetricKind) -> some View {
     let palette = WorkspacePalette(scheme: scheme)
-    let latestValue = model.latest.flatMap { kind.value($0) }
-    let tint = kind == .network ? kind.baseColor : kind.color(for: latestValue)
+    let selected = hoveredKind == kind ? hoveredIndex.flatMap { point(at: $0) } : nil
+    let displayed = selected?.metrics ?? model.latest
+    let displayedValue = displayed.flatMap { kind.value($0) }.flatMap { $0.isFinite ? $0 : nil }
+    let tint = kind == .network ? kind.baseColor : kind.color(for: displayedValue)
 
     return VStack(alignment: .leading, spacing: 7) {
       HStack(alignment: .firstTextBaseline) {
@@ -456,26 +483,33 @@ private struct LiveMonitorContent: View {
             .font(.system(size: 11.5, weight: .semibold))
         }
         Spacer(minLength: 4)
+        if let selected {
+          Text(
+            selected.date,
+            format: .dateTime.hour().minute().second().locale(preferences.language.locale)
+          )
+          .font(.caption2).foregroundStyle(palette.accentText).lineLimit(1).minimumScaleFactor(0.8)
+        }
         if kind != .network {
-          if let latestValue {
+          if let displayedValue {
             Text(
-              latestValue / 100,
+              displayedValue / 100,
               format: .percent.precision(.fractionLength(0...1)).locale(preferences.language.locale)
             )
             .font(.system(size: 14, weight: .bold).monospacedDigit())
             .foregroundStyle(
-              latestValue >= 90 ? Color.red : latestValue >= 75 ? Color.orange : Color.primary
+              displayedValue >= 90 ? Color.red : displayedValue >= 75 ? Color.orange : Color.primary
             )
             .accessibilityIdentifier("monitor.value.\(kind.rawValue)")
           } else {
-            Text(verbatim: "--")
-              .font(.system(size: 12).monospacedDigit())
+            Copy("common.noData")
+              .font(.system(size: 11).monospacedDigit())
               .foregroundStyle(.secondary)
           }
         }
       }
 
-      if kind == .memory, let metrics = model.latest, metrics.memoryTotal > 0 {
+      if kind == .memory, let metrics = displayed, metrics.memoryTotal > 0 {
         capacitySubtitle(used: metrics.memoryUsed, total: metrics.memoryTotal)
       } else if kind == .disk, let metrics = model.latest, metrics.diskTotal > 0 {
         capacitySubtitle(used: metrics.diskUsed, total: metrics.diskTotal)
@@ -485,21 +519,25 @@ private struct LiveMonitorContent: View {
         HStack(spacing: 5) {
           networkRateBadge(
             symbol: "arrow.up", color: .orange,
-            text: rate(model.latest?.transmitBytesPerSecond), palette: palette)
+            text: rate(displayed?.transmitBytesPerSecond), palette: palette)
           networkRateBadge(
             symbol: "arrow.down", color: .green,
-            text: rate(model.latest?.receiveBytesPerSecond), palette: palette)
+            text: rate(displayed?.receiveBytesPerSecond), palette: palette)
         }
-        networkSparkline(palette: palette)
+        networkSparkline()
       } else if kind == .cpu || kind == .memory {
         let samples = recentPercentSamples(for: kind)
         if samples.count >= 2 {
-          percentSparkline(samples: samples, color: tint)
+          percentSparkline(samples: samples, color: tint, kind: kind)
         } else {
-          progressBar(percent: latestValue, color: tint, palette: palette)
+          progressBar(percent: displayedValue, color: tint, palette: palette)
         }
       } else {
-        progressBar(percent: latestValue, color: tint, palette: palette)
+        progressBar(percent: displayedValue, color: tint, palette: palette)
+      }
+      if let displayed {
+        details(kind, metrics: displayed, palette: palette)
+          .font(.caption)
       }
     }
     .padding(9)
@@ -510,21 +548,100 @@ private struct LiveMonitorContent: View {
     }
   }
 
+  @ViewBuilder
+  private func details(_ kind: MetricKind, metrics: ServerMetrics, palette: WorkspacePalette)
+    -> some View
+  {
+    switch kind {
+    case .cpu:
+      if metrics.logicalCpus > 0 {
+        HStack {
+          Copy("monitor.logicalCPUs").foregroundStyle(.secondary)
+          Spacer()
+          Text(metrics.logicalCpus, format: .number)
+        }
+      }
+      if metrics.loadAverage.count == 3 {
+        Copy("monitor.load").foregroundStyle(.secondary)
+        HStack {
+          ForEach(metrics.loadAverage.indices, id: \.self) { index in
+            Text(
+              metrics.loadAverage[index],
+              format: .number.precision(.fractionLength(2)).locale(preferences.language.locale)
+            )
+            .frame(maxWidth: .infinity)
+          }
+        }.padding(.vertical, 3).background(palette.panel, in: RoundedRectangle(cornerRadius: 5))
+      }
+    case .memory:
+      if let total = metrics.swapTotal, let used = metrics.swapUsed {
+        HStack {
+          Copy("monitor.swap")
+          Spacer(minLength: 2)
+          if total == 0 {
+            Copy("monitor.swapDisabled").foregroundStyle(.secondary)
+          } else {
+            capacitySubtitle(used: used, total: total)
+          }
+        }
+      }
+    case .disk:
+      if !metrics.mounts.isEmpty {
+        DisclosureGroup(preferences.text("monitor.mounts")) {
+          ForEach(metrics.mounts.indices, id: \.self) { index in
+            let mount = metrics.mounts[index]
+            VStack(alignment: .leading, spacing: 4) {
+              HStack {
+                Text(verbatim: mount.path).lineLimit(1).truncationMode(.middle).help(mount.path)
+                Spacer()
+                Text(
+                  Double(mount.percent) / 100, format: .percent.locale(preferences.language.locale))
+              }
+              capacitySubtitle(used: mount.used, total: mount.total)
+              progressBar(
+                percent: Double(mount.percent), color: kind.color(for: Double(mount.percent)),
+                palette: palette)
+            }.padding(.top, 6)
+          }
+        }
+      }
+    case .network:
+      if !metrics.interfaces.isEmpty {
+        DisclosureGroup(preferences.text("monitor.interfaces")) {
+          LazyVStack(alignment: .leading, spacing: 4) {
+            ForEach(metrics.interfaces, id: \.name) { item in
+              Text(verbatim: item.name).lineLimit(1).truncationMode(.middle).help(item.name)
+                .padding(.top, 4)
+              HStack(spacing: 4) {
+                networkRateBadge(
+                  symbol: "arrow.up", color: .orange, text: rate(item.sent), palette: palette)
+                networkRateBadge(
+                  symbol: "arrow.down", color: .green, text: rate(item.received), palette: palette)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   private func recentPercentSamples(for kind: MetricKind) -> [SparklineSample] {
-    let slice = Array(model.history.suffix(36))
+    let slice = Array(model.history.suffix(sampleLimit))
     return slice.enumerated().compactMap { index, point in
       guard let value = kind.value(point.metrics), value.isFinite else { return nil }
       return SparklineSample(id: index, value: max(0, min(100, value)))
     }
   }
 
-  private func percentSparkline(samples: [SparklineSample], color: Color) -> some View {
+  private func percentSparkline(samples: [SparklineSample], color: Color, kind: MetricKind)
+    -> some View
+  {
     Chart(samples) { sample in
       AreaMark(
         x: .value(Text(verbatim: "index"), sample.id),
         y: .value(Text(verbatim: "value"), sample.value)
       )
-      .interpolationMethod(.catmullRom)
+      .interpolationMethod(.linear)
       .foregroundStyle(
         LinearGradient(
           colors: [color.opacity(0.28), color.opacity(0.02)],
@@ -535,7 +652,7 @@ private struct LiveMonitorContent: View {
         x: .value(Text(verbatim: "index"), sample.id),
         y: .value(Text(verbatim: "value"), sample.value)
       )
-      .interpolationMethod(.catmullRom)
+      .interpolationMethod(.linear)
       .lineStyle(StrokeStyle(lineWidth: 1.5))
       .foregroundStyle(color)
     }
@@ -543,12 +660,40 @@ private struct LiveMonitorContent: View {
     .chartYAxis(.hidden)
     .chartLegend(.hidden)
     .chartYScale(domain: 0...100)
+    .chartOverlay { proxy in cursor(kind, proxy: proxy) }
     .frame(height: 32)
   }
 
+  private func cursor(_ kind: MetricKind, proxy: ChartProxy) -> some View {
+    GeometryReader { geometry in
+      if let plot = proxy.plotFrame {
+        let frame = geometry[plot]
+        ZStack(alignment: .leading) {
+          Color.clear
+          if hoveredKind == kind, let index = hoveredIndex, let x = proxy.position(forX: index) {
+            Rectangle().fill(.secondary).frame(width: 1).offset(x: frame.minX + x)
+          }
+        }
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+          switch phase {
+          case .active(let location):
+            guard let x: Double = proxy.value(atX: location.x - frame.minX), x.isFinite else {
+              return
+            }
+            hoveredIndex = min(max(Int(x.rounded()), 0), min(model.history.count, sampleLimit) - 1)
+            hoveredKind = kind
+          case .ended:
+            if hoveredKind == kind { hoveredKind = nil }
+          }
+        }
+      }
+    }
+  }
+
   @ViewBuilder
-  private func networkSparkline(palette: WorkspacePalette) -> some View {
-    let slice = Array(model.history.suffix(36))
+  private func networkSparkline() -> some View {
+    let slice = Array(model.history.suffix(sampleLimit))
     let samples: [NetworkSample] = slice.enumerated().flatMap { index, point -> [NetworkSample] in
       var items: [NetworkSample] = []
       if let rx = point.metrics.receiveBytesPerSecond, rx.isFinite {
@@ -563,20 +708,21 @@ private struct LiveMonitorContent: View {
       }
       return items
     }
-    if samples.count >= 4 {
+    if Set(samples.map(\.index)).count >= 2 {
       Chart(samples) { sample in
         LineMark(
           x: .value(Text(verbatim: "index"), sample.index),
           y: .value(Text(verbatim: "rate"), sample.bytesPerSecond)
         )
         .foregroundStyle(by: .value(Text(verbatim: "series"), sample.series))
-        .interpolationMethod(.catmullRom)
+        .interpolationMethod(.linear)
         .lineStyle(StrokeStyle(lineWidth: 1.4))
       }
       .chartForegroundStyleScale(["rx": Color.green, "tx": Color.orange])
       .chartXAxis(.hidden)
       .chartYAxis(.hidden)
       .chartLegend(.hidden)
+      .chartOverlay { proxy in cursor(.network, proxy: proxy) }
       .frame(height: 30)
       .padding(.top, 2)
     }
@@ -600,7 +746,7 @@ private struct LiveMonitorContent: View {
     let totalFormatted = Int64(clamping: total).formatted(
       .byteCount(style: .binary).locale(preferences.language.locale))
     return Text(verbatim: "\(usedFormatted) / \(totalFormatted)")
-      .font(.system(size: 10.5).monospacedDigit())
+      .font(.system(size: 11).monospacedDigit())
       .foregroundStyle(.secondary)
   }
 

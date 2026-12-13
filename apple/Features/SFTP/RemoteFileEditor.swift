@@ -8,6 +8,7 @@ struct RemoteEditRequest: Identifiable {
   let id = UUID()
   let name: String
   let remotePath: String
+  var previewOnly = false
 }
 
 enum RemoteFileEditError: Error {
@@ -28,18 +29,35 @@ struct RemoteFileEditorSheet: View {
   @Environment(\.dismiss) private var dismiss
   let model: RemoteFilesModel
   let request: RemoteEditRequest
+  let target: ConnectionTarget
 
   @State private var originalText = ""
   @State private var text = ""
   @State private var isLoading = true
   @State private var isSaving = false
+  @State private var saveTask: Task<Void, Never>?
   @State private var savedRecently = false
+  @State private var hasLoaded = false
+  @State private var loadID = UUID()
+  @State private var wrapsLines = true
   @State private var errorKey: String?
   @State private var confirmDiscard = false
 
-  private var isDirty: Bool { !isLoading && text != originalText }
-  private var lineCount: Int { text.isEmpty ? 0 : text.components(separatedBy: "\n").count }
+  private var isDirty: Bool { hasLoaded && !text.utf8.elementsEqual(originalText.utf8) }
+  private var lineCount: Int {
+    guard !text.isEmpty else { return 0 }
+    // Count CRLF as a single line break without allocating an array of substrings.
+    var count = 1
+    var previous: UInt8 = 0
+    for byte in text.utf8 {
+      if byte == 13 || (byte == 10 && previous != 13) { count += 1 }
+      previous = byte
+    }
+    return count
+  }
   private var byteCount: Int { text.utf8.count }
+  private var tooLarge: Bool { byteCount > RemoteFilesModel.maxEditableFileBytes }
+  private var endpoint: String { "\(target.username)@\(target.host):\(target.port)" }
 
   var body: some View {
     let palette = WorkspacePalette(scheme: scheme)
@@ -56,6 +74,11 @@ struct RemoteFileEditorSheet: View {
             Text(verbatim: request.name)
               .font(.system(size: 13.5, weight: .semibold))
               .lineLimit(1)
+            Text(verbatim: endpoint)
+              .font(.system(size: 11, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .lineLimit(1).truncationMode(.middle)
+              .help(Text(verbatim: endpoint))
             if isDirty {
               Circle()
                 .fill(palette.accent)
@@ -70,7 +93,15 @@ struct RemoteFileEditorSheet: View {
             .truncationMode(.middle)
         }
         Spacer(minLength: 8)
-        if !isLoading && errorKey == nil {
+        if hasLoaded {
+          #if os(macOS)
+            IconButton(key: "sftp.editor.wrap", symbol: "arrow.turn.down.left", macSize: 28) {
+              wrapsLines.toggle()
+            }
+            .buttonStyle(SidebarButtonStyle(selected: wrapsLines))
+            .foregroundStyle(wrapsLines ? palette.accentForeground : Color.secondary)
+            .accessibilityAddTraits(wrapsLines ? .isSelected : [])
+          #endif
           HStack(spacing: 6) {
             Text(verbatim: "UTF-8")
             Text(verbatim: "·").foregroundStyle(.tertiary)
@@ -80,8 +111,8 @@ struct RemoteFileEditorSheet: View {
             )
             .monospacedDigit()
           }
-          .font(.system(size: 10.5))
-          .foregroundStyle(.secondary)
+          .font(.system(size: 11))
+          .foregroundStyle(tooLarge ? Color.red : Color.secondary)
           .padding(.horizontal, 8)
           .padding(.vertical, 3)
           .background(palette.raised, in: RoundedRectangle(cornerRadius: 5))
@@ -93,7 +124,7 @@ struct RemoteFileEditorSheet: View {
 
       Rectangle().fill(palette.border).frame(height: 1)
 
-      if let errorKey, isLoading || originalText.isEmpty && text.isEmpty {
+      if let errorKey, !hasLoaded {
         VStack(spacing: 12) {
           Image(systemName: "exclamationmark.triangle")
             .font(.system(size: 28, weight: .light))
@@ -102,8 +133,11 @@ struct RemoteFileEditorSheet: View {
             .font(.callout)
             .multilineTextAlignment(.center)
             .frame(maxWidth: 380)
-          Button(preferences.text("action.retry")) { Task { await load() } }
-            .buttonStyle(.bordered)
+          if !request.previewOnly || errorKey != "sftp.preview.unsupported" {
+            Button(preferences.text("action.retry")) { loadID = UUID() }
+              .buttonStyle(.bordered)
+              .disabled(!model.isConnected)
+          }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.canvas)
@@ -115,6 +149,8 @@ struct RemoteFileEditorSheet: View {
         #if os(macOS)
           NativeCodeTextView(
             text: $text,
+            wrapsLines: wrapsLines,
+            editable: !request.previewOnly && model.isConnected && !isSaving,
             font: preferences.terminalFont.nativeFont(size: CGFloat(preferences.terminalFontSize)),
             palette: MacTerminalPalette(
               scheme: resolvedScheme, preset: preferences.terminalColorPreset)
@@ -127,10 +163,10 @@ struct RemoteFileEditorSheet: View {
         #endif
       }
 
-      if let errorKey, !isLoading, !(originalText.isEmpty && text.isEmpty) {
+      if hasLoaded, let warning = editorWarning {
         HStack(spacing: 6) {
           Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-          Copy(errorKey).font(.caption).foregroundStyle(.orange)
+          Copy(warning).font(.callout).fixedSize(horizontal: false, vertical: true)
           Spacer()
         }
         .padding(.horizontal, 14)
@@ -141,7 +177,7 @@ struct RemoteFileEditorSheet: View {
       Rectangle().fill(palette.border).frame(height: 1)
 
       HStack(spacing: 10) {
-        Button(preferences.text("action.cancel")) {
+        Button(preferences.text("action.close")) {
           if isDirty { confirmDiscard = true } else { dismiss() }
         }
         .buttonStyle(.bordered)
@@ -152,6 +188,8 @@ struct RemoteFileEditorSheet: View {
 
         if isSaving {
           ProgressView().controlSize(.small)
+        } else if isDirty {
+          Copy("sftp.editor.unsaved").font(.callout).foregroundStyle(.secondary)
         } else if savedRecently {
           HStack(spacing: 4) {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
@@ -159,13 +197,22 @@ struct RemoteFileEditorSheet: View {
           }
         }
 
-        Button(preferences.text("action.save")) {
-          Task { await save() }
+        if request.previewOnly {
+          SymbolLabel(key: "sftp.preview.readOnly", symbol: "eye")
+            .font(.callout).foregroundStyle(.secondary)
+        } else {
+          Button(preferences.text("action.save")) {
+            guard saveTask == nil else { return }
+            saveTask = Task {
+              defer { saveTask = nil }
+              await save()
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .keyboardShortcut("s", modifiers: .command)
+          .disabled(isLoading || isSaving || !isDirty || !model.isConnected || tooLarge)
+          .accessibilityIdentifier("sftp.editor.save")
         }
-        .buttonStyle(.borderedProminent)
-        .keyboardShortcut("s", modifiers: .command)
-        .disabled(isLoading || isSaving || !isDirty || !model.isConnected)
-        .accessibilityIdentifier("sftp.editor.save")
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
@@ -177,8 +224,17 @@ struct RemoteFileEditorSheet: View {
     .tint(palette.accent)
     .preferredColorScheme(preferences.appearance.colorScheme)
     .interactiveDismissDisabled(isSaving || isDirty)
-    .task { await load() }
+    .task(id: loadID) { await load() }
+    .task(id: savedRecently) {
+      guard savedRecently else { return }
+      do { try await Task.sleep(for: .seconds(2)) } catch { return }
+      savedRecently = false
+    }
+    .onChange(of: isDirty) { _, dirty in
+      if dirty { savedRecently = false }
+    }
     .onDisappear {
+      saveTask?.cancel()
       text = ""
       originalText = ""
     }
@@ -194,47 +250,59 @@ struct RemoteFileEditorSheet: View {
     }
   }
 
+  private var editorWarning: String? {
+    if !model.isConnected { return "sftp.editor.disconnected" }
+    if tooLarge { return "sftp.editor.overLimit" }
+    return errorKey
+  }
+
   private func load() async {
+    guard !hasLoaded else { return }
+    let revision = loadID
     isLoading = true
     errorKey = nil
     do {
       let loaded = try await model.readTextFile(at: request.remotePath)
+      guard !Task.isCancelled, revision == loadID else { return }
+      hasLoaded = true
       originalText = loaded
       text = loaded
-    } catch let error as RemoteFileEditError {
-      errorKey = error.localizationKey
     } catch {
-      errorKey = remoteErrorKey(error)
+      guard !Task.isCancelled, revision == loadID else { return }
+      if let editError = error as? RemoteFileEditError {
+        errorKey = request.previewOnly ? "sftp.preview.unsupported" : editError.localizationKey
+      } else {
+        errorKey = remoteErrorKey(error)
+      }
     }
     isLoading = false
   }
 
   private func save() async {
-    guard isDirty, !isSaving else { return }
+    guard !Task.isCancelled, !request.previewOnly, isDirty, !isSaving, !tooLarge, model.isConnected
+    else { return }
     isSaving = true
+    defer { isSaving = false }
     errorKey = nil
     savedRecently = false
     let snapshot = text
     do {
       try await model.writeTextFile(snapshot, to: request.remotePath)
+      guard !Task.isCancelled else { return }
       originalText = snapshot
       savedRecently = true
-      Task {
-        try? await Task.sleep(for: .seconds(2))
-        savedRecently = false
-      }
-    } catch let error as RemoteFileEditError {
-      errorKey = error.localizationKey
     } catch {
-      errorKey = remoteErrorKey(error)
+      guard !Task.isCancelled else { return }
+      errorKey = (error as? RemoteFileEditError)?.localizationKey ?? remoteErrorKey(error)
     }
-    isSaving = false
   }
 }
 
 #if os(macOS)
-  private struct NativeCodeTextView: NSViewRepresentable {
+  struct NativeCodeTextView: NSViewRepresentable {
     @Binding var text: String
+    let wrapsLines: Bool
+    let editable: Bool
     let font: NSFont
     let palette: MacTerminalPalette
 
@@ -243,13 +311,12 @@ struct RemoteFileEditorSheet: View {
     func makeNSView(context: Context) -> NSScrollView {
       let scrollView = NSScrollView()
       scrollView.hasVerticalScroller = true
-      scrollView.hasHorizontalScroller = true
       scrollView.autohidesScrollers = true
       scrollView.borderType = .noBorder
 
       let textView = NSTextView(frame: .zero)
       textView.delegate = context.coordinator
-      textView.isEditable = true
+      textView.isEditable = editable
       textView.isSelectable = true
       textView.allowsUndo = true
       textView.isRichText = false
@@ -263,12 +330,15 @@ struct RemoteFileEditorSheet: View {
       textView.usesFindBar = true
       textView.isIncrementalSearchingEnabled = true
       textView.textContainerInset = NSSize(width: 12, height: 10)
-      textView.autoresizingMask = [.width]
-      textView.isHorizontallyResizable = false
       textView.isVerticallyResizable = true
-      textView.textContainer?.widthTracksTextView = true
+      textView.maxSize = NSSize(
+        width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
 
       scrollView.documentView = textView
+      if context.coordinator.wrapping != wrapsLines {
+        configureWrapping(textView, in: scrollView)
+        context.coordinator.wrapping = wrapsLines
+      }
       applyStyle(to: textView, scrollView: scrollView)
       textView.string = text
       return scrollView
@@ -277,15 +347,34 @@ struct RemoteFileEditorSheet: View {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
       guard let textView = scrollView.documentView as? NSTextView else { return }
       context.coordinator.text = $text
+      if context.coordinator.wrapping != wrapsLines {
+        configureWrapping(textView, in: scrollView)
+        context.coordinator.wrapping = wrapsLines
+      }
       applyStyle(to: textView, scrollView: scrollView)
-      if textView.string != text {
+      if !textView.string.utf8.elementsEqual(text.utf8) {
         let selection = textView.selectedRanges
         textView.string = text
         textView.selectedRanges = selection
       }
     }
 
+    private func configureWrapping(_ textView: NSTextView, in scrollView: NSScrollView) {
+      scrollView.hasHorizontalScroller = !wrapsLines
+      textView.isHorizontallyResizable = !wrapsLines
+      textView.autoresizingMask = wrapsLines ? [.width] : []
+      textView.textContainer?.widthTracksTextView = wrapsLines
+      if wrapsLines {
+        textView.setFrameSize(
+          NSSize(width: scrollView.contentSize.width, height: textView.frame.height))
+      } else {
+        textView.textContainer?.containerSize = textView.maxSize
+        textView.sizeToFit()
+      }
+    }
+
     private func applyStyle(to textView: NSTextView, scrollView: NSScrollView) {
+      if textView.isEditable != editable { textView.isEditable = editable }
       textView.font = font
       textView.backgroundColor = palette.background
       textView.textColor = palette.foreground
@@ -298,11 +387,12 @@ struct RemoteFileEditorSheet: View {
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
+      var wrapping: Bool?
       var text: Binding<String>
       init(text: Binding<String>) { self.text = text }
       func textDidChange(_ notification: Notification) {
         guard let textView = notification.object as? NSTextView else { return }
-        if text.wrappedValue != textView.string {
+        if !text.wrappedValue.utf8.elementsEqual(textView.string.utf8) {
           text.wrappedValue = textView.string
         }
       }

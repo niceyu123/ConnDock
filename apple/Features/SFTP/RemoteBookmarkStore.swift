@@ -46,7 +46,10 @@ final class RemoteBookmarkStore {
   }
 
   func contains(_ path: String, selectedName: String? = nil, for target: ConnectionTarget) -> Bool {
-    items(for: target).contains { $0.path == path && $0.selectedName == selectedName }
+    items(for: target).contains {
+      $0.path.utf8.elementsEqual(path.utf8)
+        && $0.selectedName.map { RemoteNameID($0) } == selectedName.map { RemoteNameID($0) }
+    }
   }
 
   func toggle(_ path: String, selectedName: String? = nil, for target: ConnectionTarget) throws {
@@ -56,7 +59,8 @@ final class RemoteBookmarkStore {
     let server = RemoteServerIdentity(target)
     var updated = bookmarks
     if let index = updated.firstIndex(where: {
-      $0.server == server && $0.path == path && $0.selectedName == selectedName
+      $0.server == server && $0.path.utf8.elementsEqual(path.utf8)
+        && $0.selectedName.map { RemoteNameID($0) } == selectedName.map { RemoteNameID($0) }
     }) {
       updated.remove(at: index)
     } else {

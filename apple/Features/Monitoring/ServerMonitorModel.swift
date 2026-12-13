@@ -12,6 +12,7 @@ struct MonitorPoint: Identifiable {
 final class ServerMonitorModel {
   private(set) var latest: ServerMetrics?
   private(set) var history: [MonitorPoint] = []
+  var intervalSeconds = 5
   private(set) var isPaused = true
   private(set) var isCollecting = false
   private(set) var sampledAt: Date?
@@ -30,6 +31,11 @@ final class ServerMonitorModel {
     self.isPaused = pausedByDefault
   }
 
+  deinit {
+    collector?.stop()
+    task?.cancel()
+  }
+
   func setConnected(_ connected: Bool) {
     self.connected = connected
     if connected {
@@ -37,6 +43,7 @@ final class ServerMonitorModel {
     } else {
       stopTask()
       latest = nil
+      errorKey = nil
       sampledAt = nil
       lastSampleDurationMs = nil
       history = []
@@ -101,7 +108,7 @@ final class ServerMonitorModel {
                   + elapsed.components.attoseconds / 1_000_000_000_000_000))
             guard !Task.isCancelled, self?.generation == revision else { return }
             self?.accept(metrics, durationMs: ms)
-            try await Task.sleep(for: .seconds(5))
+            try await Task.sleep(for: .seconds(self?.intervalSeconds ?? 5))
           }
         } catch {
           if !Task.isCancelled, self?.generation == revision {

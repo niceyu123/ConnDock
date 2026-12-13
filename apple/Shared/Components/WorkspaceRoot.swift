@@ -8,11 +8,60 @@ public struct WorkspaceRoot: View {
   @State private var groupEditorDismissed = true
   public init() {}
 
+  #if os(macOS)
+    private func sessionEndMessage(_ request: WorkspaceState.SessionEndRequest) -> String {
+      var lines = [
+        request.endpoint,
+        preferences.text(
+          request.closesTab ? "terminal.end.closeDetail" : "terminal.end.disconnectDetail"),
+      ]
+      if request.transfers > 0 {
+        lines.append(
+          String(format: preferences.text("terminal.end.transfers"), Int32(request.transfers)))
+      }
+      if request.forwards > 0 {
+        lines.append(
+          String(format: preferences.text("terminal.end.forwards"), Int32(request.forwards)))
+      }
+      return lines.joined(separator: "\n")
+    }
+  #endif
+
   public var body: some View {
     @Bindable var workspace = workspace
     Group {
       #if os(macOS)
         DesktopWorkspace()
+          .alert(
+            preferences.text(
+              workspace.pendingSessionEnd?.closesTab == true
+                ? "terminal.end.close" : "terminal.end.disconnect"),
+            isPresented: Binding(
+              get: { workspace.pendingSessionEnd != nil },
+              set: { if !$0 { workspace.pendingSessionEnd = nil } }),
+            presenting: workspace.pendingSessionEnd
+          ) { request in
+            Button(preferences.text("action.cancel"), role: .cancel) {}
+            Button(
+              preferences.text(request.closesTab ? "action.closeTab" : "action.disconnect"),
+              role: .destructive
+            ) {
+              workspace.confirmEnd(request)
+            }
+          } message: { request in
+            Text(verbatim: sessionEndMessage(request))
+          }
+          .task { await workspace.observeNetwork() }
+          .onReceive(
+            NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
+          ) { _ in
+            workspace.systemWillSleep()
+          }
+          .onReceive(
+            NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+          ) { _ in
+            workspace.systemDidWake()
+          }
       #else
         MobileWorkspace()
       #endif
@@ -28,7 +77,7 @@ public struct WorkspaceRoot: View {
         host: workspace.editingHostID.flatMap { workspace.library?.host($0) },
         target: workspace.reconnectTarget, requireCredential: workspace.requireCredentialInput,
         testOnly: workspace.editorTestOnly, persistenceAvailable: workspace.library != nil,
-        connectionOptions: workspace.reconnectOptions)
+        connectionOptions: workspace.reconnectOptions, initialGroupID: workspace.newHostGroupID)
     }
     .sheet(isPresented: $workspace.showQuickConnect) {
       #if os(macOS)
@@ -100,6 +149,9 @@ public struct WorkspaceRoot: View {
   }
 
   struct DesktopWorkspace: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var windowSize = CGSize(width: 1360, height: 820)
+
     @Environment(AppPreferences.self) private var preferences
     @Environment(WorkspaceState.self) private var workspace
     @Environment(\.colorScheme) private var scheme
@@ -107,13 +159,18 @@ public struct WorkspaceRoot: View {
     var body: some View {
       @Bindable var preferences = preferences
       let palette = WorkspacePalette(scheme: scheme)
-      let leftClusterWidth: CGFloat = preferences.sidebarVisible ? preferences.sidebarWidth : 114
+      let sideLimit = max(200, min(340, (Double(windowSize.width) - 640) / 2))
+      let inspectorLimit = max(240, min(360, (Double(windowSize.width) - 600) / 2))
+      let bottomLimit = max(160, min(420, Double(windowSize.height) - 410))
+      let sidebarWidth = min(preferences.sidebarWidth, sideLimit)
+      let leftClusterWidth: CGFloat = preferences.sidebarVisible ? sidebarWidth + 6 : 139
 
       VStack(spacing: 0) {
         // 1. 顶部全局导航（与红绿灯同行紧邻排列，消除顶部多余空白）
         HStack(spacing: 0) {
           HStack(spacing: 3) {
             Color.clear.frame(width: 78, height: 1)  // Native traffic lights.
+            BrandIcon(size: 20).padding(.trailing, 3)
             Button {
               withAnimation(.easeInOut(duration: 0.2)) {
                 preferences.sidebarVisible.toggle()
@@ -146,24 +203,17 @@ public struct WorkspaceRoot: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 3) {
-              Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                  preferences.filesVisible.toggle()
-                }
-              } label: {
-                Image(systemName: "rectangle.bottomthird.inset.filled")
-                  .font(.system(size: 12.5, weight: .medium))
-                  .foregroundStyle(preferences.filesVisible ? .primary : .secondary)
-                  .frame(width: 26, height: 26)
+              IconButton(
+                key: preferences.focusMode ? "layout.exitFocus" : "layout.enterFocus",
+                symbol: preferences.focusMode
+                  ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                macSize: 26
+              ) {
+                preferences.focusMode.toggle()
               }
-              .buttonStyle(SidebarButtonStyle())
-              .accessibilityLabel(
-                preferences.text(preferences.filesVisible ? "layout.hideFiles" : "layout.showFiles")
-              )
-              .help(
-                preferences.text(preferences.filesVisible ? "layout.hideFiles" : "layout.showFiles")
-              )
-              .accessibilityIdentifier("layout.toggleBottomPanel")
+              .buttonStyle(SidebarButtonStyle(selected: preferences.focusMode))
+              .foregroundStyle(preferences.focusMode ? .primary : .secondary)
+              .accessibilityIdentifier("layout.focusMode")
 
               Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -191,17 +241,17 @@ public struct WorkspaceRoot: View {
           }
         }
         .frame(height: 38)
-        .background(WindowDragArea())
+        .background(WindowDragArea(workspace: workspace))
 
         // 2. 主体布局：左侧无缝侧边栏 + 右侧内嵌圆角工作区卡片
         HStack(spacing: 0) {
           if preferences.sidebarVisible {
             HostSidebar()
-              .frame(width: preferences.sidebarWidth)
+              .frame(width: sidebarWidth)
               .transition(.move(edge: .leading))
             ResizableDivider(
               dimension: $preferences.sidebarWidth, axis: .horizontal,
-              range: 200...340, labelKey: "layout.resizeSidebar", showsLine: false)
+              range: 200...sideLimit, labelKey: "layout.resizeSidebar", showsLine: false)
           }
 
           HStack(spacing: 0) {
@@ -212,21 +262,28 @@ public struct WorkspaceRoot: View {
               if preferences.filesVisible {
                 ResizableDivider(
                   dimension: $preferences.filesHeight, axis: .vertical,
-                  range: 160...420, direction: -1,
+                  range: 160...bottomLimit, direction: -1,
                   labelKey: "layout.resizeFiles")
               }
               FilesPanel()
-                .frame(height: preferences.filesVisible ? preferences.filesHeight : 34)
+                .frame(
+                  height: preferences.focusMode
+                    ? 0
+                    : (preferences.filesVisible ? min(preferences.filesHeight, bottomLimit) : 34)
+                )
+                .clipped()
+                .allowsHitTesting(!preferences.focusMode)
+                .accessibilityHidden(preferences.focusMode)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if preferences.inspectorVisible {
               ResizableDivider(
                 dimension: $preferences.inspectorWidth, axis: .horizontal,
-                range: 240...360, direction: -1,
+                range: 240...inspectorLimit, direction: -1,
                 labelKey: "layout.resizeInspector")
               MonitorPanel()
-                .frame(width: preferences.inspectorWidth)
+                .frame(width: min(preferences.inspectorWidth, inspectorLimit))
                 .transition(.move(edge: .trailing))
             }
           }
@@ -249,18 +306,42 @@ public struct WorkspaceRoot: View {
       .ignoresSafeArea(.container, edges: .top)
       .tint(palette.accent)
       .frame(minWidth: 1040, minHeight: 680)
+      .onGeometryChange(for: CGSize.self) {
+        $0.size
+      } action: { size in
+        windowSize = size
+        preferences.compactWorkspace = size.width < 1200
+      }
+      .onChange(
+        of: workspace.selectedSession != nil || workspace.selectedSplit != nil, initial: true
+      ) { _, active in
+        preferences.hasWorkspaceSession = active
+      }
+      .transaction { transaction in
+        if reduceMotion {
+          transaction.disablesAnimations = true
+          transaction.animation = nil
+        }
+      }
       .focusedSceneValue(\.sshWorkspaceActive, true)
     }
   }
 
   struct WindowDragArea: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { DragView() }
+    let workspace: WorkspaceState
+    func makeNSView(context: Context) -> NSView {
+      let view = DragView()
+      view.workspace = workspace
+      return view
+    }
     func updateNSView(_ nsView: NSView, context: Context) {}
 
     private class DragView: NSView {
+      weak var workspace: WorkspaceState?
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
+        workspace?.workspaceWindow = window
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.styleMask.insert(.fullSizeContentView)
@@ -301,8 +382,10 @@ public struct WorkspaceRoot: View {
       }
       CommandGroup(after: .newItem) {
         if workspaceActive == true {
-          Button(preferences.text("action.closeTab")) { workspace.closeTab(workspace.selection) }
-            .keyboardShortcut("w")
+          Button(preferences.text("action.closeTab")) {
+            workspace.requestSessionEnd(workspace.selection)
+          }
+          .keyboardShortcut("w")
         }
       }
       CommandGroup(after: .pasteboard) {
@@ -317,10 +400,19 @@ public struct WorkspaceRoot: View {
         Button(preferences.text("terminal.split.vertical")) {
           workspace.splitSelected(axis: .vertical)
         }.keyboardShortcut("d", modifiers: [.command, .shift])
+        Button(preferences.text("terminal.split.other")) { workspace.focusOtherPane() }
+          .keyboardShortcut("]", modifiers: [.command, .option])
+          .disabled(workspaceActive != true || workspace.selectedSplit == nil)
+        Button(preferences.text("terminal.split.swap")) { workspace.swapSelectedPanes() }
+          .keyboardShortcut("s", modifiers: [.command, .option])
+          .disabled(workspaceActive != true || workspace.selectedSplit == nil)
         Menu(preferences.text("terminal.split.title")) {
           TerminalSplitMenu().environment(preferences).environment(workspace)
         }
         Divider()
+        Button(preferences.text(preferences.focusMode ? "layout.exitFocus" : "layout.enterFocus")) {
+          preferences.focusMode.toggle()
+        }.keyboardShortcut("f", modifiers: [.command, .shift])
         Toggle(preferences.text("layout.sidebar"), isOn: $preferences.sidebarVisible)
           .keyboardShortcut("b")
         Toggle(preferences.text("layout.inspector"), isOn: $preferences.inspectorVisible)

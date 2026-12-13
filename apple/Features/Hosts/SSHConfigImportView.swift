@@ -140,10 +140,16 @@ private struct SSHConfigImportSheet: View {
   }
 
   var body: some View {
-    NavigationStack {
+    let eligible = eligibleIDs
+    let selectedCount = selectedIDs.intersection(eligible).count
+    return NavigationStack {
       Form {
         Section {
-          Text(verbatim: document.name).font(.headline)
+          Label {
+            Text(verbatim: document.name).font(.headline).lineLimit(2).truncationMode(.middle)
+          } icon: {
+            Image(systemName: "doc.text").foregroundStyle(.secondary)
+          }
           Copy("sshConfig.explanation").foregroundStyle(.secondary)
           Copy("sshConfig.credentialsDetail").foregroundStyle(.secondary)
         }
@@ -178,14 +184,20 @@ private struct SSHConfigImportSheet: View {
           } else {
             Section {
               if report == nil {
-                Button(
-                  preferences.text(
-                    eligibleIDs.isSubset(of: selectedIDs)
-                      ? "sshConfig.selectNone" : "sshConfig.selectAll")
-                ) {
-                  selectedIDs = eligibleIDs.isSubset(of: selectedIDs) ? [] : eligibleIDs
+                HStack {
+                  Copy("sshConfig.selected")
+                  Text(verbatim: "\(selectedCount) / \(eligible.count)")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                  Spacer()
+                  Button(
+                    preferences.text(
+                      eligible.isSubset(of: selectedIDs)
+                        ? "sshConfig.selectNone" : "sshConfig.selectAll")
+                  ) {
+                    selectedIDs = eligible.isSubset(of: selectedIDs) ? [] : eligible
+                  }
+                  .disabled(eligible.isEmpty || parsing || saving)
                 }
-                .disabled(eligibleIDs.isEmpty || parsing || saving)
               }
               ForEach(parsed.entries) { entry in
                 entryView(entry)
@@ -220,7 +232,7 @@ private struct SSHConfigImportSheet: View {
           if report == nil {
             Button(preferences.text("sshConfig.saveSelected")) { save() }
               .disabled(
-                parsing || saving || selectedIDs.intersection(eligibleIDs).isEmpty
+                parsing || saving || selectedCount == 0
                   || workspace.library == nil
               )
               .accessibilityIdentifier("sshConfigSaveSelected")
@@ -232,7 +244,7 @@ private struct SSHConfigImportSheet: View {
     .task(id: defaultUsername) { await parse() }
     .onDisappear { savingTask?.cancel() }
     #if os(macOS)
-      .frame(width: 640, height: 700)
+      .frame(minWidth: 540, idealWidth: 640, minHeight: 420, idealHeight: 640)
     #endif
   }
 
@@ -271,7 +283,8 @@ private struct SSHConfigImportSheet: View {
 
   private func issueView(_ issue: SSHConfigIssue) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      Copy(issue.key).font(.caption).foregroundStyle(.red)
+      SymbolLabel(key: issue.key, symbol: "exclamationmark.triangle").font(.callout)
+        .foregroundStyle(.red)
       if let line = issue.line {
         HStack(spacing: 6) {
           Text(
@@ -280,7 +293,7 @@ private struct SSHConfigImportSheet: View {
               Int64(line)))
           if let directive = issue.directive { Text(verbatim: directive) }
         }
-        .font(.caption2.monospaced()).foregroundStyle(.secondary)
+        .font(.caption.monospaced()).foregroundStyle(.secondary)
       }
     }
   }

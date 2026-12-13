@@ -613,6 +613,40 @@
         }
       }
     },
+    "backup.expectedNew" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hosts to add (estimated)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预计新增主机"
+          }
+        }
+      }
+    },
+    "backup.expectedSkipped" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duplicates to skip (estimated)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预计跳过重复主机"
+          }
+        }
+      }
+    },
     "backup.export" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -800,6 +834,23 @@
         }
       }
     },
+    "backup.onlyDuplicates" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show only duplicate hosts"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅显示重复主机"
+          }
+        }
+      }
+    },
     "backup.password" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -936,6 +987,23 @@
         }
       }
     },
+    "backup.willSkip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duplicate · Skip"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重复 · 将跳过"
+          }
+        }
+      }
+    },
     "commands.add" : {
       "localizations" : {
         "en" : {
@@ -948,6 +1016,91 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加命令"
+          }
+        }
+      }
+    },
+    "commands.allCategories" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All Categories"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部分类"
+          }
+        }
+      }
+    },
+    "commands.alreadySaved" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Already in Saved Commands"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存为常用命令"
+          }
+        }
+      }
+    },
+    "commands.byName" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name (A–Z)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按名称排序"
+          }
+        }
+      }
+    },
+    "commands.category" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Category"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分类"
+          }
+        }
+      }
+    },
+    "commands.categoryInvalid" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a single line of up to 128 bytes for the category."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分类需为单行且不超过 128 字节。"
           }
         }
       }
@@ -980,6 +1133,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "命令内容"
+          }
+        }
+      }
+    },
+    "commands.deleteTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete this snippet?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除这条常用命令？"
+          }
+        }
+      }
+    },
+    "commands.discardTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discard changes to this snippet?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃对这条命令的修改？"
           }
         }
       }
@@ -1080,6 +1267,108 @@
         }
       }
     },
+    "commands.expandedTooLarge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The filled command exceeds 8,192 bytes. Shorten the parameter values."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "填入参数后命令超过 8192 字节，请缩短参数值。"
+          }
+        }
+      }
+    },
+    "commands.favorite" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add to Favorites"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收藏命令"
+          }
+        }
+      }
+    },
+    "commands.favoritesFirst" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Favorites First"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收藏优先"
+          }
+        }
+      }
+    },
+    "commands.favoritesOnly" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Favorites Only"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只看收藏"
+          }
+        }
+      }
+    },
+    "commands.fillParameters" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fill parameters and review"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "填写参数并核对命令"
+          }
+        }
+      }
+    },
+    "commands.filter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter and sort commands"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "筛选与排序命令"
+          }
+        }
+      }
+    },
     "commands.insert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1097,6 +1386,23 @@
         }
       }
     },
+    "commands.loading" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading saved commands…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在读取常用命令…"
+          }
+        }
+      }
+    },
     "commands.name" : {
       "localizations" : {
         "en" : {
@@ -1109,6 +1415,142 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "命令名称"
+          }
+        }
+      }
+    },
+    "commands.noResults" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matching commands"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的命令"
+          }
+        }
+      }
+    },
+    "commands.parameterHelp" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use {{name}} for a parameter. Repeated names share one value. Values are entered before running."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用 {{名称}} 标记参数，执行前填写。同名参数只需填写一次。"
+          }
+        }
+      }
+    },
+    "commands.parameterInvalid" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use 1–8 distinct parameters. Names accept up to 32 letters, numbers or underscores."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请设置 1 至 8 个不同参数。名称限 32 个字符，可用文字、数字和下划线。"
+          }
+        }
+      }
+    },
+    "commands.parameters" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parameter template"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "参数模板"
+          }
+        }
+      }
+    },
+    "commands.productionReview" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I verified the production host and the full command."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我已核对生产环境主机和完整命令。"
+          }
+        }
+      }
+    },
+    "commands.replace" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "替换"
+          }
+        }
+      }
+    },
+    "commands.replaceDraft" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace current draft?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "替换当前草稿？"
+          }
+        }
+      }
+    },
+    "commands.requiresReview" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This snippet cannot fit in the single-line field. Use Run to review the full command and target before confirming."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此片段不适用于单行输入栏。请点击执行，核对完整命令和目标后再确认。"
           }
         }
       }
@@ -1167,13 +1609,47 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Filter commands…"
+            "value" : "Search name, category or command…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "筛选命令…"
+            "value" : "搜索名称、分类或命令…"
+          }
+        }
+      }
+    },
+    "commands.showInPanel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View in Commands"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在命令面板查看"
+          }
+        }
+      }
+    },
+    "commands.sort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sort Order"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排序方式"
           }
         }
       }
@@ -1222,6 +1698,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "命令"
+          }
+        }
+      }
+    },
+    "commands.unfavorite" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove from Favorites"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消收藏命令"
+          }
+        }
+      }
+    },
+    "commands.valueHelp" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use letters, numbers or _-./:@ up to 256 bytes per value. Values appear in the terminal. Do not enter secrets."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每项限 256 字节，可用文字、数字和 _-./:@ 。参数会显示在终端中，请勿填写密码或密钥。"
           }
         }
       }
@@ -1345,6 +1855,23 @@
         }
       }
     },
+    "group.newConnection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New Connection in Group"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此分组中新建连接"
+          }
+        }
+      }
+    },
     "group.rename" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1362,6 +1889,40 @@
         }
       }
     },
+    "group.tooLong" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use up to 64 characters for the group name."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分组名称最多 64 个字符。"
+          }
+        }
+      }
+    },
+    "groups.collapseAll" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapse All Groups"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "折叠所有分组"
+          }
+        }
+      }
+    },
     "groups.collapsed" : {
       "localizations" : {
         "en" : {
@@ -1374,6 +1935,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已折叠"
+          }
+        }
+      }
+    },
+    "groups.expandAll" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expand All Groups"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开所有分组"
           }
         }
       }
@@ -1645,6 +2223,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "连接 JumpServer 等堡垒机时建议开启：暂停后台资源监控自动采样，且 SFTP 仅在手动点击时连接，避免触发多余通道或审计告警。"
+          }
+        }
+      }
+    },
+    "host.cancelTest" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel Test"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消测试"
           }
         }
       }
@@ -1921,6 +2516,23 @@
         }
       }
     },
+    "host.fillEndpoint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fill User, Host and Port"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "填入用户名、主机和端口"
+          }
+        }
+      }
+    },
     "host.hidePassword" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1951,6 +2563,57 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "地址、端口、账号或认证方式已变化。连接时请重新输入凭据；旧凭据不会自动用于新目标。"
+          }
+        }
+      }
+    },
+    "host.invalidAddress" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a hostname or IP address without spaces, / or @ (up to 253 bytes)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入主机名或 IP 地址，不含空格、/ 或 @，最长 253 字节。"
+          }
+        }
+      }
+    },
+    "host.invalidPort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a port from 1 to 65535."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入 1 至 65535 之间的端口号。"
+          }
+        }
+      }
+    },
+    "host.invalidUsername" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a username without control characters (up to 256 bytes)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入用户名，不含控制字符，最长 256 字节。"
           }
         }
       }
@@ -2363,6 +3026,23 @@
         }
       }
     },
+    "hosts.allEnvironments" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All Environments"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部环境"
+          }
+        }
+      }
+    },
     "hosts.allGroups" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2376,6 +3056,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全部分组"
+          }
+        }
+      }
+    },
+    "hosts.clearSearch" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear Search"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清空搜索"
+          }
+        }
+      }
+    },
+    "hosts.compactRows" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compact Rows"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧凑列表"
           }
         }
       }
@@ -2584,6 +3298,23 @@
         }
       }
     },
+    "hosts.listOptions" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter by environment and adjust row density"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "筛选环境与调整列表密度"
+          }
+        }
+      }
+    },
     "hosts.localWorkspace" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2597,6 +3328,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本地工作区"
+          }
+        }
+      }
+    },
+    "hosts.moveToGroup" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Group"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移到分组"
           }
         }
       }
@@ -2703,6 +3451,23 @@
         }
       }
     },
+    "hosts.resetFilter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置"
+          }
+        }
+      }
+    },
     "hosts.search" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2716,6 +3481,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索服务器"
+          }
+        }
+      }
+    },
+    "hosts.searchHelp" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Combine terms with spaces to search hosts, groups, users, ports, tags and notes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用空格分隔关键词，可组合搜索主机、分组、用户名、端口、标签和备注。"
           }
         }
       }
@@ -3005,6 +3787,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "English"
+          }
+        }
+      }
+    },
+    "layout.enterFocus" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter Focus Mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进入专注模式"
+          }
+        }
+      }
+    },
+    "layout.exitFocus" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exit Focus Mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出专注模式"
           }
         }
       }
@@ -4679,13 +5495,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Disk"
+            "value" : "Root disk (/)"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "磁盘"
+            "value" : "根分区 (/)"
           }
         }
       }
@@ -4724,6 +5540,40 @@
         }
       }
     },
+    "monitor.interfaces" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Network interfaces"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网卡明细"
+          }
+        }
+      }
+    },
+    "monitor.interval" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh interval"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新间隔"
+          }
+        }
+      }
+    },
     "monitor.lastSample" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4758,6 +5608,40 @@
         }
       }
     },
+    "monitor.load" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Load • 1 / 5 / 15 min"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "平均负载 · 1 / 5 / 15 分钟"
+          }
+        }
+      }
+    },
+    "monitor.logicalCPUs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Logical CPUs"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "逻辑 CPU 数"
+          }
+        }
+      }
+    },
     "monitor.memory" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4771,6 +5655,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "内存"
+          }
+        }
+      }
+    },
+    "monitor.mounts" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other local mounts"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他本地挂载点"
           }
         }
       }
@@ -4805,6 +5706,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂无服务器详情"
+          }
+        }
+      }
+    },
+    "monitor.options" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh interval and chart range"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新间隔与图表范围"
           }
         }
       }
@@ -4877,6 +5795,40 @@
         }
       }
     },
+    "monitor.sampleDuration" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sample duration"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "采样耗时"
+          }
+        }
+      }
+    },
+    "monitor.sampleRange" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recent samples to show"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示最近的采样点数"
+          }
+        }
+      }
+    },
     "monitor.sampling" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4894,19 +5846,53 @@
         }
       }
     },
+    "monitor.seconds" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d s"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d 秒"
+          }
+        }
+      }
+    },
+    "monitor.snapshot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last sample · stopped"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂停更新"
+          }
+        }
+      }
+    },
     "monitor.standbyDetail" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Click below or any metric card to start collecting. Zero background overhead while idle."
+            "value" : "Start monitoring to sample CPU, memory, disk and network usage. Collection pauses when the panel is hidden."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "点击下方按钮或任意指标卡片开始采集，未开启时零后台开销。"
+            "value" : "开始监控后显示 CPU、内存、磁盘和网络用量。收起面板后暂停采集。"
           }
         }
       }
@@ -4924,6 +5910,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "开始监控"
+          }
+        }
+      }
+    },
+    "monitor.swap" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swap"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "交换空间"
+          }
+        }
+      }
+    },
+    "monitor.swapDisabled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not configured"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未配置"
           }
         }
       }
@@ -5200,6 +6220,57 @@
         }
       }
     },
+    "quickConnect.hostHint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "↑↓ Select · Return to open · ⌥↩ Connect in a new tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "↑↓ 选择 · 回车打开 · ⌥↩ 在新标签连接"
+          }
+        }
+      }
+    },
+    "quickConnect.hosts" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hosts"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主机"
+          }
+        }
+      }
+    },
+    "quickConnect.insert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Insert into Draft"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "填入命令栏"
+          }
+        }
+      }
+    },
     "quickConnect.kind.command" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5268,6 +6339,40 @@
         }
       }
     },
+    "quickConnect.navigation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "↑↓ Select · Return to open or insert · Esc to close"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "↑↓ 选择 · 回车打开或填入 · Esc 关闭"
+          }
+        }
+      }
+    },
+    "quickConnect.needsTerminal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select a connected SSH terminal to insert a snippet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先选择已连接的 SSH 终端，再填入命令片段。"
+          }
+        }
+      }
+    },
     "quickConnect.placeholder" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5281,6 +6386,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索主机、标签页、命令，或输入 user@host[:port]…"
+          }
+        }
+      }
+    },
+    "quickConnect.refine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try another keyword or search in All."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "试试其他关键词，或切换到“全部”搜索。"
+          }
+        }
+      }
+    },
+    "quickConnect.scope" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search Scope"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索范围"
+          }
+        }
+      }
+    },
+    "quickConnect.searchHosts" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search hosts, users, ports or tags · Separate terms with spaces"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索主机、用户、端口或标签，多个关键词用空格分隔"
+          }
+        }
+      }
+    },
+    "quickConnect.searchSnippets" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search snippet names or commands…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索片段名称或命令内容…"
+          }
+        }
+      }
+    },
+    "quickConnect.searchTabs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search tabs by title, host or username…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索标签页标题、主机地址或用户名…"
+          }
+        }
+      }
+    },
+    "quickConnect.tabs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tabs"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签页"
           }
         }
       }
@@ -5710,6 +6917,91 @@
         }
       }
     },
+    "settings.findCategory" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find settings"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索设置"
+          }
+        }
+      }
+    },
+    "settings.findShortcut" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search actions or keys, e.g. Cmd + T"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索操作或按键，例如 Cmd + T"
+          }
+        }
+      }
+    },
+    "settings.firstTabs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select tabs 1–8"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 1 至 8 个标签页"
+          }
+        }
+      }
+    },
+    "settings.focusMode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toggle Focus Mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换专注模式"
+          }
+        }
+      }
+    },
+    "settings.folderError" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t save access to this folder. The previous download location is still in use."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存该文件夹的访问权限，仍使用原来的下载位置。"
+          }
+        }
+      }
+    },
     "settings.general" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5808,6 +7100,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "语言"
+          }
+        }
+      }
+    },
+    "settings.lastTab" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select the last tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到最后一个标签页"
+          }
+        }
+      }
+    },
+    "settings.layoutDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Panel changes exit Focus Mode. Reset Layout restores default sizes and automatic panel visibility."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调整面板会退出专注模式。重置布局将恢复默认尺寸，并根据窗口大小和会话状态自动显示面板。"
+          }
+        }
+      }
+    },
+    "settings.monitorInterval" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server monitor refresh interval"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器监控刷新间隔"
+          }
+        }
+      }
+    },
+    "settings.noMatches" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matches"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配结果"
+          }
+        }
+      }
+    },
+    "settings.panelSizes" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Panel Sizes (pt)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "面板尺寸（点）"
+          }
+        }
+      }
+    },
+    "settings.panelSizesDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set widths for the sidebar, inspector and directory tree, and height for the SFTP panel. Small windows may display smaller panels."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可调整侧栏、信息面板和目录树的宽度，以及 SFTP 面板的高度。窗口较小时，实际尺寸会随可用空间缩小。"
           }
         }
       }
@@ -6016,6 +7410,40 @@
         }
       }
     },
+    "settings.sessionTools" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session Tools"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话工具"
+          }
+        }
+      }
+    },
+    "settings.shortcuts" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keyboard Shortcuts"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "键盘快捷键"
+          }
+        }
+      }
+    },
     "settings.terminal" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6150,6 +7578,23 @@
         }
       }
     },
+    "settings.treeWidth" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SFTP directory tree"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SFTP 目录树"
+          }
+        }
+      }
+    },
     "sftp.addBookmark" : {
       "localizations" : {
         "en" : {
@@ -6162,6 +7607,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收藏路径"
+          }
+        }
+      }
+    },
+    "sftp.back" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后退"
           }
         }
       }
@@ -6196,6 +7658,261 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按需连接，避免在登录 JumpServer 等堡垒机时自动打开额外子系统通道。"
+          }
+        }
+      }
+    },
+    "sftp.batch.clear" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear Selection"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消选择"
+          }
+        }
+      }
+    },
+    "sftp.batch.copyPaths" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Selected Paths"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制所选路径"
+          }
+        }
+      }
+    },
+    "sftp.batch.delete" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete Selected Items"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除所选项目"
+          }
+        }
+      }
+    },
+    "sftp.batch.download" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Download Selected Files"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载所选文件"
+          }
+        }
+      }
+    },
+    "sftp.batch.duplicate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Several local files have the same name. Upload them separately."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选文件中有重名项，请分开上传。"
+          }
+        }
+      }
+    },
+    "sftp.batch.extend" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extend Selection"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扩展选区"
+          }
+        }
+      }
+    },
+    "sftp.batch.filesOnly" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select files only to download."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载时请只选文件。"
+          }
+        }
+      }
+    },
+    "sftp.batch.interrupted" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deletion stopped. Refresh the directory to verify the remaining items."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除已停止，请刷新目录核对剩余项目。"
+          }
+        }
+      }
+    },
+    "sftp.batch.removed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleted"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已删除"
+          }
+        }
+      }
+    },
+    "sftp.batch.selectAll" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select All Visible Items"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全选当前可见项目"
+          }
+        }
+      }
+    },
+    "sftp.batch.selected" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selected"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选"
+          }
+        }
+      }
+    },
+    "sftp.batch.skip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skip Existing Files"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跳过同名文件"
+          }
+        }
+      }
+    },
+    "sftp.batch.stop" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop After Current Item"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成当前项后停止"
+          }
+        }
+      }
+    },
+    "sftp.batch.unconfirmed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "First unconfirmed item"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首个未确认删除的项目"
+          }
+        }
+      }
+    },
+    "sftp.batch.unknownSize" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Size unavailable"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "总大小未知"
           }
         }
       }
@@ -6283,6 +8000,23 @@
         }
       }
     },
+    "sftp.chmod.invalid" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter one to four octal digits (0–7)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入 1 至 4 位八进制数字（0–7）。"
+          }
+        }
+      }
+    },
     "sftp.chmod.matrix" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6347,6 +8081,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有者"
+          }
+        }
+      }
+    },
+    "sftp.chmod.presets" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permission Presets"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "常用权限"
           }
         }
       }
@@ -6555,6 +8306,23 @@
         }
       }
     },
+    "sftp.copyName" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制名称"
+          }
+        }
+      }
+    },
     "sftp.copyPath" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6619,6 +8387,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下载到…"
+          }
+        }
+      }
+    },
+    "sftp.drop.filesOnly" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Files only. Folders aren’t supported."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅支持拖入文件，不支持文件夹。"
           }
         }
       }
@@ -6741,6 +8526,23 @@
         }
       }
     },
+    "sftp.editor.disconnected" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection lost. The editor is read-only. Copy any unsaved changes before closing."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接已断开，编辑器已切换为只读。关闭前请复制需要保留的修改。"
+          }
+        }
+      }
+    },
     "sftp.editor.lines" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6771,6 +8573,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在读取远程文件…"
+          }
+        }
+      }
+    },
+    "sftp.editor.overLimit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This file exceeds the 512 KiB editing limit. Reduce its size before saving."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内容已超过 512 KiB 的编辑上限，请缩减后再保存。"
           }
         }
       }
@@ -6822,6 +8641,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有未保存的修改"
+          }
+        }
+      }
+    },
+    "sftp.editor.wrap" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wrap Long Lines"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动换行"
           }
         }
       }
@@ -6978,6 +8814,23 @@
         }
       }
     },
+    "sftp.exitFilter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close the filter from the search field"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在筛选框中退出筛选"
+          }
+        }
+      }
+    },
     "sftp.files" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7012,6 +8865,23 @@
         }
       }
     },
+    "sftp.filterCount" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Matching items / total items"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匹配项数 / 总项数"
+          }
+        }
+      }
+    },
     "sftp.followTerminal" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7025,6 +8895,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "跟随终端目录"
+          }
+        }
+      }
+    },
+    "sftp.forward" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forward"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前进"
           }
         }
       }
@@ -7046,6 +8933,23 @@
         }
       }
     },
+    "sftp.hideDotFiles" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide dotfiles"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏点开头的项目"
+          }
+        }
+      }
+    },
     "sftp.hideTree" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7063,6 +8967,23 @@
         }
       }
     },
+    "sftp.history" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Directory history"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录历史"
+          }
+        }
+      }
+    },
     "sftp.home" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7076,6 +8997,57 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "主目录"
+          }
+        }
+      }
+    },
+    "sftp.info" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get Info"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示简介"
+          }
+        }
+      }
+    },
+    "sftp.info.group" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group (GID)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用户组 (GID)"
+          }
+        }
+      }
+    },
+    "sftp.info.owner" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Owner (UID)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有者 (UID)"
           }
         }
       }
@@ -7215,6 +9187,23 @@
         }
       }
     },
+    "sftp.openEntry" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open a folder or edit a file in the list"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在文件列表中打开目录或编辑文件"
+          }
+        }
+      }
+    },
     "sftp.openInTerminal" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7334,6 +9323,227 @@
         }
       }
     },
+    "sftp.preview" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview Text"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览文本"
+          }
+        }
+      }
+    },
+    "sftp.preview.readOnly" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read-only preview"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只读预览"
+          }
+        }
+      }
+    },
+    "sftp.preview.selection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview file or show info"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览文件或查看属性"
+          }
+        }
+      }
+    },
+    "sftp.preview.unsupported" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview supports UTF-8 text up to 512 KiB. Download this file to view it locally."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅支持预览不超过 512 KiB 的 UTF-8 文本。请下载到本机查看。"
+          }
+        }
+      }
+    },
+    "sftp.queue.active" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Active"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进行中"
+          }
+        }
+      }
+    },
+    "sftp.queue.attention" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs attention"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需处理"
+          }
+        }
+      }
+    },
+    "sftp.queue.clearCompleted" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear Completed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除已完成"
+          }
+        }
+      }
+    },
+    "sftp.queue.clearHint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove completed records only. Local and remote files are kept."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只移除已完成的记录，保留本机和远程文件。"
+          }
+        }
+      }
+    },
+    "sftp.queue.empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No transfers in this category."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此分类下暂无任务。"
+          }
+        }
+      }
+    },
+    "sftp.queue.next" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Front of Queue"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移到等待队列首位"
+          }
+        }
+      }
+    },
+    "sftp.queue.pendingSave" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save locally"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待保存"
+          }
+        }
+      }
+    },
+    "sftp.queue.removeRecord" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove from List"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除记录"
+          }
+        }
+      }
+    },
+    "sftp.queue.showAll" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show All"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看全部"
+          }
+        }
+      }
+    },
     "sftp.refresh" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7431,6 +9641,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "存储到本机…"
+          }
+        }
+      }
+    },
+    "sftp.selectEntry" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select the previous or next item in the list"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在文件列表中选择上一项或下一项"
           }
         }
       }
@@ -8233,6 +10460,227 @@
         }
       }
     },
+    "ssh.recovery.auto" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reconnect once"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "掉线后重连一次"
+          }
+        }
+      }
+    },
+    "ssh.recovery.autoDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This session only. After an unexpected loss, wait up to 65 seconds for network and focus, including a 5-second countdown, then retry in a new tab."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅本次会话有效。意外掉线后等待网络和工作区恢复，倒计时 5 秒后在新标签重连。含倒计时最多等待 65 秒。"
+          }
+        }
+      }
+    },
+    "ssh.recovery.check" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check SSH connection"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查 SSH 连接"
+          }
+        }
+      }
+    },
+    "ssh.recovery.checkHint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check the authenticated SSH channel. The value shows the last channel-open round trip."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查已认证的 SSH 连接。数值为上次打开通道的往返耗时。"
+          }
+        }
+      }
+    },
+    "ssh.recovery.checkedAt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last check"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上次检查"
+          }
+        }
+      }
+    },
+    "ssh.recovery.countdown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New tab reconnect countdown (s)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新标签重连倒计时（秒）"
+          }
+        }
+      }
+    },
+    "ssh.recovery.elapsed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection time"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接耗时"
+          }
+        }
+      }
+    },
+    "ssh.recovery.manual" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic reconnect unavailable. Reconnect manually."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动重连条件未满足，请手动重连。"
+          }
+        }
+      }
+    },
+    "ssh.recovery.offline" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Network unavailable. Waiting for SSH status."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前网络不可用，正在等待 SSH 连接状态更新。"
+          }
+        }
+      }
+    },
+    "ssh.recovery.preparing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing to reconnect…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备重连…"
+          }
+        }
+      }
+    },
+    "ssh.recovery.roundTrip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Channel RTT"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通道往返"
+          }
+        }
+      }
+    },
+    "ssh.recovery.uncertain" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check inconclusive"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能确认连接"
+          }
+        }
+      }
+    },
+    "ssh.recovery.waiting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for network and active window…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待网络恢复并返回工作区…"
+          }
+        }
+      }
+    },
     "ssh.state.authenticating" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8981,6 +11429,23 @@
         }
       }
     },
+    "sshConfig.selected" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selected / eligible"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选 / 可导入"
+          }
+        }
+      }
+    },
     "sshConfig.skipped" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9151,6 +11616,23 @@
         }
       }
     },
+    "terminal.commandInput.clear" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear Command"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清空命令"
+          }
+        }
+      }
+    },
     "terminal.commandInput.copy" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9287,6 +11769,40 @@
         }
       }
     },
+    "terminal.commandTarget" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send to"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送至"
+          }
+        }
+      }
+    },
+    "terminal.connectedDuration" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Time connected"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已连接时长"
+          }
+        }
+      }
+    },
     "terminal.context.clear" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9344,13 +11860,132 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Create a connection and verify the server identity to open an SSH terminal."
+            "value" : "Choose a saved host or start a new SSH connection."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新建连接，验证服务器身份后打开 SSH 终端。"
+            "value" : "选择已保存的主机，或新建 SSH 连接。"
+          }
+        }
+      }
+    },
+    "terminal.end.close" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close this connected tab?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭已连接的标签页？"
+          }
+        }
+      }
+    },
+    "terminal.end.closeDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The SSH connection will end and this tab’s terminal output will be cleared."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将断开 SSH 连接，并清除该标签页的终端输出。"
+          }
+        }
+      }
+    },
+    "terminal.end.disconnect" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnect this session?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开当前 SSH 连接？"
+          }
+        }
+      }
+    },
+    "terminal.end.disconnectDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The SSH connection will end. Terminal output will remain in this tab."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将断开 SSH 连接，终端输出会保留在该标签页中。"
+          }
+        }
+      }
+    },
+    "terminal.end.forwards" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port forwards that will stop: %d"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将停止 %d 条端口转发。"
+          }
+        }
+      }
+    },
+    "terminal.end.transfers" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfers that will stop, including queued files: %d"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将停止的传输任务（含排队）共 %d 个。"
+          }
+        }
+      }
+    },
+    "terminal.exitStatus" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exit status"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出码"
           }
         }
       }
@@ -9508,108 +12143,6 @@
         }
       }
     },
-    "terminal.history.clear" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Clear"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "清空"
-          }
-        }
-      }
-    },
-    "terminal.history.empty" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No Session History"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暂无历史命令"
-          }
-        }
-      }
-    },
-    "terminal.history.emptyDetail" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Commands typed in the terminal or bottom input bar appear here in memory (passwords and full-screen editors are excluded). Use ↑ / ↓ to cycle through them."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在终端或底部命令栏输入的命令都会暂存在当前会话内存中（自动跳过密码与全屏编辑器），按 ↑ / ↓ 可快速翻阅。"
-          }
-        }
-      }
-    },
-    "terminal.history.memoryOnly" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stored in session memory only; cleared automatically when the tab closes."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅保存在当前会话内存，关闭标签或退出后自动清空。"
-          }
-        }
-      }
-    },
-    "terminal.history.search" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Filter session history…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜索本次会话历史…"
-          }
-        }
-      }
-    },
-    "terminal.history.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Session Command History"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本次会话历史命令"
-          }
-        }
-      }
-    },
     "terminal.nativeCanvas" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9627,6 +12160,193 @@
         }
       }
     },
+    "terminal.paste.busy" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminal input is busy. Wait a moment and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端输入队列繁忙，请稍后重试。"
+          }
+        }
+      }
+    },
+    "terminal.paste.confirm" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste to Terminal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认粘贴"
+          }
+        }
+      }
+    },
+    "terminal.paste.control" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove unsupported control characters before pasting."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内容含有不支持的控制字符，请清除后再粘贴。"
+          }
+        }
+      }
+    },
+    "terminal.paste.draft" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Staged Text"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开暂存内容"
+          }
+        }
+      }
+    },
+    "terminal.paste.remove" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discard Staged Text"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "丢弃暂存内容"
+          }
+        }
+      }
+    },
+    "terminal.paste.replace" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace the staged text for this session?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "替换当前会话的暂存内容？"
+          }
+        }
+      }
+    },
+    "terminal.paste.stage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stage Only"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅暂存"
+          }
+        }
+      }
+    },
+    "terminal.paste.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review Terminal Paste"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认粘贴到终端"
+          }
+        }
+      }
+    },
+    "terminal.paste.tooLarge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste fewer than 256 KiB at a time. Split the text into smaller parts."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单次粘贴请控制在 256 KiB 以内，内容过长时请分段粘贴。"
+          }
+        }
+      }
+    },
+    "terminal.paste.trailing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ends with a line break"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "末尾有换行"
+          }
+        }
+      }
+    },
+    "terminal.paste.warning" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pasting may execute commands immediately. Staged text is available in this session until disconnect."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴可能立即执行命令。暂存内容仅在当前会话中保留，断开后清除。"
+          }
+        }
+      }
+    },
     "terminal.ready" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9640,6 +12360,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "终端已就绪"
+          }
+        }
+      }
+    },
+    "terminal.recentConnections" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recent Connections"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近连接"
+          }
+        }
+      }
+    },
+    "terminal.split.active" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Active Pane"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前窗格"
           }
         }
       }
@@ -9695,6 +12449,23 @@
         }
       }
     },
+    "terminal.split.other" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Focus Other Pane"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到另一窗格"
+          }
+        }
+      }
+    },
     "terminal.split.resize" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9708,6 +12479,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "调整终端分屏大小"
+          }
+        }
+      }
+    },
+    "terminal.split.swap" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swap Panes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "交换窗格位置"
           }
         }
       }
@@ -9746,6 +12534,23 @@
         }
       }
     },
+    "terminal.start" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开始"
+          }
+        }
+      }
+    },
     "terminal.tab" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9759,6 +12564,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "终端"
+          }
+        }
+      }
+    },
+    "terminal.tab.list" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show All Tabs"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看全部标签页"
           }
         }
       }
@@ -9780,6 +12602,57 @@
         }
       }
     },
+    "terminal.tab.noResults" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matching tabs"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的标签页"
+          }
+        }
+      }
+    },
+    "terminal.tab.pin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pin Tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "固定标签页"
+          }
+        }
+      }
+    },
+    "terminal.tab.pinned" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinned"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已固定"
+          }
+        }
+      }
+    },
     "terminal.tab.previous" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9793,6 +12666,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上一个标签"
+          }
+        }
+      }
+    },
+    "terminal.tab.rename" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename Tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重命名标签页"
+          }
+        }
+      }
+    },
+    "terminal.tab.renameDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use up to 64 characters. The name applies to this session only. Leave it blank to restore the original name."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最多 64 个字符，仅当前会话有效。留空可恢复原名。"
+          }
+        }
+      }
+    },
+    "terminal.tab.restoreTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore Original Tab Name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复标签页原名"
+          }
+        }
+      }
+    },
+    "terminal.tab.search" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search tabs, hosts or users"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索标签、主机或用户名"
+          }
+        }
+      }
+    },
+    "terminal.tab.unpin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unpin Tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消固定"
+          }
+        }
+      }
+    },
+    "terminal.tab.unread" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New terminal output"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有新终端输出"
           }
         }
       }
@@ -10035,6 +13010,40 @@
         }
       }
     },
+    "tunnels.busyPort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ConnDock is using or starting this port. Choose another port before starting."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ConnDock 正在使用或申请该端口，启动前请换用其他端口。"
+          }
+        }
+      }
+    },
+    "tunnels.changed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The session or rule has changed. Close this editor and reopen the rule."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话或规则状态已变化，请关闭后重新打开。"
+          }
+        }
+      }
+    },
     "tunnels.connections" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10069,6 +13078,57 @@
         }
       }
     },
+    "tunnels.copyPort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Local Port"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制本机端口"
+          }
+        }
+      }
+    },
+    "tunnels.deleteDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleting this rule also stops its active forwarding in this session."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除规则后，当前会话中该规则的转发也会停止。"
+          }
+        }
+      }
+    },
+    "tunnels.deleteTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete this forwarding rule?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除这条转发规则？"
+          }
+        }
+      }
+    },
     "tunnels.disconnected" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10082,6 +13142,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未连接服务器"
+          }
+        }
+      }
+    },
+    "tunnels.duplicatePort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another rule for this host uses this port. Only one can run at a time."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该主机的其他规则也配置了此端口，两条规则无法同时运行。"
+          }
+        }
+      }
+    },
+    "tunnels.edit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit Forwarding Rule"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑转发规则"
           }
         }
       }
@@ -10150,6 +13244,91 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本机端口已被占用，请更换端口或留空自动分配。"
+          }
+        }
+      }
+    },
+    "tunnels.error.stopped" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forwarding stopped unexpectedly. Check the SSH session and retry."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "转发意外停止，请检查 SSH 连接后重试。"
+          }
+        }
+      }
+    },
+    "tunnels.failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs attention"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需处理"
+          }
+        }
+      }
+    },
+    "tunnels.idle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopped"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已停止"
+          }
+        }
+      }
+    },
+    "tunnels.invalidLocalPort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a port from 1 to 65535, or leave it blank for automatic assignment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入 1 至 65535 的端口，或留空自动分配。"
+          }
+        }
+      }
+    },
+    "tunnels.invalidRemote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check the destination host and enter a port from 1 to 65535."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查目标主机，目标端口应为 1 至 65535。"
           }
         }
       }
@@ -10290,6 +13469,57 @@
         }
       }
     },
+    "tunnels.noResults" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matching forwards"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有符合条件的转发规则"
+          }
+        }
+      }
+    },
+    "tunnels.onlyRunning" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show only running forwards"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅显示运行中的转发"
+          }
+        }
+      }
+    },
+    "tunnels.otherSession" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another tab is using this rule. Stop it there before editing or deleting."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他标签页正在使用该规则。请先在对应标签页停止转发，再编辑或删除。"
+          }
+        }
+      }
+    },
     "tunnels.quickPresets" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10341,6 +13571,40 @@
         }
       }
     },
+    "tunnels.running" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行中"
+          }
+        }
+      }
+    },
+    "tunnels.search" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name, host or port"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名称、主机或端口"
+          }
+        }
+      }
+    },
     "tunnels.socks5Hint" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10375,6 +13639,23 @@
         }
       }
     },
+    "tunnels.starting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Starting…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动中…"
+          }
+        }
+      }
+    },
     "tunnels.stop" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10405,6 +13686,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "端口转发"
+          }
+        }
+      }
+    },
+    "tunnels.totalConnections" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total connections"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "累计连接数"
+          }
+        }
+      }
+    },
+    "tunnels.useAutoPort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use Automatic"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动分配"
           }
         }
       }

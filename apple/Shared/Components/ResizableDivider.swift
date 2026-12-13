@@ -54,7 +54,7 @@
     func makeNSView(context: Context) -> ResizeHandleView { ResizeHandleView() }
 
     func updateNSView(_ view: ResizeHandleView, context: Context) {
-      view.dimension = dimension
+      view.dimension = min(range.upperBound, max(range.lowerBound, dimension))
       view.axis = axis
       view.range = range
       view.direction = direction
@@ -64,7 +64,7 @@
       view.setAccessibilityRole(.splitter)
       view.setAccessibilityLabel(title)
       view.setAccessibilityIdentifier(identifier)
-      view.setAccessibilityValue(dimension.formatted(.number.precision(.fractionLength(0))))
+      view.setAccessibilityValue(view.dimension.formatted(.number.precision(.fractionLength(0))))
       view.needsDisplay = true
       view.window?.invalidateCursorRects(for: view)
     }

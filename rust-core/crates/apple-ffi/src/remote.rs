@@ -295,7 +295,28 @@ impl RemoteFile {
 }
 
 #[derive(uniffi::Record)]
+pub struct MountMetrics {
+    pub path: String,
+    pub total: u64,
+    pub used: u64,
+    pub percent: u64,
+}
+
+#[derive(uniffi::Record)]
+pub struct InterfaceMetrics {
+    pub name: String,
+    pub received: f64,
+    pub sent: f64,
+}
+
+#[derive(uniffi::Record)]
 pub struct ServerMetrics {
+    pub logical_cpus: u32,
+    pub load_average: Vec<f64>,
+    pub swap_total: Option<u64>,
+    pub swap_used: Option<u64>,
+    pub mounts: Vec<MountMetrics>,
+    pub interfaces: Vec<InterfaceMetrics>,
     pub system: String,
     pub uptime_seconds: f64,
     pub cpu_percent: Option<f64>,
@@ -310,6 +331,29 @@ pub struct ServerMetrics {
 impl From<monitor::LinuxMetrics> for ServerMetrics {
     fn from(value: monitor::LinuxMetrics) -> Self {
         Self {
+            logical_cpus: value.logical_cpus,
+            load_average: value.load_average.map(Vec::from).unwrap_or_default(),
+            swap_total: value.swap.map(|(total, _)| total),
+            swap_used: value.swap.map(|(_, used)| used),
+            mounts: value
+                .mounts
+                .into_iter()
+                .map(|m| MountMetrics {
+                    path: m.path,
+                    total: m.total,
+                    used: m.used,
+                    percent: m.percent,
+                })
+                .collect(),
+            interfaces: value
+                .interface_rates
+                .into_iter()
+                .map(|(name, (received, sent))| InterfaceMetrics {
+                    name,
+                    received,
+                    sent,
+                })
+                .collect(),
             system: value.system,
             uptime_seconds: value.uptime_seconds,
             cpu_percent: value.cpu_percent,

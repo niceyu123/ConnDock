@@ -133,14 +133,19 @@ final class HostLibrary {
   func matching(search: String = "", favoritesOnly: Bool = false, recentOnly: Bool = false)
     -> [StoredHost]
   {
-    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    let terms = search.split(whereSeparator: \.isWhitespace).map(String.init)
+    let groupNames =
+      terms.isEmpty
+      ? [:] : Dictionary(groups.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     let result = hosts.filter { host in
-      (!favoritesOnly || host.favorite) && (!recentOnly || host.lastConnectedAt != nil)
-        && (query.isEmpty
-          || ([host.title, host.hostname, host.username, host.notes] + tags(for: host.id)).contains
-          {
-            $0.localizedStandardContains(query)
-          })
+      guard !favoritesOnly || host.favorite, !recentOnly || host.lastConnectedAt != nil else {
+        return false
+      }
+      guard !terms.isEmpty else { return true }
+      let group = host.groupID.flatMap { groupNames[$0] } ?? ""
+      let endpoint = "\(host.username)@\(host.hostname):\(host.port)"
+      let fields = [host.title, endpoint, group] + tags(for: host.id) + [host.notes]
+      return terms.allSatisfy { term in fields.contains { $0.localizedStandardContains(term) } }
     }
     return recentOnly
       ? result.sorted {
@@ -149,12 +154,8 @@ final class HostLibrary {
   }
 
   private func validate(_ draft: HostDraft) throws {
-    guard !draft.hostname.isEmpty, draft.hostname.utf8.count <= 253,
-      !draft.hostname.contains(where: { $0.isWhitespace || $0.isNewline || $0 == "/" || $0 == "@" }
-      ),
-      !draft.hostname.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-      draft.port > 0, !draft.username.isEmpty, draft.username.utf8.count <= 256,
-      !draft.username.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+    guard HostDraft.validHostname(draft.hostname), draft.port > 0,
+      HostDraft.validUsername(draft.username),
       draft.displayName.count <= 256, draft.notes.count <= 4096
     else { throw HostLibraryError.invalidHost }
     if let groupID = draft.groupID, !groups.contains(where: { $0.id == groupID }) {
@@ -396,12 +397,10 @@ final class HostLibrary {
         // Endpoint identity is deliberately independent of aliases and credentials.
         let duplicate =
           hosts.first {
-            $0.hostname.caseInsensitiveCompare(value.hostname) == .orderedSame
-              && $0.port == value.port && $0.username == value.username
+            value.matchesEndpoint($0.hostname, port: $0.port, username: $0.username)
           }
           ?? newHosts.first {
-            $0.1.hostname.caseInsensitiveCompare(value.hostname) == .orderedSame
-              && $0.1.port == value.port && $0.1.username == value.username
+            value.matchesEndpoint($0.1.hostname, port: $0.1.port, username: $0.1.username)
           }?.1
         if let duplicate {
           mapping[item.id] = duplicate.id

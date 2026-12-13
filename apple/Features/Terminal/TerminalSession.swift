@@ -41,23 +41,59 @@ final class TerminalSession {
   var agentAccess: AgentSocketAccess?
   var authenticatedConnection: SshConnection? { isConnected ? connection : nil }
   @ObservationIgnored private var startup: Task<Void, Never>?
-  private(set) var state: SessionState = .connecting
+  private(set) var state: SessionState = .connecting {
+    didSet {
+      #if os(macOS)
+        if state != .connected {
+          cancelProbe()
+          pasteReview = nil
+          stagedPaste = nil
+        }
+      #endif
+    }
+  }
   private(set) var failure: FailureCode?
   private(set) var endReason: DisconnectReason?
   private(set) var exitStatus: UInt32?
   private(set) var isSuspended = false
   private(set) var isCheckingConnection = false
+  @ObservationIgnored private var startedAt: ContinuousClock.Instant?
+  private(set) var connectMilliseconds: Int?
+  private(set) var connectedAt: Date?
+  #if os(macOS)
+    enum Health: Equatable {
+      case idle, checking
+      case verified(Int)
+      case uncertain
+    }
+    private(set) var health: Health = .idle
+    private(set) var checkedAt: Date?
+    @ObservationIgnored private var probeTask: Task<Void, Never>?
+    @ObservationIgnored private var probeOperation: RemoteOperation?
+    var autoReconnect = false
+    var waitingToReconnect = false
+    var reconnectCountdown: Int?
+    private var sleeping = false
+    var reconnectIssue: String?
+    @ObservationIgnored var reconnectTask: Task<Void, Never>?
+  #endif
   @ObservationIgnored private var recovery: Task<Void, Never>?
   @ObservationIgnored private var recoveryOperation: RemoteOperation?
   @ObservationIgnored private var lifecycleRevision = 0
+  var showsScrollToBottom = false
+  var hasUnreadOutput = false
+  @ObservationIgnored var onOutput: (() -> Void)?
+  #if os(macOS)
+    var pasteReview: TerminalPasteReview?
+    var stagedPaste: String?
+    @ObservationIgnored var onPasteLimit: (() -> Void)?
+  #endif
   private(set) var receivedBytes = 0
   private(set) var columns: UInt32 = 80
   private(set) var rows: UInt32 = 24
   private(set) var remoteTitle: String?
   private(set) var remoteDirectory: String?
-  static let maxCommandHistory = 100
   var commandDraft = ""
-  private(set) var commandHistory: [String] = []
   var localErrorKey: String?
   var onHostKey: ((HostKeyChallenge) -> Void)?
   var onEnded: ((UUID) -> Void)?
@@ -72,7 +108,6 @@ final class TerminalSession {
   @ObservationIgnored private var polling: Task<Void, Never>?
   @ObservationIgnored private var inputRetry: Task<Void, Never>?
   @ObservationIgnored private var pendingInput = Data()
-  @ObservationIgnored private var commandCapture = TerminalCommandCapture()
   @ObservationIgnored private var terminalSurface: TerminalSurface?
   @ObservationIgnored private var receivedEnd = false
 
@@ -94,6 +129,11 @@ final class TerminalSession {
     recovery?.cancel()
     recoveryOperation?.cancel()
     startup?.cancel()
+    #if os(macOS)
+      probeTask?.cancel()
+      probeOperation?.cancel()
+      reconnectTask?.cancel()
+    #endif
   }
 
   var surface: TerminalSurface {
@@ -104,7 +144,12 @@ final class TerminalSession {
   }
 
   var isConnected: Bool { state == .connected && !isSuspended && !isCheckingConnection }
-  var canSendInput: Bool { isConnected && !connectionOptions.filesOnly }
+  var canSendInput: Bool {
+    #if os(macOS)
+      if sleeping { return false }
+    #endif
+    return isConnected && !connectionOptions.filesOnly
+  }
   var isActive: Bool {
     return switch state {
     case .connecting, .verifyingHostKey, .authenticating, .connected, .disconnecting: true
@@ -129,6 +174,7 @@ final class TerminalSession {
   func connect(
     authentication: AuthenticationRequest, trustedFingerprint: String?, jump: TerminalSession? = nil
   ) {
+    startedAt = .now
     jumpSession = jump
     if let jump {
       startup = Task { [weak self] in
@@ -187,13 +233,17 @@ final class TerminalSession {
           connection.disconnect()
           return
         }
-        let events = await connection.waitEvents()
+        var events = await connection.waitEvents()
         guard !Task.isCancelled else { return }
+        // The core may publish its final event between the empty read and the finished flag.
+        if events.isEmpty && connection.isFinished() {
+          events = connection.pollEvents()
+          guard !events.isEmpty else { return }
+        }
         self?.consume(events)
         self?.flushInput()
         if self?.receivedEnd == true { return }
         if events.isEmpty {
-          if connection.isFinished() { return }
           do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
         }
       }
@@ -225,7 +275,80 @@ final class TerminalSession {
     if remoteDirectory != resolved { remoteDirectory = resolved }
   }
 
+  private static func elapsedMilliseconds(from start: ContinuousClock.Instant) -> Int {
+    let duration = start.duration(to: ContinuousClock.now).components
+    return max(1, Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000))
+  }
+
+  #if os(macOS)
+    // A refused auxiliary channel can coexist with a healthy PTY.
+    func checkTransport() {
+      guard isConnected, !isConnectionTest, let connection, probeTask == nil else { return }
+      let operation = RemoteOperation()
+      probeOperation = operation
+      health = .checking
+      probeTask = Task { [weak self] in
+        let start = ContinuousClock.now
+        let result: Health
+        do {
+          try await connection.checkConnection(operation: operation)
+          result = .verified(Self.elapsedMilliseconds(from: start))
+        } catch {
+          result = .uncertain
+        }
+        guard let self, !Task.isCancelled, self.probeOperation === operation else { return }
+        self.probeTask = nil
+        self.probeOperation = nil
+        guard self.isConnected else { return }
+        self.checkedAt = Date()
+        self.health = result
+      }
+    }
+
+    func cancelProbe() {
+      probeTask?.cancel()
+      probeTask = nil
+      probeOperation?.cancel()
+      probeOperation = nil
+      health = .idle
+      checkedAt = nil
+    }
+
+    func prepareForSleep() {
+      cancelProbe()
+      guard state == .connected else { return }
+      sleeping = true
+      connection?.setInputSuspended(suspended: true)
+      pendingInput.removeAll(keepingCapacity: false)
+      pasteReview = nil
+      inputRetry?.cancel()
+      inputRetry = nil
+    }
+
+    func resumeAfterSleep() {
+      guard sleeping else { return }
+      sleeping = false
+      if state == .connected && !isSuspended {
+        connection?.setInputSuspended(suspended: false)
+      }
+    }
+
+    func cancelReconnect() {
+      waitingToReconnect = false
+      reconnectTask?.cancel()
+      reconnectTask = nil
+      reconnectCountdown = nil
+      autoReconnect = false
+    }
+  #endif
+
   func enterBackground() {
+    #if os(macOS)
+      cancelProbe()
+      cancelReconnect()
+      pasteReview = nil
+      stagedPaste = nil
+    #endif
     guard isActive else { return }
     if state != .connected {
       close()
@@ -309,6 +432,10 @@ final class TerminalSession {
       case .stateChanged(let state):
         if self.state != .disconnecting { self.state = state }
         if state == .connected && self.state == .connected {
+          if connectedAt == nil { connectedAt = Date() }
+          if let startedAt, connectMilliseconds == nil {
+            connectMilliseconds = Self.elapsedMilliseconds(from: startedAt)
+          }
           files?.setConnected(true)
           monitor?.setConnected(true)
           tunnels?.setConnected(true)
@@ -325,6 +452,7 @@ final class TerminalSession {
         }
       case .output(let data):
         receivedBytes += data.count
+        if !hasUnreadOutput && !data.isEmpty { onOutput?() }
         surface.view.feed(byteArray: Array(data)[...])
       case .ended(let reason, let error, let status):
         agentAccess = nil
@@ -338,17 +466,7 @@ final class TerminalSession {
         failure = error
         exitStatus = status
         state = error == nil ? .disconnected : .failed
-        files?.setConnected(false)
-        monitor?.setConnected(false)
-        tunnels?.setConnected(false)
-        pendingInput.removeAll(keepingCapacity: false)
-        inputRetry?.cancel()
-        inputRetry = nil
-        commandDraft = ""
-        onHostKey = nil
-        onEnded?(id)
-        onEnded = nil
-        onConnected = nil
+        finishSession(userInitiated: false)
       }
     }
   }
@@ -360,50 +478,54 @@ final class TerminalSession {
     }
   }
 
-  func recordCommand(_ raw: String) {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, trimmed.utf8.count < 16 * 1024 else { return }
-    commandHistory.removeAll { $0 == trimmed }
-    commandHistory.insert(trimmed, at: 0)
-    if commandHistory.count > Self.maxCommandHistory {
-      commandHistory.removeLast(commandHistory.count - Self.maxCommandHistory)
-    }
-  }
+  private static let inputLimit = 256 * 1024
 
-  func clearCommandHistory() {
-    commandHistory.removeAll(keepingCapacity: false)
-  }
+  #if os(macOS)
+    // Leave room for both six-byte bracketed paste delimiters even if the remote
+    // application switches modes while the review sheet is open.
+    private static let pasteLimit = inputLimit - 12
 
-  func observeDirectTerminalInput(_ bytes: [UInt8], from view: TerminalView) {
-    guard canSendInput else { return }
-    let terminal = view.getTerminal()
-    if let command = commandCapture.consume(
-      bytes, isAlternateScreen: terminal.isCurrentBufferAlternate,
-      activeLine: { Self.logicalLine(at: terminal.getCursorLocation().y, in: terminal) })
-    {
-      recordCommand(command)
+    func requestPaste(_ value: String) {
+      guard canSendInput, pasteReview == nil, !value.isEmpty else { return }
+      guard value.utf8.count <= Self.pasteLimit else {
+        onPasteLimit?()
+        return
+      }
+      let needsReview = value.unicodeScalars.contains {
+        CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+      }
+      if needsReview || !pasteText(value) {
+        pasteReview = TerminalPasteReview(text: value, fromDraft: false)
+      }
     }
-  }
 
-  private static func logicalLine(at cursorRow: Int, in terminal: Terminal) -> String {
-    guard cursorRow >= 0 else { return "" }
-    var startRow = cursorRow
-    var steps = 0
-    while startRow > 0, steps < 8, terminal.getLine(row: startRow)?.isWrapped == true {
-      startRow -= 1
-      steps += 1
+    func pasteText(_ value: String) -> Bool {
+      guard canSendInput, !value.isEmpty, terminalPasteError(value) == nil else { return false }
+      let view = surface.view
+      let bracketed = view.getTerminal().bracketedPasteMode
+      var bytes: [UInt8] = bracketed ? Array("\u{1B}[200~".utf8) : []
+      bytes.append(contentsOf: value.utf8)
+      if bracketed { bytes.append(contentsOf: "\u{1B}[201~".utf8) }
+      guard pendingInput.count + bytes.count <= Self.inputLimit else { return false }
+      view.scrollTo(row: .max)
+      send(bytes)
+      return true
     }
-    var combined = ""
-    for row in startRow...cursorRow {
-      guard let line = terminal.getLine(row: row) else { continue }
-      combined += line.translateToString(trimRight: row == cursorRow)
+
+    func terminalPasteError(_ value: String) -> String? {
+      if value.utf8.count > Self.pasteLimit { return "terminal.paste.tooLarge" }
+      if value.unicodeScalars.contains(where: {
+        CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\r" && $0 != "\t"
+      }) {
+        return "terminal.paste.control"
+      }
+      return nil
     }
-    return combined
-  }
+  #endif
 
   func send(_ bytes: [UInt8]) {
-    guard isConnected, !connectionOptions.filesOnly, !bytes.isEmpty else { return }
-    guard pendingInput.count + bytes.count <= 256 * 1024 else {
+    guard canSendInput, !bytes.isEmpty else { return }
+    guard pendingInput.count + bytes.count <= Self.inputLimit else {
       localErrorKey = "ssh.error.inputBackpressure"
       disconnect()
       return
@@ -455,7 +577,11 @@ final class TerminalSession {
   }
 
   func disconnect() {
+    #if os(macOS)
+      cancelReconnect()
+    #endif
     guard isActive else { return }
+    commandDraft = ""
     if connection == nil {
       close()
       return
@@ -477,6 +603,12 @@ final class TerminalSession {
   }
 
   func close() {
+    #if os(macOS)
+      cancelProbe()
+      cancelReconnect()
+      pasteReview = nil
+      stagedPaste = nil
+    #endif
     agentAccess = nil
     authenticationChallenge = nil
     startup?.cancel()
@@ -485,25 +617,32 @@ final class TerminalSession {
     jumpSession = nil
     cancelRecovery()
     isSuspended = false
-    files?.setConnected(false, userInitiated: true)
-    monitor?.setConnected(false)
-    tunnels?.setConnected(false)
     receivedEnd = true
     connection?.disconnect()
     polling?.cancel()
+    finishSession(userInitiated: true)
+    state = .disconnected
+  }
+
+  // Keep scrollback and pending local exports available on a disconnected tab.
+  private func finishSession(userInitiated: Bool) {
+    files?.endSession(userInitiated: userInitiated)
+    monitor?.setConnected(false)
+    monitor = nil
+    tunnels?.endSession()
     polling = nil
     inputRetry?.cancel()
     inputRetry = nil
     connection = nil
-    onHostKey = nil
-    onEnded?(id)
-    onEnded = nil
-    onConnected = nil
-    state = .disconnected
     pendingInput.removeAll(keepingCapacity: false)
     commandDraft = ""
-    commandHistory.removeAll(keepingCapacity: false)
-    commandCapture.reset()
+    onHostKey = nil
+    onAuthentication = nil
+    onOutput = nil
+    onConnected = nil
+    let ended = onEnded
+    onEnded = nil
+    ended?(id)
   }
 
   private func fail(_ error: Error) {
@@ -550,147 +689,5 @@ extension FailureCode {
     case .inputBackpressure: "ssh.error.inputBackpressure"
     case .internal: "ssh.error.internal"
     }
-  }
-}
-
-/// Captures shell commands typed directly in the terminal into session-only
-/// memory while ignoring alternate-screen apps (vim/top/less) and non-echoed
-/// secret prompts (sudo/passwd/ssh passwords).
-struct TerminalCommandCapture: Sendable {
-  private var typedBuffer = ""
-  private var usedLineEditing = false
-
-  mutating func reset() {
-    typedBuffer.removeAll(keepingCapacity: false)
-    usedLineEditing = false
-  }
-
-  mutating func consume(
-    _ bytes: [UInt8], isAlternateScreen: Bool, activeLine: () -> String
-  ) -> String? {
-    if isAlternateScreen {
-      reset()
-      return nil
-    }
-    guard !bytes.isEmpty else { return nil }
-
-    let newlineCount = bytes.reduce(0) { count, byte in
-      count + ((byte == 0x0D || byte == 0x0A) ? 1 : 0)
-    }
-    if newlineCount > 1 {
-      reset()
-      return nil
-    }
-
-    if bytes.first == 0x1B {
-      usedLineEditing = true
-      return nil
-    }
-
-    var submitted = false
-    var scalarBytes: [UInt8] = []
-    for byte in bytes {
-      switch byte {
-      case 0x03, 0x04, 0x15:  // Ctrl+C, Ctrl+D, Ctrl+U
-        reset()
-        return nil
-      case 0x09, 0x12:  // Tab completion, Ctrl+R reverse search
-        usedLineEditing = true
-      case 0x08, 0x7F:  // Backspace / DEL
-        flushScalars(&scalarBytes)
-        if !typedBuffer.isEmpty { typedBuffer.removeLast() }
-      case 0x0D, 0x0A:  // Enter
-        flushScalars(&scalarBytes)
-        submitted = true
-      case 0x00..<0x20:
-        flushScalars(&scalarBytes)
-        usedLineEditing = true
-      default:
-        scalarBytes.append(byte)
-      }
-    }
-    flushScalars(&scalarBytes)
-
-    guard submitted else {
-      if typedBuffer.utf8.count > 4096 { reset() }
-      return nil
-    }
-
-    let typed = typedBuffer
-    let edited = usedLineEditing
-    reset()
-
-    return Self.extractCommand(typed: typed, usedLineEditing: edited, screenLine: activeLine())
-  }
-
-  private mutating func flushScalars(_ pending: inout [UInt8]) {
-    guard !pending.isEmpty else { return }
-    if let text = String(bytes: pending, encoding: .utf8) {
-      typedBuffer.append(text)
-    }
-    pending.removeAll(keepingCapacity: true)
-  }
-
-  static func extractCommand(typed: String, usedLineEditing: Bool, screenLine: String) -> String? {
-    guard !looksLikeSecretPrompt(screenLine) else { return nil }
-    if typed.first == " " || typed.first == "\t" { return nil }
-
-    let trimmedTyped = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !usedLineEditing {
-      guard !trimmedTyped.isEmpty, screenLine.contains(trimmedTyped) else { return nil }
-      return isRecordableCommand(trimmedTyped) ? trimmedTyped : nil
-    }
-
-    if let extracted = extractAfterPrompt(screenLine) {
-      return isRecordableCommand(extracted) ? extracted : nil
-    }
-
-    if !trimmedTyped.isEmpty, screenLine.contains(trimmedTyped) {
-      return isRecordableCommand(trimmedTyped) ? trimmedTyped : nil
-    }
-    return nil
-  }
-
-  private static func looksLikeSecretPrompt(_ line: String) -> Bool {
-    let lower = line.lowercased()
-    let markers = [
-      "password", "passphrase", "passcode", "otp", "verification code",
-      "mfa", "2fa", "secret", "pin:", "token:", "密码", "口令", "验证码",
-    ]
-    return markers.contains { lower.contains($0) }
-  }
-
-  private static func extractAfterPrompt(_ line: String) -> String? {
-    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    let delimiters = ["$ ", "# ", "% ", "❯ ", "> "]
-    var earliest: Range<String.Index>?
-    for delimiter in delimiters {
-      if let range = trimmed.range(of: delimiter) {
-        let prefix = trimmed[..<range.lowerBound]
-        guard prefix.count <= 96 else { continue }
-        if let current = earliest {
-          if range.lowerBound < current.lowerBound { earliest = range }
-        } else {
-          earliest = range
-        }
-      }
-    }
-    guard let earliest else { return nil }
-    let after = String(trimmed[earliest.upperBound...])
-    if after.first == " " || after.first == "\t" { return nil }
-    let command = after.trimmingCharacters(in: .whitespacesAndNewlines)
-    return command.isEmpty ? nil : command
-  }
-
-  private static func isRecordableCommand(_ command: String) -> Bool {
-    guard command.count >= 2, command.utf8.count <= 4096 else { return false }
-    guard
-      !command.unicodeScalars.contains(where: { $0.value < 32 || (127...159).contains($0.value) })
-    else { return false }
-    let lower = command.lowercased()
-    if ["yes", "no"].contains(lower) { return false }
-    if command.allSatisfy(\.isNumber) { return false }
-    return true
   }
 }

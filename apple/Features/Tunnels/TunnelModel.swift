@@ -61,6 +61,11 @@ struct TunnelRule: Codable, Identifiable, Equatable {
     return "\(remoteHost):\(remotePort)"
   }
 
+  func localAddress(port: UInt16) -> String {
+    let prefix = mode == .socks5 ? "socks5://" : ""
+    return "\(prefix)127.0.0.1:\(port)"
+  }
+
   var isValid: Bool {
     if mode == .socks5 { return true }
     let host = remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -129,13 +134,28 @@ struct ActiveTunnelState: Equatable {
   var bytesReceived: UInt64
   var isActive: Bool
 
-  init(boundPort: UInt16, stats: TunnelStats) {
+  let sampledAt: ContinuousClock.Instant
+  var sendRate: UInt64?
+  var receiveRate: UInt64?
+
+  init(boundPort: UInt16, stats: TunnelStats, previous: ActiveTunnelState? = nil) {
+    sampledAt = .now
     self.boundPort = boundPort
     activeConnections = stats.activeConnections
     totalConnections = stats.totalConnections
     bytesSent = stats.bytesSent
     bytesReceived = stats.bytesReceived
     isActive = stats.isActive
+    guard let previous, previous.boundPort == boundPort,
+      bytesSent >= previous.bytesSent, bytesReceived >= previous.bytesReceived
+    else { return }
+    let elapsed = previous.sampledAt.duration(to: sampledAt).components
+    let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+    // Skip stale samples when the panel reopens or the Mac wakes up.
+    guard (0.25...5.0).contains(seconds) else { return }
+    sendRate = UInt64(exactly: (Double(bytesSent - previous.bytesSent) / seconds).rounded())
+    receiveRate = UInt64(
+      exactly: (Double(bytesReceived - previous.bytesReceived) / seconds).rounded())
   }
 }
 
@@ -145,10 +165,12 @@ final class TunnelSessionModel {
 
   private(set) var isConnected = false
   private(set) var activeStates: [UUID: ActiveTunnelState] = [:]
-  private(set) var startingIDs: Set<UUID> = []
+  private(set) var startingPorts: [UUID: UInt16] = [:]
+  var startingIDs: Dictionary<UUID, UInt16>.Keys { startingPorts.keys }
+  private(set) var ruleErrors: [UUID: String] = [:]
   var errorKey: String?
 
-  @ObservationIgnored private let connection: SshConnection
+  @ObservationIgnored private var connection: SshConnection?
   @ObservationIgnored private var handles: [UUID: LocalTunnel] = [:]
   @ObservationIgnored private var generation = 0
 
@@ -160,23 +182,46 @@ final class TunnelSessionModel {
 
   var activeCount: Int { activeStates.count }
 
+  func endSession() {
+    setConnected(false)
+    connection = nil
+  }
+
   func setConnected(_ connected: Bool) {
-    isConnected = connected
+    isConnected = connected && connection != nil
     if !connected { stopAll() }
   }
 
+  func isInUse(_ id: UUID) -> Bool {
+    activeStates[id] != nil || startingPorts[id] != nil
+  }
+
+  func usesPort(_ port: UInt16) -> Bool {
+    port != 0
+      && (activeStates.values.contains { $0.boundPort == port }
+        || startingPorts.values.contains(port))
+  }
+
+  func clearError(_ id: UUID) {
+    ruleErrors[id] = nil
+  }
+
   func start(_ rule: TunnelRule) async {
-    guard isConnected else {
+    guard isConnected, let connection else {
       errorKey = "remote.error.notConnected"
       return
     }
-    guard activeStates[rule.id] == nil, !startingIDs.contains(rule.id) else { return }
+    guard !isInUse(rule.id) else { return }
     guard activeStates.count + startingIDs.count < Self.maxActivePerSession else {
-      errorKey = "tunnels.error.limit"
+      ruleErrors[rule.id] = "tunnels.error.limit"
       return
     }
     let revision = generation
-    startingIDs.insert(rule.id)
+    startingPorts[rule.id] = rule.localPort
+    defer {
+      if revision == generation { startingPorts[rule.id] = nil }
+    }
+    clearError(rule.id)
     errorKey = nil
     do {
       let handle: LocalTunnel
@@ -189,23 +234,27 @@ final class TunnelSessionModel {
       }
       guard isConnected, revision == generation else {
         handle.stop()
-        startingIDs.remove(rule.id)
+        return
+      }
+      let state = ActiveTunnelState(boundPort: handle.boundPort(), stats: handle.stats())
+      guard state.isActive else {
+        handle.stop()
+        ruleErrors[rule.id] = "tunnels.error.stopped"
         return
       }
       handles[rule.id] = handle
-      activeStates[rule.id] = ActiveTunnelState(
-        boundPort: handle.boundPort(), stats: handle.stats())
+      activeStates[rule.id] = state
     } catch {
       if revision == generation {
-        errorKey =
+        ruleErrors[rule.id] =
           remoteCode(error) == .alreadyExists
           ? "tunnels.error.portInUse" : remoteErrorKey(error)
       }
     }
-    startingIDs.remove(rule.id)
   }
 
   func stop(_ ruleID: UUID) {
+    clearError(ruleID)
     handles.removeValue(forKey: ruleID)?.stop()
     activeStates.removeValue(forKey: ruleID)
   }
@@ -215,7 +264,8 @@ final class TunnelSessionModel {
     for handle in handles.values { handle.stop() }
     handles.removeAll()
     activeStates.removeAll()
-    startingIDs.removeAll()
+    startingPorts.removeAll()
+    ruleErrors.removeAll()
   }
 
   func refreshStats() {
@@ -225,12 +275,29 @@ final class TunnelSessionModel {
       if !stats.isActive {
         stopped.append(id)
       } else {
-        activeStates[id] = ActiveTunnelState(boundPort: handle.boundPort(), stats: stats)
+        activeStates[id] = ActiveTunnelState(
+          boundPort: handle.boundPort(), stats: stats, previous: activeStates[id])
       }
     }
     for id in stopped {
       handles.removeValue(forKey: id)?.stop()
       activeStates.removeValue(forKey: id)
+      ruleErrors[id] = "tunnels.error.stopped"
     }
   }
 }
+
+#if os(macOS)
+  extension WorkspaceState {
+    func tunnelInOtherSession(_ id: UUID, excluding current: TunnelSessionModel) -> Bool {
+      tabs.contains { tab in
+        guard let other = session(for: tab.id)?.tunnels, other !== current else { return false }
+        return other.isInUse(id)
+      }
+    }
+
+    func usesTunnelPort(_ port: UInt16) -> Bool {
+      port != 0 && tabs.contains { session(for: $0.id)?.tunnels?.usesPort(port) == true }
+    }
+  }
+#endif

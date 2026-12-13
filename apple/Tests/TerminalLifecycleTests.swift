@@ -90,81 +90,29 @@ final class TerminalLifecycleTests: XCTestCase {
       XCTAssertNil(TerminalInput.command(String(repeating: "中", count: 6000)))
     }
 
-    func testSessionCommandHistoryIsDeduplicatedBoundedAndClearedOnClose() {
+    func testSessionEndDiscardsCommandDraftAndStagedPaste() {
       let terminal = session()
-      terminal.recordCommand("   ")
-      XCTAssertTrue(terminal.commandHistory.isEmpty)
-
-      terminal.recordCommand("ls -la")
-      terminal.recordCommand("df -h")
-      terminal.recordCommand("ls -la")
-      XCTAssertEqual(terminal.commandHistory, ["ls -la", "df -h"])
-
-      for index in 0..<(TerminalSession.maxCommandHistory + 15) {
-        terminal.recordCommand("echo \(index)")
-      }
-      XCTAssertEqual(terminal.commandHistory.count, TerminalSession.maxCommandHistory)
-      XCTAssertEqual(
-        terminal.commandHistory.first, "echo \(TerminalSession.maxCommandHistory + 14)")
-
-      terminal.close()
-      XCTAssertTrue(terminal.commandHistory.isEmpty)
+      terminal.consume([.stateChanged(state: .connected)])
+      terminal.commandDraft = "pwd"
+      terminal.stagedPaste = "pwd"
+      terminal.consume([.ended(reason: .remote, error: nil, exitStatus: 0)])
+      XCTAssertTrue(terminal.commandDraft.isEmpty)
+      XCTAssertNil(terminal.stagedPaste)
     }
 
-    func testDirectTerminalCaptureVerifiesEchoAndSkipsSecretsAndAlternateScreen() {
-      var capture = TerminalCommandCapture()
-
-      // Normal direct typing with backspace editing
-      XCTAssertNil(
-        capture.consume(Array("dockez".utf8), isAlternateScreen: false) { "root@web:~# dockez" })
-      XCTAssertNil(
-        capture.consume([0x7F], isAlternateScreen: false) { "root@web:~# docke" })
-      XCTAssertNil(
-        capture.consume(Array("r ps -a".utf8), isAlternateScreen: false) {
-          "root@web:~# docker ps -a"
-        })
+    func testRemoteSelectionDistinguishesCanonicalSpellings() {
+      let names = ["\u{e9}", "e\u{301}"]
+      let entries = names.map {
+        RemoteFileEntry(
+          name: $0, kind: .regular, size: nil, modifiedSeconds: nil,
+          permissions: nil, uid: nil, gid: nil, ownerName: nil, groupName: nil)
+      }
+      let listing = RemoteFileListing(
+        entries, filter: RemoteFileFilter(query: "", hideDotFiles: false))
+      XCTAssertEqual(listing.position(of: names[1]), 1)
       XCTAssertEqual(
-        capture.consume([0x0D], isAlternateScreen: false) { "root@web:~# docker ps -a" },
-        "docker ps -a")
-
-      // Non-echoed password (sudo/passwd/ssh): must NEVER be recorded even with unknown prompt text
-      XCTAssertNil(
-        capture.consume(Array("SuperSecret123!".utf8), isAlternateScreen: false) {
-          "Enter key: "
-        })
-      XCTAssertNil(
-        capture.consume([0x0D], isAlternateScreen: false) { "Enter key: " })
-
-      // Known password prompt even if echoed
-      XCTAssertNil(
-        capture.consume(Array("my-pass".utf8), isAlternateScreen: false) {
-          "[sudo] password for ops: my-pass"
-        })
-      XCTAssertNil(
-        capture.consume([0x0D], isAlternateScreen: false) { "[sudo] password for ops: my-pass" })
-
-      // Tab completion & output redirection preserves full command
-      XCTAssertNil(
-        capture.consume(Array("echo hi".utf8), isAlternateScreen: false) { "uvm@box:~$ echo hi" })
-      XCTAssertNil(
-        capture.consume([0x09], isAlternateScreen: false) { "uvm@box:~$ echo hi > /tmp/out" })
-      XCTAssertEqual(
-        capture.consume([0x0D], isAlternateScreen: false) { "uvm@box:~$ echo hi > /tmp/out" },
-        "echo hi > /tmp/out")
-
-      // Alternate screen (vim / htop / less) must be ignored
-      XCTAssertNil(
-        capture.consume(Array(":wq\r".utf8), isAlternateScreen: true) { ":wq" })
-
-      // Leading space (HISTCONTROL=ignorespace) must be ignored
-      XCTAssertNil(
-        capture.consume(Array(" export SECRET=1\r".utf8), isAlternateScreen: false) {
-          "uvm@box:~$  export SECRET=1"
-        })
-
-      // JumpServer numeric menu selection must be ignored
-      XCTAssertNil(
-        capture.consume(Array("12\r".utf8), isAlternateScreen: false) { "Opt> 12" })
+        listing.selection([entries[1].remoteNameID]).map(\.remoteNameID), [entries[1].remoteNameID])
+      XCTAssertNotEqual(entries[0].remoteNameID, entries[1].remoteNameID)
     }
   #endif
 }
