@@ -17,28 +17,42 @@ struct SSHConfigImportButton: View {
   @State private var errorKey: String?
   @State private var readingTask: Task<Void, Never>?
   var iconOnly = false
+  var hiddenHost = false
 
   var body: some View {
-    Button {
-      showImporter = true
-    } label: {
-      if isReading {
-        ProgressView().controlSize(.small)
-      } else if iconOnly {
-        Image(systemName: "square.and.arrow.down")
-          #if os(macOS)
-            .frame(width: 28, height: 28)
-          #else
-            .frame(minWidth: 44, minHeight: 44)
-          #endif
+    Group {
+      if hiddenHost {
+        Color.clear.frame(width: 0, height: 0)
       } else {
-        SymbolLabel(key: "sshConfig.import", symbol: "square.and.arrow.down")
+        Button {
+          showImporter = true
+        } label: {
+          if isReading {
+            ProgressView().controlSize(.small)
+          } else if iconOnly {
+            Image(systemName: "square.and.arrow.down")
+              #if os(macOS)
+                .frame(width: 28, height: 28)
+              #else
+                .frame(minWidth: 44, minHeight: 44)
+              #endif
+          } else {
+            SymbolLabel(key: "sshConfig.import", symbol: "square.and.arrow.down")
+          }
+        }
+        .disabled(workspace.library == nil || isReading)
+        .accessibilityLabel(preferences.text("sshConfig.import"))
+        .help(preferences.text("sshConfig.import"))
+        .accessibilityIdentifier("importSSHConfig")
       }
     }
-    .disabled(workspace.library == nil || isReading)
-    .accessibilityLabel(preferences.text("sshConfig.import"))
-    .help(preferences.text("sshConfig.import"))
-    .accessibilityIdentifier("importSSHConfig")
+    .onChange(of: workspace.showSSHConfigImport) { _, requested in
+      guard hiddenHost, requested else { return }
+      workspace.showSSHConfigImport = false
+      if workspace.library != nil && !isReading {
+        showImporter = true
+      }
+    }
     .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item]) { result in
       read(result)
     }

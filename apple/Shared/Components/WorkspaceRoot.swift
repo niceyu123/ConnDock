@@ -103,7 +103,6 @@ public struct WorkspaceRoot: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(WorkspaceState.self) private var workspace
     @Environment(\.colorScheme) private var scheme
-    @State private var version: String?
 
     var body: some View {
       @Bindable var preferences = preferences
@@ -239,58 +238,18 @@ public struct WorkspaceRoot: View {
           }
           .padding(.leading, preferences.sidebarVisible ? 0 : 8)
           .padding(.trailing, 8)
+          .padding(.bottom, 8)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .animation(.easeInOut(duration: 0.2), value: preferences.sidebarVisible)
         .animation(.easeInOut(duration: 0.2), value: preferences.filesVisible)
         .animation(.easeInOut(duration: 0.2), value: preferences.inspectorVisible)
-
-        // 3. 底部轻量全局状态栏 (Footer) 无缝贴合外框
-        HStack(spacing: 8) {
-          HStack(spacing: 5) {
-            if let session = workspace.selectedSession, session.isConnected {
-              Circle().fill(Color.green).frame(width: 6, height: 6)
-              Text(
-                verbatim:
-                  "\(preferences.text("ssh.state.connected")) · \(session.target.title) (\(session.target.host))"
-              )
-              .font(.system(size: 10.5, weight: .medium))
-              .foregroundStyle(.primary)
-            } else {
-              Circle().fill(Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
-              Text(preferences.text("terminal.disconnected"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-            }
-          }
-          .accessibilityIdentifier("footerConnectionStatus")
-
-          Spacer()
-
-          HStack(spacing: 6) {
-            Text(verbatim: "Rust \(version ?? "0.1.0")")
-              .monospacedDigit()
-            Text(verbatim: "·")
-              .foregroundStyle(.tertiary)
-            HStack(spacing: 3) {
-              Image(systemName: "lock.shield.fill")
-                .font(.system(size: 9))
-                .foregroundStyle(.secondary)
-              Copy("hosts.deviceOnly")
-            }
-          }
-          .font(.system(size: 10.5))
-          .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 24)
       }
       .background(palette.shell)
       .ignoresSafeArea(.container, edges: .top)
       .tint(palette.accent)
       .frame(minWidth: 1040, minHeight: 680)
       .focusedSceneValue(\.sshWorkspaceActive, true)
-      .task { version = await BridgeProbe.shared.readInfo().version }
     }
   }
 

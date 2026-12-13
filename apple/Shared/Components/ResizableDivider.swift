@@ -13,6 +13,7 @@
     var direction: Double = 1
     let labelKey: String
     var showsLine = true
+    @State private var hovering = false
 
     var body: some View {
       NativeResizeHandle(
@@ -22,7 +23,22 @@
       )
       .frame(
         width: axis == .horizontal ? Self.handleThickness : nil,
-        height: axis == .vertical ? Self.handleThickness : nil)
+        height: axis == .vertical ? Self.handleThickness : nil
+      )
+      .onHover { isHovering in
+        hovering = isHovering
+        if isHovering {
+          (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push()
+        } else {
+          NSCursor.pop()
+        }
+      }
+      .onDisappear {
+        if hovering {
+          hovering = false
+          NSCursor.pop()
+        }
+      }
     }
   }
 

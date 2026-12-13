@@ -70,6 +70,44 @@ struct SaveDownloadedFile: View {
         }
       }.value
     }
+
+    static func copyIntoDirectory(source: URL, directory: URL, fileName: String) async throws -> URL
+    {
+      try await Task.detached {
+        let manager = FileManager.default
+        if !manager.fileExists(atPath: directory.path) {
+          try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let destination = uniqueDestination(in: directory, fileName: fileName, manager: manager)
+        let staging = try manager.url(
+          for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination,
+          create: true)
+        defer { try? manager.removeItem(at: staging) }
+        let copy = staging.appendingPathComponent(destination.lastPathComponent)
+        try manager.copyItem(at: source, to: copy)
+        try manager.moveItem(at: copy, to: destination)
+        return destination
+      }.value
+    }
+
+    private static func uniqueDestination(
+      in directory: URL, fileName: String, manager: FileManager
+    ) -> URL {
+      let baseURL = directory.appendingPathComponent(fileName)
+      if !manager.fileExists(atPath: baseURL.path) { return baseURL }
+      let ext = baseURL.pathExtension
+      let stem = ext.isEmpty ? fileName : String(fileName.dropLast(ext.count + 1))
+      for index in 1...9999 {
+        let candidateName = ext.isEmpty ? "\(stem) (\(index))" : "\(stem) (\(index)).\(ext)"
+        let candidate = directory.appendingPathComponent(candidateName)
+        if !manager.fileExists(atPath: candidate.path) { return candidate }
+      }
+      let fallbackName =
+        ext.isEmpty
+        ? "\(stem)-\(UUID().uuidString.prefix(8))"
+        : "\(stem)-\(UUID().uuidString.prefix(8)).\(ext)"
+      return directory.appendingPathComponent(fallbackName)
+    }
   }
 #else
   private struct DocumentExportPicker: UIViewControllerRepresentable {

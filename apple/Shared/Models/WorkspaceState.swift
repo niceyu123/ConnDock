@@ -36,6 +36,7 @@ public final class WorkspaceState {
   private(set) var terminalSplits: [TerminalSplit] = []
   public var showNewHost = false
   public var showQuickConnect = false
+  public var showSSHConfigImport = false
   public var searchFocused = false
   public var search = ""
   var selectedHostID: UUID?
@@ -556,6 +557,64 @@ public final class WorkspaceState {
       testOnly: testOnly,
       options: options, jump: jumpSession)
     if selectedSession?.isActive == true { selectedSession?.agentAccess = agentAccess }
+  }
+
+  func rememberTrustedHostKey(_ challenge: HostKeyChallenge) throws {
+    try trustStore.remember(
+      host: challenge.target.host, port: challenge.target.port,
+      algorithm: challenge.algorithm, fingerprint: challenge.fingerprint)
+  }
+
+  func prepareInlineTestSession(
+    target: ConnectionTarget, authentication: AuthenticationRequest,
+    sourceHostID: UUID?, options: HostConnectionOptions, agentDirectory: URL? = nil,
+    onHostKey: @escaping (HostKeyChallenge) -> Void,
+    onAuthentication: @escaping (TerminalSession) -> Void
+  ) async throws -> TerminalSession {
+    guard !isBackgrounded else { throw HostLibraryError.conflict }
+    let agentAccess: AgentSocketAccess?
+    if case .agent(let socket, _) = authentication {
+      if let agentDirectory {
+        agentAccess = try AgentSocketAccess(directory: agentDirectory, socketPath: socket)
+      } else if let sourceHostID {
+        agentAccess = try library?.agentAccess(for: sourceHostID, socketPath: socket)
+      } else {
+        throw HostLibraryError.credential
+      }
+    } else {
+      agentAccess = nil
+    }
+    var jumpSession: TerminalSession?
+    if let jumpID = options.jumpHostID {
+      guard let library, let host = library.host(jumpID), jumpID != sourceHostID,
+        library.connectionOptions(for: jumpID).jumpHostID == nil
+      else { throw HostLibraryError.invalidHost }
+      guard let jumpAuth = try await library.authentication(for: host) else {
+        throw HostLibraryError.jumpCredential
+      }
+      var jumpOptions = library.connectionOptions(for: jumpID)
+      jumpOptions.filesOnly = true
+      let parent = TerminalSession(id: UUID(), target: host.target, connectionOptions: jumpOptions)
+      if case .agent(let socket, _) = jumpAuth {
+        parent.agentAccess = try library.agentAccess(for: jumpID, socketPath: socket)
+      }
+      parent.onHostKey = onHostKey
+      parent.onAuthentication = { _ in onAuthentication(parent) }
+      let jumpFingerprint = try trustStore.fingerprint(
+        host: host.target.host, port: host.target.port)
+      parent.connect(authentication: jumpAuth, trustedFingerprint: jumpFingerprint)
+      jumpSession = parent
+    }
+    let session = TerminalSession(
+      id: UUID(), target: target, sourceHostID: sourceHostID, isConnectionTest: true,
+      connectionOptions: options)
+    session.agentAccess = agentAccess
+    session.onHostKey = onHostKey
+    session.onAuthentication = { _ in onAuthentication(session) }
+    let fingerprint = try trustStore.fingerprint(host: target.host, port: target.port)
+    session.connect(
+      authentication: authentication, trustedFingerprint: fingerprint, jump: jumpSession)
+    return session
   }
 
   func requestGroupEditor(_ id: UUID? = nil) {

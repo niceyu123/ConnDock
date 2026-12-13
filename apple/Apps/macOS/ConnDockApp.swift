@@ -8,7 +8,7 @@ struct ConnDockApp: App {
   @State private var workspace = WorkspaceState()
 
   var body: some Scene {
-    Window("ConnDock", id: "workspace") {
+    Window(preferences.text("app.displayName"), id: "workspace") {
       WorkspaceRoot()
         .environment(preferences)
         .environment(workspace)

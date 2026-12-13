@@ -710,8 +710,8 @@ async fn run(
     let config = client::Config {
         keepalive_interval: Some(Duration::from_secs(15)),
         keepalive_max: 3,
-        channel_buffer_size: 64,
-        window_size: 1024 * 1024,
+        channel_buffer_size: 256,
+        window_size: 4 * 1024 * 1024,
         maximum_packet_size: MAX_OUTPUT_BYTES as u32,
         nodelay: true,
         preferred: fast_preferred_algorithms(),

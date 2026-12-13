@@ -21,7 +21,11 @@ enum RemotePaths {
 
   static func navigationPath(_ input: String, relativeTo directory: String?) throws -> String {
     let path: String
-    if input.hasPrefix("/") || directory == nil {
+    if input == "~" {
+      path = "."
+    } else if input.hasPrefix("~/") {
+      path = "./\(input.dropFirst(2))"
+    } else if input.hasPrefix("/") || directory == nil {
       path = input
     } else {
       path = "\(directory?.trimmingTrailingSlashes ?? "")/\(input)"
@@ -91,24 +95,45 @@ final class FileTransfer: Identifiable {
   var errorKey: String?
   var canOverwrite = false
   var downloadedURL: URL?
+  var savedLocalURL: URL?
   let localDestination: URL?
+  #if os(macOS)
+    @ObservationIgnored let downloadDirectoryLease: DownloadDirectoryLease?
+  #endif
   @ObservationIgnored var task: Task<Void, Never>?
   @ObservationIgnored var remoteFile: RemoteFile?
   @ObservationIgnored var opening: RemoteOperation?
   @ObservationIgnored var diskFile: TransferDiskFile?
 
-  init(
-    direction: TransferDirection, name: String, remotePath: String, source: URL?, overwrite: Bool,
-    sourceAccess: FileUploadSource? = nil, localDestination: URL? = nil
-  ) {
-    self.direction = direction
-    self.name = name
-    self.remotePath = remotePath
-    self.source = source
-    self.sourceAccess = sourceAccess
-    self.overwrite = overwrite
-    self.localDestination = localDestination
-  }
+  #if os(macOS)
+    init(
+      direction: TransferDirection, name: String, remotePath: String, source: URL?,
+      overwrite: Bool, sourceAccess: FileUploadSource? = nil, localDestination: URL? = nil,
+      downloadDirectoryLease: DownloadDirectoryLease? = nil
+    ) {
+      self.direction = direction
+      self.name = name
+      self.remotePath = remotePath
+      self.source = source
+      self.sourceAccess = sourceAccess
+      self.overwrite = overwrite
+      self.localDestination = localDestination
+      self.downloadDirectoryLease = downloadDirectoryLease
+    }
+  #else
+    init(
+      direction: TransferDirection, name: String, remotePath: String, source: URL?,
+      overwrite: Bool, sourceAccess: FileUploadSource? = nil, localDestination: URL? = nil
+    ) {
+      self.direction = direction
+      self.name = name
+      self.remotePath = remotePath
+      self.source = source
+      self.sourceAccess = sourceAccess
+      self.overwrite = overwrite
+      self.localDestination = localDestination
+    }
+  #endif
 
   var fractionCompleted: Double? {
     guard let totalBytes else { return nil }
@@ -166,7 +191,7 @@ final class RemoteFilesModel {
   }
 
   var uploadDestination: UploadDestination? {
-    guard isConnected, !isLoading, browser != nil, let path else { return nil }
+    guard isConnected, !isLoading, let path else { return nil }
     return UploadDestination(path: path, revision: locationRevision)
   }
 
@@ -328,8 +353,11 @@ final class RemoteFilesModel {
         }
         failedBrowsePath = destination
         errorKey = remoteErrorKey(error)
-        browser?.close()
-        browser = nil
+        let code = remoteCode(error)
+        if code != .notFound && code != .permissionDenied && code != .invalidPath {
+          browser?.close()
+          browser = nil
+        }
       }
       if revision == generation {
         isLoading = false
@@ -380,11 +408,26 @@ final class RemoteFilesModel {
       errorKey = "sftp.error.staleSelection"
       return
     }
-    guard isConnected, let browser, let path, !isLoading else { return }
+    guard isConnected, let path, !isLoading else { return }
     let revision = generation
     isLoading = true
     errorKey = nil
-    do { try await operation(browser, path) } catch {
+    do {
+      let client: RemoteFiles
+      if let existing = browser {
+        client = existing
+      } else {
+        let openOp = RemoteOperation()
+        let opened = try await connection.openFilesCancellable(operation: openOp)
+        guard revision == generation else {
+          opened.close()
+          return
+        }
+        browser = opened
+        client = opened
+      }
+      try await operation(client, path)
+    } catch {
       if revision == generation { errorKey = remoteErrorKey(error) }
     }
     guard revision == generation else { return }
@@ -417,8 +460,17 @@ final class RemoteFilesModel {
   func readTextFile(at remotePath: String) async throws -> String {
     guard isConnected else { throw RemoteFailure.Failure(code: .notConnected) }
     let operation = RemoteOperation()
-    let client = try await connection.openFilesCancellable(operation: operation)
-    defer { client.close() }
+    let ownedClient: RemoteFiles?
+    let client: RemoteFiles
+    if let existing = browser {
+      ownedClient = nil
+      client = existing
+    } else {
+      let opened = try await connection.openFilesCancellable(operation: operation)
+      ownedClient = opened
+      client = opened
+    }
+    defer { ownedClient?.close() }
     let reader = try await client.openReaderCancellable(path: remotePath, operation: operation)
     if let size = reader.size(), size > UInt64(Self.maxEditableFileBytes) {
       reader.cancel()
@@ -447,8 +499,17 @@ final class RemoteFilesModel {
     let bytes = Data(content.utf8)
     guard bytes.count <= Self.maxEditableFileBytes else { throw RemoteFileEditError.tooLarge }
     let operation = RemoteOperation()
-    let client = try await connection.openFilesCancellable(operation: operation)
-    defer { client.close() }
+    let ownedClient: RemoteFiles?
+    let client: RemoteFiles
+    if let existing = browser {
+      ownedClient = nil
+      client = existing
+    } else {
+      let opened = try await connection.openFilesCancellable(operation: operation)
+      ownedClient = opened
+      client = opened
+    }
+    defer { ownedClient?.close() }
     let writer = try await client.openWriterCancellable(
       path: remotePath, size: UInt64(bytes.count), overwrite: true, operation: operation)
     var offset = 0
@@ -462,47 +523,94 @@ final class RemoteFilesModel {
     if browser != nil { browse() }
   }
 
-  func download(
-    _ entry: RemoteFileEntry? = nil, from directory: String? = nil, to localDestination: URL? = nil
-  ) {
-    if let directory, directory != path || isLoading {
-      errorKey = "sftp.error.staleSelection"
-      return
+  #if os(macOS)
+    func download(
+      _ entry: RemoteFileEntry? = nil, from directory: String? = nil,
+      to localDestination: URL? = nil, toDirectory lease: DownloadDirectoryLease? = nil
+    ) {
+      if let directory, directory != path || isLoading {
+        errorKey = "sftp.error.staleSelection"
+        return
+      }
+      guard let entry = entry ?? selectedEntry, entry.kind == .regular || entry.kind == .symlink
+      else { return }
+      enqueue(
+        direction: .download, name: entry.name, source: nil, overwrite: false,
+        localDestination: localDestination, downloadDirectoryLease: lease)
     }
-    guard let entry = entry ?? selectedEntry, entry.kind == .regular || entry.kind == .symlink
-    else { return }
-    enqueue(
-      direction: .download, name: entry.name, source: nil, overwrite: false,
-      localDestination: localDestination)
-  }
 
-  @discardableResult
-  private func enqueue(
-    direction: TransferDirection, name: String, source: URL?, overwrite: Bool,
-    sourceAccess: FileUploadSource? = nil, directory: String? = nil,
-    localDestination: URL? = nil
-  ) -> Bool {
-    guard isConnected else {
-      errorKey = "remote.error.notConnected"
-      return false
+    @discardableResult
+    private func enqueue(
+      direction: TransferDirection, name: String, source: URL?, overwrite: Bool,
+      sourceAccess: FileUploadSource? = nil, directory: String? = nil,
+      localDestination: URL? = nil, downloadDirectoryLease: DownloadDirectoryLease? = nil
+    ) -> Bool {
+      guard isConnected else {
+        errorKey = "remote.error.notConnected"
+        return false
+      }
+      guard transfers.count < 50 else {
+        errorKey = "sftp.error.queueFull"
+        return false
+      }
+      do {
+        let remotePath = try RemotePaths.child(directory ?? path ?? ".", name: name)
+        transfers.append(
+          FileTransfer(
+            direction: direction, name: name, remotePath: remotePath, source: source,
+            overwrite: overwrite, sourceAccess: sourceAccess, localDestination: localDestination,
+            downloadDirectoryLease: downloadDirectoryLease))
+        startQueuedTransfers()
+        return true
+      } catch {
+        errorKey = remoteErrorKey(error)
+        return false
+      }
     }
-    guard transfers.count < 50 else {
-      errorKey = "sftp.error.queueFull"
-      return false
+  #else
+    func download(
+      _ entry: RemoteFileEntry? = nil, from directory: String? = nil,
+      to localDestination: URL? = nil
+    ) {
+      if let directory, directory != path || isLoading {
+        errorKey = "sftp.error.staleSelection"
+        return
+      }
+      guard let entry = entry ?? selectedEntry, entry.kind == .regular || entry.kind == .symlink
+      else { return }
+      enqueue(
+        direction: .download, name: entry.name, source: nil, overwrite: false,
+        localDestination: localDestination)
     }
-    do {
-      let remotePath = try RemotePaths.child(directory ?? path ?? ".", name: name)
-      transfers.append(
-        FileTransfer(
-          direction: direction, name: name, remotePath: remotePath, source: source,
-          overwrite: overwrite, sourceAccess: sourceAccess, localDestination: localDestination))
-      startQueuedTransfers()
-      return true
-    } catch {
-      errorKey = remoteErrorKey(error)
-      return false
+
+    @discardableResult
+    private func enqueue(
+      direction: TransferDirection, name: String, source: URL?, overwrite: Bool,
+      sourceAccess: FileUploadSource? = nil, directory: String? = nil,
+      localDestination: URL? = nil
+    ) -> Bool {
+      guard isConnected else {
+        errorKey = "remote.error.notConnected"
+        return false
+      }
+      guard transfers.count < 50 else {
+        errorKey = "sftp.error.queueFull"
+        return false
+      }
+      do {
+        let remotePath = try RemotePaths.child(directory ?? path ?? ".", name: name)
+        transfers.append(
+          FileTransfer(
+            direction: direction, name: name, remotePath: remotePath, source: source,
+            overwrite: overwrite, sourceAccess: sourceAccess, localDestination: localDestination))
+        startQueuedTransfers()
+        return true
+      } catch {
+        errorKey = remoteErrorKey(error)
+        return false
+      }
     }
-  }
+  #endif
 
   func cancel(_ transfer: FileTransfer) {
     if transfer.status == .queued {
@@ -526,6 +634,7 @@ final class RemoteFilesModel {
     transfer.errorKey = nil
     transfer.canOverwrite = false
     transfer.downloadedURL = nil
+    transfer.savedLocalURL = nil
     transfer.diskFile = nil
     transfer.status = .queued
     startQueuedTransfers()
@@ -559,8 +668,17 @@ final class RemoteFilesModel {
     transfer.diskFile = disk
     do {
       try Task.checkCancellation()
-      let client = try await connection.openFilesCancellable(operation: operation)
-      defer { client.close() }
+      let ownedClient: RemoteFiles?
+      let client: RemoteFiles
+      if let existing = browser {
+        ownedClient = nil
+        client = existing
+      } else {
+        let opened = try await connection.openFilesCancellable(operation: operation)
+        ownedClient = opened
+        client = opened
+      }
+      defer { ownedClient?.close() }
       try Task.checkCancellation()
       let remote: RemoteFile
       if transfer.direction == .upload, let source = transfer.source {
@@ -577,7 +695,7 @@ final class RemoteFilesModel {
           path: transfer.remotePath, operation: operation)
         transfer.totalBytes = remote.size()
       }
-      client.close()
+      ownedClient?.close()
       transfer.remoteFile = remote
       if Task.isCancelled {
         remote.cancel()
@@ -634,6 +752,13 @@ final class RemoteFilesModel {
           if let destination = transfer.localDestination {
             try await FileExportIO.copy(source: tempURL, destination: destination)
             await disk.close(removeDownload: true)
+            transfer.savedLocalURL = destination
+            transfer.downloadedURL = nil
+          } else if let lease = transfer.downloadDirectoryLease {
+            let saved = try await FileExportIO.copyIntoDirectory(
+              source: tempURL, directory: lease.url, fileName: transfer.name)
+            await disk.close(removeDownload: true)
+            transfer.savedLocalURL = saved
             transfer.downloadedURL = nil
           } else {
             transfer.downloadedURL = tempURL

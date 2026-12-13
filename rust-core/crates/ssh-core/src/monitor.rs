@@ -133,12 +133,22 @@ pub fn parse_linux_sample(input: &str) -> Result<LinuxSample, RemoteError> {
     if input.len() > 256 * 1024 {
         return Err(RemoteError::OutputLimit);
     }
+    let normalized: std::borrow::Cow<'_, str> = if input.contains('\r') {
+        std::borrow::Cow::Owned(input.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(input)
+    };
     let labels = [
         "SYSTEM", "STAT", "MEMORY", "NETWORK", "UPTIME", "DISK", "END",
     ];
-    let mut remainder = input
-        .strip_prefix("__CONNDOCK_SYSTEM__\n")
-        .ok_or(RemoteError::MalformedData)?;
+    let start_marker = "__CONNDOCK_SYSTEM__\n";
+    let mut remainder = if let Some(rest) = normalized.strip_prefix(start_marker) {
+        rest
+    } else if let Some((_, rest)) = normalized.split_once("\n__CONNDOCK_SYSTEM__\n") {
+        rest
+    } else {
+        return Err(RemoteError::MalformedData);
+    };
     let mut sections = Vec::with_capacity(6);
     for label in &labels[1..] {
         let marker = format!("__CONNDOCK_{label}__\n");
@@ -148,8 +158,7 @@ pub fn parse_linux_sample(input: &str) -> Result<LinuxSample, RemoteError> {
         sections.push(value.trim());
         remainder = rest;
     }
-    if !remainder.trim().is_empty() || !sections[0].starts_with("Linux ") || sections[0].len() > 256
-    {
+    if !sections[0].starts_with("Linux ") || sections[0].len() > 256 {
         return Err(RemoteError::MalformedData);
     }
     let cpu_line = sections[1]
@@ -367,6 +376,18 @@ mod tests {
         let metrics = after.metrics(Some((&before, 5.0)));
         assert_eq!(metrics.cpu_percent, None);
         assert_eq!(metrics.receive_bytes_per_second, None);
+    }
+
+    #[test]
+    fn tolerates_banner_crlf_and_trailing_output() {
+        let wrapped = format!(
+            "Welcome to JumpServer KoKo\r\nConnecting to target...\r\n{}\r\nConnection closed.\r\n",
+            fixture("100 10 20 400 10 2 3 5 90 0", 100, 200).replace('\n', "\r\n")
+        );
+        let sample = parse_linux_sample(&wrapped).unwrap();
+        assert_eq!(sample.system, "Linux 6.8.0");
+        assert_eq!(sample.memory_total, 8192 * 1024);
+        assert_eq!(sample.disk_percent, 43.0);
     }
 
     #[test]

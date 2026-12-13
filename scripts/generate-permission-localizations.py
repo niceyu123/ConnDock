@@ -13,14 +13,17 @@ def main():
     args = parser.parse_args()
     try:
         catalog = json.loads(args.catalog.read_text(encoding='utf-8'))
-        localizations = catalog['strings']['NSLocalNetworkUsageDescription']['localizations']
+        keys = ['CFBundleDisplayName', 'CFBundleName', 'NSLocalNetworkUsageDescription']
         outputs = []
         for language in ['zh-Hans', 'en']:
-            unit = localizations[language]['stringUnit']
-            if unit['state'] != 'translated' or not unit['value'].strip():
-                raise ValueError('Permission translation is incomplete')
+            lines = []
+            for key in keys:
+                unit = catalog['strings'][key]['localizations'][language]['stringUnit']
+                if unit['state'] != 'translated' or not unit['value'].strip():
+                    raise ValueError(f'{key} translation is incomplete')
+                lines.append(f'"{key}" = ' + json.dumps(unit['value'], ensure_ascii=False) + ';')
             target = args.output / (language + '.lproj/InfoPlist.strings')
-            value = '"NSLocalNetworkUsageDescription" = ' + json.dumps(unit['value'], ensure_ascii=False) + ';\n'
+            value = '\n'.join(lines) + '\n'
             if target.exists() and not args.force and target.read_text(encoding='utf-8') != value:
                 raise ValueError('Refusing to overwrite permission resources without --force')
             outputs.append((target, value))

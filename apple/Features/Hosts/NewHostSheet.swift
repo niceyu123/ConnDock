@@ -40,8 +40,21 @@ struct NewHostSheet: View {
   @State private var jumpServerAssetHost = ""
   @State private var agentSocket = ""
   @State private var agentFingerprint = ""
+  private enum InlineTestStatus: Equatable {
+    case idle
+    case testing
+    case succeeded(ms: Int)
+    case failed(String)
+  }
+
   @State private var showAgentDirectoryImporter = false
   @State private var agentDirectory: URL?
+  @State private var inlineTestStatus: InlineTestStatus = .idle
+  @State private var inlineTestSession: TerminalSession?
+  @State private var inlineTestTask: Task<Void, Never>?
+  @State private var inlineHostKeyChallenge: HostKeyChallenge?
+  @State private var inlineAuthChallenge: InteractiveChallenge?
+  @State private var inlineAuthSession: TerminalSession?
   private let savedID: UUID?
   private let revision: Int64?
   private let savedIdentity: ConnectionTarget?
@@ -72,6 +85,14 @@ struct NewHostSheet: View {
       _username = State(initialValue: target.username)
       _port = State(initialValue: String(target.port))
       _authentication = State(initialValue: target.resolvedAuthenticationMethod)
+      let parts = target.username.split(
+        separator: "@", maxSplits: 2, omittingEmptySubsequences: false)
+      if parts.count == 3, !parts[0].isEmpty, !parts[1].isEmpty, !parts[2].isEmpty {
+        _jumpServerUser = State(initialValue: String(parts[0]))
+        _jumpServerAssetAccount = State(initialValue: String(parts[1]))
+        _jumpServerAssetHost = State(initialValue: String(parts[2]))
+        _showJumpServerHelper = State(initialValue: true)
+      }
     }
     _groupID = State(initialValue: host?.groupID)
     _favorite = State(initialValue: host?.favorite ?? false)
@@ -258,14 +279,17 @@ struct NewHostSheet: View {
             if showJumpServerHelper {
               TextField(preferences.text("host.jumpserver.user"), text: $jumpServerUser)
                 .autocorrectionDisabled()
+                .onChange(of: jumpServerUser) { _, _ in syncJumpServerUsernameIfReady() }
                 .accessibilityIdentifier("jumpServerUser")
               TextField(
                 preferences.text("host.jumpserver.assetAccount"), text: $jumpServerAssetAccount
               )
               .autocorrectionDisabled()
+              .onChange(of: jumpServerAssetAccount) { _, _ in syncJumpServerUsernameIfReady() }
               .accessibilityIdentifier("jumpServerAssetAccount")
               TextField(preferences.text("host.jumpserver.assetHost"), text: $jumpServerAssetHost)
                 .autocorrectionDisabled()
+                .onChange(of: jumpServerAssetHost) { _, _ in syncJumpServerUsernameIfReady() }
                 .accessibilityIdentifier("jumpServerAssetHost")
               Button(preferences.text("host.jumpserver.apply")) {
                 applyJumpServerDirectFormat()
@@ -326,16 +350,39 @@ struct NewHostSheet: View {
       }
       .disabled(isSaving)
       .formStyle(.grouped)
-      .navigationTitle(
-        preferences.text(
-          testOnly ? "hosts.testConnection" : savedID == nil ? "action.newHost" : "host.edit")
-      )
       #if os(macOS)
+        .safeAreaInset(edge: .top, spacing: 0) {
+          VStack(spacing: 0) {
+            HStack(spacing: 12) {
+              Text(
+                preferences.text(
+                  testOnly
+                    ? "hosts.testConnection"
+                    : savedID == nil ? "action.newHost" : "host.edit")
+              )
+              .font(.headline)
+              Spacer()
+              closeButton
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            Divider()
+          }
+          .background(.bar)
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
           VStack(spacing: 0) {
+            if inlineTestStatus != .idle {
+              Divider()
+              inlineTestBanner
+              .padding(.horizontal, 16)
+              .padding(.vertical, 9)
+            }
             Divider()
             HStack(spacing: 12) {
-              cancelButton.buttonStyle(.bordered).keyboardShortcut(.cancelAction)
+              if !testOnly {
+                testConnectionButton.buttonStyle(.bordered)
+              }
               Spacer()
               saveButton.buttonStyle(.bordered)
               connectButton.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
@@ -343,9 +390,14 @@ struct NewHostSheet: View {
           }.background(.bar)
         }
       #else
+        .navigationTitle(
+          preferences.text(
+            testOnly ? "hosts.testConnection" : savedID == nil ? "action.newHost" : "host.edit")
+        )
         .toolbar {
-          ToolbarItem(placement: .cancellationAction) { cancelButton }
+          ToolbarItem(placement: .cancellationAction) { closeButton }
           ToolbarItemGroup(placement: .confirmationAction) {
+            if !testOnly { testConnectionButton }
             saveButton
             connectButton
           }
@@ -381,9 +433,63 @@ struct NewHostSheet: View {
       .frame(width: 540, height: 680)
     #endif
     .onDisappear {
+      cancelInlineTest()
       password = ""
       privateKey = ""
       passphrase = ""
+    }
+    .sheet(item: $inlineHostKeyChallenge) { challenge in
+      HostKeySheet(challenge: challenge) { accept in
+        resolveInlineTrust(challenge: challenge, accept: accept)
+      }
+    }
+    .sheet(item: $inlineAuthChallenge) { challenge in
+      InteractiveAuthenticationSheet(challenge: challenge) { responses in
+        inlineAuthSession?.respondAuthentication(challenge, responses: responses)
+        inlineAuthChallenge = nil
+        inlineAuthSession = nil
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var inlineTestBanner: some View {
+    switch inlineTestStatus {
+    case .idle:
+      EmptyView()
+    case .testing:
+      HStack(spacing: 8) {
+        ProgressView().controlSize(.small)
+        Copy("hosts.testingConnection")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Spacer()
+      }
+      .accessibilityIdentifier("connectionTestStatus")
+    case .succeeded(let ms):
+      HStack(spacing: 8) {
+        Image(systemName: "checkmark.circle.fill")
+          .foregroundStyle(.green)
+        Copy("hosts.testSucceeded")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.primary)
+        Text(verbatim: "\(ms) ms")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(.secondary)
+        Spacer()
+      }
+      .accessibilityIdentifier("connectionTestStatus")
+    case .failed(let key):
+      HStack(spacing: 8) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(.orange)
+        Copy(key)
+          .font(.caption)
+          .foregroundStyle(.primary)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer()
+      }
+      .accessibilityIdentifier("connectionTestStatus")
     }
   }
 
@@ -439,8 +545,30 @@ struct NewHostSheet: View {
       preferences.text(isExpanded.wrappedValue ? "groups.expanded" : "groups.collapsed"))
   }
 
-  private var cancelButton: some View {
-    Button(preferences.text("action.cancel")) { dismiss() }.disabled(isSaving)
+  private var closeButton: some View {
+    Button {
+      dismiss()
+    } label: {
+      Image(systemName: "xmark")
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .frame(width: 24, height: 24)
+        .contentShape(Circle())
+    }
+    .buttonStyle(.plain)
+    .disabled(isSaving)
+    .keyboardShortcut(.cancelAction)
+    .accessibilityLabel(preferences.text("action.close"))
+    .help(preferences.text("action.close"))
+    .accessibilityIdentifier("connectionClose")
+  }
+
+  private var testConnectionButton: some View {
+    Button(preferences.text("hosts.testConnection")) {
+      runInlineTest()
+    }
+    .disabled(!canConnect || inlineTestStatus == .testing)
+    .accessibilityIdentifier("connectionTest")
   }
 
   private var saveButton: some View {
@@ -456,7 +584,129 @@ struct NewHostSheet: View {
     .disabled(!canConnect).accessibilityIdentifier("connectionConnect")
   }
 
-  private func perform(connect: Bool) async {
+  private func cancelInlineTest() {
+    inlineTestTask?.cancel()
+    inlineTestTask = nil
+    inlineTestSession?.close()
+    inlineTestSession = nil
+    inlineHostKeyChallenge = nil
+    inlineAuthChallenge = nil
+    inlineAuthSession = nil
+  }
+
+  private func resolveInlineTrust(challenge: HostKeyChallenge, accept: Bool) {
+    inlineHostKeyChallenge = nil
+    let targetSession: TerminalSession? =
+      if inlineTestSession?.id == challenge.id {
+        inlineTestSession
+      } else if inlineTestSession?.jumpSession?.id == challenge.id {
+        inlineTestSession?.jumpSession
+      } else {
+        nil
+      }
+    guard let targetSession else { return }
+    if accept {
+      do {
+        try workspace.rememberTrustedHostKey(challenge)
+      } catch {
+        targetSession.localErrorKey = "ssh.error.trustStore"
+        targetSession.confirmHostKey(challenge.fingerprint, accept: false)
+        return
+      }
+    }
+    targetSession.confirmHostKey(challenge.fingerprint, accept: accept)
+  }
+
+  private func runInlineTest() {
+    guard let draft else { return }
+    cancelInlineTest()
+    errorKey = nil
+    inlineTestStatus = .testing
+    let started = ContinuousClock.now
+    let currentSavedID = savedID
+    let currentRevision = revision
+    let reuseCredential = canReuseCredential
+    let entered = enteredCredential
+    let enteredAuth = enteredAuthentication
+    let currentAgentDirectory = agentDirectory
+    let options = draft.connectionOptions ?? HostConnectionOptions()
+
+    inlineTestTask = Task {
+      do {
+        var credential = entered
+        if credential == nil, reuseCredential, let currentSavedID,
+          let library = workspace.library, let host = library.host(currentSavedID)
+        {
+          guard host.target.hasSameIdentity(as: draft.target),
+            host.syncRevision == currentRevision
+          else {
+            throw HostLibraryError.conflict
+          }
+          credential = try await library.credential(for: host)
+        }
+        guard let authentication = enteredAuth ?? credential?.request else {
+          throw HostLibraryError.credential
+        }
+        let hostID =
+          (currentSavedID != nil && savedIdentity?.hasSameIdentity(as: draft.target) == true)
+          ? currentSavedID : nil
+        let session = try await workspace.prepareInlineTestSession(
+          target: draft.target, authentication: authentication, sourceHostID: hostID,
+          options: options, agentDirectory: currentAgentDirectory,
+          onHostKey: { challenge in
+            inlineHostKeyChallenge = challenge
+          },
+          onAuthentication: { authSession in
+            if let challenge = authSession.authenticationChallenge {
+              inlineAuthSession = authSession
+              inlineAuthChallenge = challenge
+            }
+          }
+        )
+        guard !Task.isCancelled else {
+          session.close()
+          return
+        }
+        inlineTestSession = session
+        while !Task.isCancelled && session.isActive && !session.testSucceeded {
+          try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard !Task.isCancelled else {
+          session.close()
+          return
+        }
+        if session.testSucceeded {
+          let elapsed = started.duration(to: ContinuousClock.now)
+          let ms = Int(
+            max(
+              1,
+              elapsed.components.seconds * 1000
+                + elapsed.components.attoseconds / 1_000_000_000_000_000))
+          inlineTestStatus = .succeeded(ms: ms)
+        } else {
+          let key =
+            session.localErrorKey
+            ?? session.failure?.localizationKey
+            ?? session.jumpSession?.localErrorKey
+            ?? session.jumpSession?.failure?.localizationKey
+            ?? "ssh.error.connectionFailed"
+          inlineTestStatus = .failed(key)
+        }
+        session.close()
+        if inlineTestSession?.id == session.id { inlineTestSession = nil }
+        inlineHostKeyChallenge = nil
+        inlineAuthChallenge = nil
+        inlineAuthSession = nil
+      } catch {
+        guard !Task.isCancelled else { return }
+        let key = (error as? HostLibraryError)?.localizationKey ?? "ssh.error.connectionFailed"
+        inlineTestStatus = .failed(key)
+      }
+    }
+  }
+
+  private func perform(connect: Bool, save: Bool = true, asTest: Bool = false) async {
+    cancelInlineTest()
     guard let draft else { return }
     let originatingTab = workspace.selection
     let lifecycle = workspace.connectionLifecycleRevision
@@ -484,7 +734,7 @@ struct NewHostSheet: View {
         else { throw HostLibraryError.conflict }
       }
       var hostID: UUID?
-      if saveConfiguration {
+      if save && saveConfiguration {
         guard let library = workspace.library else { throw HostLibraryError.unavailable }
         let saved = try await library.saveHost(
           draft, credential: enteredCredential,
@@ -505,7 +755,7 @@ struct NewHostSheet: View {
         else { throw HostLibraryError.conflict }
         try await workspace.connectPrepared(
           target: draft.target, authentication: authentication, sourceHostID: hostID,
-          testOnly: testOnly, options: draft.connectionOptions ?? HostConnectionOptions(),
+          testOnly: testOnly || asTest, options: draft.connectionOptions ?? HostConnectionOptions(),
           agentDirectory: agentDirectory)
       }
       password = ""
@@ -521,6 +771,17 @@ struct NewHostSheet: View {
     !jumpServerUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && !jumpServerAssetAccount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && !jumpServerAssetHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private func syncJumpServerUsernameIfReady() {
+    let user = jumpServerUser.trimmingCharacters(in: .whitespacesAndNewlines)
+    let assetAccount = jumpServerAssetAccount.trimmingCharacters(in: .whitespacesAndNewlines)
+    let assetHost =
+      jumpServerAssetHost
+      .replacingOccurrences(of: "。", with: ".")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !user.isEmpty, !assetAccount.isEmpty, !assetHost.isEmpty else { return }
+    username = "\(user)@\(assetAccount)@\(assetHost)"
   }
 
   private func applyJumpServerDirectFormat() {
@@ -573,6 +834,7 @@ struct HostKeySheet: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
   let challenge: HostKeyChallenge
+  var onDecision: ((Bool) -> Void)? = nil
 
   var body: some View {
     NavigationStack {
@@ -598,12 +860,12 @@ struct HostKeySheet: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(preferences.text("action.cancel")) {
-            workspace.resolveTrust(challenge: challenge, accept: false)
+            decide(false)
           }
         }
         ToolbarItem(placement: .confirmationAction) {
           Button(preferences.text("ssh.trust.accept")) {
-            workspace.resolveTrust(challenge: challenge, accept: true)
+            decide(true)
           }
           .accessibilityIdentifier("trustHostKey")
         }
@@ -613,5 +875,13 @@ struct HostKeySheet: View {
     #if os(macOS)
       .frame(width: 600, height: 400)
     #endif
+  }
+
+  private func decide(_ accept: Bool) {
+    if let onDecision {
+      onDecision(accept)
+    } else {
+      workspace.resolveTrust(challenge: challenge, accept: accept)
+    }
   }
 }

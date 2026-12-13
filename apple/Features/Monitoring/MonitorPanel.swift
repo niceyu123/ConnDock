@@ -348,7 +348,7 @@ private struct LiveMonitorContent: View {
       if let error = model.errorKey {
         HStack(alignment: .top, spacing: 6) {
           Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-          Copy(error).font(.caption2).fixedSize(horizontal: false, vertical: true)
+          Copy(resolvedErrorKey(error)).font(.caption2).fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: 0)
           Button(preferences.text("action.retry")) { model.retry() }.font(.caption2)
         }
@@ -427,6 +427,17 @@ private struct LiveMonitorContent: View {
     }
     .onDisappear { model.setVisible(false) }
     .onChange(of: scenePhase) { _, value in model.setForeground(value == .active) }
+  }
+
+  private func resolvedErrorKey(_ error: String) -> String {
+    if bastionMode,
+      error == "remote.error.malformedData"
+        || error == "monitor.unsupported"
+        || error == "remote.error.remoteFailure"
+    {
+      return "monitor.bastionUnavailable"
+    }
+    return error
   }
 
   private func card(_ kind: MetricKind) -> some View {

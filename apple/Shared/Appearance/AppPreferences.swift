@@ -98,6 +98,10 @@ public final class AppPreferences {
   public var followTerminalDirectory: Bool {
     didSet { defaults.set(followTerminalDirectory, forKey: "sftp.followTerminalDirectory") }
   }
+  #if os(macOS)
+    public private(set) var downloadDirectoryPath: String?
+    @ObservationIgnored private var downloadDirectoryBookmark: Data?
+  #endif
 
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
@@ -129,6 +133,10 @@ public final class AppPreferences {
       defaults.double(forKey: "layout.sftpTreeWidth"), fallback: 196, range: 140...320)
     followTerminalDirectory =
       defaults.object(forKey: "sftp.followTerminalDirectory") as? Bool ?? false
+    #if os(macOS)
+      downloadDirectoryBookmark = defaults.data(forKey: "sftp.downloadDirectoryBookmark")
+      downloadDirectoryPath = defaults.string(forKey: "sftp.downloadDirectoryPath")
+    #endif
   }
 
   private static func dimension(_ value: Double, fallback: Double, range: ClosedRange<Double>)
@@ -162,4 +170,88 @@ public final class AppPreferences {
     sftpTreeVisible = true
     sftpTreeWidth = 196
   }
+
+  #if os(macOS)
+    public var hasCustomDownloadDirectory: Bool { downloadDirectoryBookmark != nil }
+
+    public var effectiveDownloadDirectoryDisplayPath: String {
+      let raw = downloadDirectoryPath ?? Self.defaultDownloadsDirectory.path
+      let home = Self.realUserHomePath
+      if raw == home { return "~" }
+      if raw.hasPrefix(home + "/") {
+        return "~" + String(raw.dropFirst(home.count))
+      }
+      return raw
+    }
+
+    public func setCustomDownloadDirectory(_ url: URL) throws {
+      let bookmark = try url.bookmarkData(
+        options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+      downloadDirectoryBookmark = bookmark
+      downloadDirectoryPath = url.path
+      defaults.set(bookmark, forKey: "sftp.downloadDirectoryBookmark")
+      defaults.set(url.path, forKey: "sftp.downloadDirectoryPath")
+    }
+
+    public func resetDownloadDirectory() {
+      downloadDirectoryBookmark = nil
+      downloadDirectoryPath = nil
+      defaults.removeObject(forKey: "sftp.downloadDirectoryBookmark")
+      defaults.removeObject(forKey: "sftp.downloadDirectoryPath")
+    }
+
+    func resolveDownloadDirectory() -> DownloadDirectoryLease {
+      if let bookmark = downloadDirectoryBookmark {
+        var isStale = false
+        if let url = try? URL(
+          resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil,
+          bookmarkDataIsStale: &isStale)
+        {
+          let accessed = url.startAccessingSecurityScopedResource()
+          if isStale, accessed,
+            let refreshed = try? url.bookmarkData(
+              options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+          {
+            downloadDirectoryBookmark = refreshed
+            downloadDirectoryPath = url.path
+            defaults.set(refreshed, forKey: "sftp.downloadDirectoryBookmark")
+            defaults.set(url.path, forKey: "sftp.downloadDirectoryPath")
+          }
+          return DownloadDirectoryLease(url: url, scoped: accessed)
+        }
+      }
+      return DownloadDirectoryLease(url: Self.defaultDownloadsDirectory, scoped: false)
+    }
+
+    private static var defaultDownloadsDirectory: URL {
+      if let url = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+        return url.resolvingSymlinksInPath()
+      }
+      return URL(fileURLWithPath: realUserHomePath).appendingPathComponent(
+        "Downloads", isDirectory: true)
+    }
+
+    private static var realUserHomePath: String {
+      if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+        return String(cString: dir)
+      }
+      return NSHomeDirectory()
+    }
+  #endif
 }
+
+#if os(macOS)
+  final class DownloadDirectoryLease: @unchecked Sendable {
+    let url: URL
+    private let scoped: Bool
+
+    init(url: URL, scoped: Bool) {
+      self.url = url
+      self.scoped = scoped
+    }
+
+    deinit {
+      if scoped { url.stopAccessingSecurityScopedResource() }
+    }
+  }
+#endif

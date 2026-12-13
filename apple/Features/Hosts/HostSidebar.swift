@@ -179,14 +179,13 @@ struct HostSidebar: View {
           .accessibilityIdentifier("openSettings")
 
           Spacer(minLength: 0)
-
-          SSHConfigImportButton(iconOnly: true)
         }
         .font(.system(size: 13, weight: .medium))
         .foregroundStyle(.secondary)
         .buttonStyle(SidebarButtonStyle())
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
+        .background(SSHConfigImportButton(hiddenHost: true))
       }
     }
   #else
@@ -370,6 +369,16 @@ struct HostSidebar: View {
         Copy("group.new")
       }
       .accessibilityIdentifier("newHostGroup")
+
+      Divider()
+
+      Button {
+        workspace.showSSHConfigImport = true
+      } label: {
+        Copy("sshConfig.import")
+      }
+      .disabled(workspace.library == nil)
+      .accessibilityIdentifier("importSSHConfig")
     }
   }
 

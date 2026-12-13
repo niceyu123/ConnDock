@@ -16,6 +16,7 @@ struct InteractiveAuthenticationSheet: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
   let challenge: InteractiveChallenge
+  var onSubmit: (([String]?) -> Void)? = nil
   @State private var responses: [String] = []
 
   var body: some View {
@@ -64,7 +65,11 @@ struct InteractiveAuthenticationSheet: View {
     #endif
   }
   private func submit(_ answers: [String]?) {
-    workspace.answerAuthentication(challenge, responses: answers)
+    if let onSubmit {
+      onSubmit(answers)
+    } else {
+      workspace.answerAuthentication(challenge, responses: answers)
+    }
     responses.removeAll()
   }
 }

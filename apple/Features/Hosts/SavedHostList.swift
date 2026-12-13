@@ -12,7 +12,6 @@ struct SavedHostList: View {
     let requestGroupDeletion: (UUID) -> Void
     @State private var collapsedGroupIDs: Set<UUID> = []
     @State private var favoritesExpanded = true
-    @State private var recentExpanded = true
     @State private var dropTargetedGroupID: UUID?
   #else
     let filter: HostFilter
@@ -105,13 +104,6 @@ struct SavedHostList: View {
         host.groupID.map { !validGroupIDs.contains($0) } ?? true
       }
       let favorites = rows.filter(\.favorite)
-      let recentHosts =
-        searching
-        ? []
-        : Array(
-          rows.filter { $0.lastConnectedAt != nil }
-            .sorted { ($0.lastConnectedAt ?? .distantPast) > ($1.lastConnectedAt ?? .distantPast) }
-            .prefix(5))
 
       return GeometryReader { viewport in
         ScrollView {
@@ -129,21 +121,6 @@ struct SavedHostList: View {
                     // Favorites and regular rows share this lazy stack. Keep their IDs distinct.
                     ForEach(favorites, id: \.persistentModelID) { host in
                       treeHost(host, indented: true, inFavorites: true)
-                    }
-                  }
-                }
-
-                if !recentHosts.isEmpty {
-                  disclosureRow(
-                    title: preferences.text("hosts.recent"), symbol: "clock",
-                    symbolColor: .secondary, count: recentHosts.count,
-                    expanded: recentExpanded
-                  ) { recentExpanded.toggle() }
-                  .accessibilityIdentifier("sidebarRecent")
-                  if recentExpanded {
-                    ForEach(recentHosts, id: \.id) { host in
-                      treeHost(host, indented: true, identifierPrefix: "recentHost")
-                        .id("recent.\(host.id.uuidString)")
                     }
                   }
                 }

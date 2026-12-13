@@ -1,6 +1,10 @@
 import SSHCoreBridge
 import SwiftUI
 
+#if os(macOS)
+  import AppKit
+#endif
+
 private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
   case general, appearance, terminal, security, mcp, about
   var id: String { rawValue }
@@ -101,7 +105,7 @@ public struct SettingsScreen: View {
         HStack(spacing: 6) {
           BrandIcon(size: 14)
             .foregroundStyle(.secondary)
-          Text(verbatim: "ConnDock")
+          Copy("app.displayName")
             .font(.caption)
             .foregroundStyle(.secondary)
         }
@@ -200,6 +204,38 @@ public struct SettingsScreen: View {
       } footer: {
         Copy("settings.languageDetail")
       }
+      #if os(macOS)
+        Section {
+          HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+              Copy("settings.downloadLocation")
+              Text(verbatim: preferences.effectiveDownloadDirectoryDisplayPath)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+            }
+            Spacer(minLength: 8)
+            if preferences.hasCustomDownloadDirectory {
+              Button(preferences.text("settings.resetDefault")) {
+                preferences.resetDownloadDirectory()
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+              .accessibilityIdentifier("settings.resetDownloadFolder")
+            }
+            Button(preferences.text("settings.chooseFolder")) {
+              chooseDownloadFolder()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("settings.chooseDownloadFolder")
+          }
+        } footer: {
+          Copy("settings.downloadLocationDetail")
+        }
+      #endif
       ConfigurationBackupSection()
     case .appearance:
       Section {
@@ -297,7 +333,7 @@ public struct SettingsScreen: View {
     case .about:
       Section {
         LabeledContent {
-          Text(verbatim: "ConnDock").foregroundStyle(.secondary)
+          Copy("app.fullDisplayName").foregroundStyle(.secondary)
         } label: {
           Copy("settings.appName")
         }
@@ -340,6 +376,17 @@ public struct SettingsScreen: View {
   }
 
   #if os(macOS)
+    private func chooseDownloadFolder() {
+      let panel = NSOpenPanel()
+      panel.canChooseDirectories = true
+      panel.canChooseFiles = false
+      panel.canCreateDirectories = true
+      panel.allowsMultipleSelection = false
+      if panel.runModal() == .OK, let url = panel.url {
+        try? preferences.setCustomDownloadDirectory(url)
+      }
+    }
+
     private var terminalPreviewCard: some View {
       let resolvedScheme = preferences.terminalTheme.resolvedScheme(appScheme: scheme)
       let terminalPalette = MacTerminalPalette(

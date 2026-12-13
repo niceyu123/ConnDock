@@ -325,7 +325,7 @@ final class PhaseZeroUITests: XCTestCase {
     #endif
     XCTAssertTrue(app.buttons["connectionConnect"].waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons["connectionConnect"].isEnabled)
-    press(app.buttons["取消"])
+    press(app.buttons["connectionClose"])
   }
 
   func testSavedConfigurationPersistsWithoutConnecting() {
@@ -415,7 +415,7 @@ final class PhaseZeroUITests: XCTestCase {
     #endif
     XCTAssertTrue(app.buttons["connectionSave"].waitForExistence(timeout: 5))
     capture("phase2-en-dark-host-form")
-    press(app.buttons["Cancel"])
+    press(app.buttons["connectionClose"])
     openNewGroup(chinese: false)
     XCTAssertTrue(app.textFields["groupName"].waitForExistence(timeout: 5))
     capture("phase2-en-dark-group-form")
@@ -588,7 +588,7 @@ final class PhaseZeroUITests: XCTestCase {
       press(visibility)
       XCTAssertTrue(revealed.waitForExistence(timeout: 5))
       XCTAssertTrue((revealed.value as? String) == sample)
-      press(app.buttons["取消"])
+      press(app.buttons["connectionClose"])
       openDesktopCreationItem()
       XCTAssertTrue(masked.waitForExistence(timeout: 5))
       XCTAssertEqual(visibility.label, "显示密码")
@@ -996,7 +996,6 @@ final class PhaseZeroUITests: XCTestCase {
       let search = app.textFields["hostSearch"]
       XCTAssertEqual(search.placeholderValue, "Search")
       XCTAssertLessThanOrEqual(sidebarCreateMenu.frame.width, 36)
-      XCTAssertTrue(app.buttons["importSSHConfig"].isHittable)
       XCTAssertTrue(app.buttons["openSettings"].isHittable)
       XCTAssertFalse(app.buttons["sidebarFavorites"].exists)
       XCTAssertFalse(app.buttons["filter.recent"].exists)

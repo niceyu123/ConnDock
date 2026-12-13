@@ -1,8 +1,8 @@
-# ConnDock
+# 终端坞 (ConnDock)
 
 [English](README.en.md) · [下载 macOS 预发行版](https://github.com/niceyu123/ConnDock/releases)
 
-ConnDock 是面向 macOS 的原生 SSH 客户端，集成多标签终端、SFTP 文件管理、Linux 资源监控和 SSH Config 导入，支持简体中文与英文。
+终端坞（ConnDock）是面向 macOS 的原生 SSH 客户端，集成多标签终端、SFTP 文件管理、Linux 资源监控和 SSH Config 导入，支持简体中文与英文。
 
 ## 下载
 
