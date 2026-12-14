@@ -35,8 +35,7 @@ struct RemoteDirectoryTreeNode: Identifiable, Equatable, Sendable {
     var body: some View {
       let palette = WorkspacePalette(scheme: scheme)
       let currentPath = model.path.map { RemoteNameID(RemoteFilesModel.normalizeTreePath($0)) }
-      let nodes = RemoteDirectoryTreeNode.flattened(
-        subdirectoriesByPath: model.subdirectoriesByPath, expandedPaths: expandedPaths)
+      let nodes = model.treeNodes(expanded: expandedPaths)
 
       ScrollViewReader { scroll in
         ScrollView {

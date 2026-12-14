@@ -310,6 +310,31 @@ impl Control {
     }
 }
 
+// Count original packets, not merged events, so tiny writes cannot monopolize a poll.
+fn drain_events(receiver: &mut mpsc::Receiver<SessionEvent>) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    let mut bytes = 0;
+    for _ in 0..64 {
+        let Ok(event) = receiver.try_recv() else {
+            break;
+        };
+        if let SessionEvent::Output(data) = event {
+            bytes += data.len();
+            if let Some(SessionEvent::Output(previous)) = events.last_mut() {
+                previous.extend_from_slice(&data);
+            } else {
+                events.push(SessionEvent::Output(data));
+            }
+            if bytes >= 64 * 1024 {
+                break;
+            }
+        } else {
+            events.push(event);
+        }
+    }
+    events
+}
+
 /// Owned by the Apple session. The worker owns Control, not this object, so Drop
 /// cancels even when nobody is polling; it cannot create a self-retaining task.
 pub struct SshSession {
@@ -419,19 +444,7 @@ impl SshSession {
     /// Non-blocking; at most 64 KiB plus one SSH packet per UI frame.
     pub fn poll_events(&self) -> Vec<SessionEvent> {
         let mut receiver = lock(&self.events);
-        let mut events = Vec::new();
-        let mut bytes = 0;
-        while events.len() < 64 && bytes < 64 * 1024 {
-            match receiver.try_recv() {
-                Ok(event) => {
-                    if let SessionEvent::Output(data) = &event {
-                        bytes += data.len();
-                    }
-                    events.push(event);
-                }
-                Err(_) => break,
-            }
-        }
+        let mut events = drain_events(&mut receiver);
         if receiver.is_empty()
             && let Some(event) = lock(&self.control.final_event).take()
         {
@@ -1234,6 +1247,35 @@ async fn expect_success(
 #[cfg(test)]
 mod input_lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn coalescing_preserves_boundaries_and_both_poll_limits() {
+        use SessionEvent::{Output, State};
+        let (tx, mut rx) = mpsc::channel(70);
+        let state = State(ConnectionState::Connected);
+        for event in [
+            Output(vec![1]),
+            Output(vec![2]),
+            state.clone(),
+            Output(vec![3]),
+        ] {
+            tx.try_send(event).unwrap();
+        }
+        assert_eq!(
+            drain_events(&mut rx),
+            [Output(vec![1, 2]), state, Output(vec![3])]
+        );
+        for _ in 0..65 {
+            tx.try_send(Output(vec![4])).unwrap();
+        }
+        assert_eq!(drain_events(&mut rx), [Output(vec![4; 64])]);
+        assert_eq!(drain_events(&mut rx), [Output(vec![4])]);
+        for _ in 0..3 {
+            tx.try_send(Output(vec![5; 32768])).unwrap();
+        }
+        assert_eq!(drain_events(&mut rx), [Output(vec![5; 65536])]);
+        assert_eq!(rx.len(), 1);
+    }
 
     #[tokio::test]
     async fn suspension_cancels_a_write_waiting_for_the_remote_window() {

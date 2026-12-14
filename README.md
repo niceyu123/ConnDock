@@ -72,7 +72,7 @@ SwiftTerm 1.19.0 包含生成自身 Git 版本信息的 build-tool plugin。已�
 
 ## 应用图标
 
-使用用户提供的蓝底白色云朵终端图案。原图和平台适配母版位于 [apple/Artwork](apple/Artwork/README.md)：macOS 使用透明外沿的蓝色圆角底板。macOS App Target 通过 `Assets.xcassets/AppIcon.appiconset` 编译图标。应用内左上角使用同一图案的单色透明符号，通过共享资源随深浅色外观呈现黑灰白风格。
+图标母版及生成方式见 [图标说明](apple/Artwork/README.md)。应用内单色图标随深浅色外观调整。
 
 尺寸资源已纳入源码；修改平台母版后，可使用 macOS 自带工具重建，无需新增依赖：
 

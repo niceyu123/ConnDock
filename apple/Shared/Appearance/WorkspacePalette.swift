@@ -15,7 +15,6 @@ struct WorkspacePalette {
   var panel: Color {
     scheme == .dark ? Self.rgb(0x18181B) : Self.rgb(0xFAFAFB)
   }
-  var tabBar: Color { shell }
   var activeTab: Color {
     scheme == .dark ? Self.rgb(0x232328) : .white
   }

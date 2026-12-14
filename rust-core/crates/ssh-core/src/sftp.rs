@@ -588,10 +588,15 @@ impl SftpClient {
             }
             let mut entries = result?;
             close?;
-            entries.sort_by(|a, b| {
-                (a.kind != RemoteFileKind::Directory, a.name.to_lowercase())
-                    .cmp(&(b.kind != RemoteFileKind::Directory, b.name.to_lowercase()))
-            });
+            // The browser applies localized sorting. Keep deterministic ordering for MCP.
+            if authorization.is_some() {
+                entries.sort_by_cached_key(|entry| {
+                    (
+                        entry.kind != RemoteFileKind::Directory,
+                        entry.name.to_lowercase(),
+                    )
+                });
+            }
             Ok(RemoteDirectory { path, entries })
         }
         .await;

@@ -67,6 +67,43 @@ final class TerminalLifecycleTests: XCTestCase {
     XCTAssertFalse(terminal.isConnected)
   }
 
+  func testFocusAvoidsUnusedTerminalsAndPreservesScrollback() {
+    let files = TerminalSession(
+      id: UUID(), target: session().target,
+      connectionOptions: HostConnectionOptions(filesOnly: true))
+    XCTAssertNil(files.focusSurface)
+    let empty = session()
+    weak var unused = empty.focusSurface
+    XCTAssertNotNil(unused)
+    empty.consume([.output(data: Data())])
+    empty.close()
+    XCTAssertNil(unused)
+    XCTAssertNil(empty.focusSurface)
+    let active = session()
+    let original = active.surface
+    active.consume([.output(data: Data([65])), .output(data: Data([66, 67]))])
+    active.close()
+    XCTAssertTrue(active.hasOutput)
+    XCTAssertEqual(active.receivedBytes, 3)
+    XCTAssertTrue(active.focusSurface === original)
+  }
+
+  func testRepeatedSessionCloseReleasesSessionAndSurface() {
+    for _ in 0..<100 {
+      weak var releasedSession: TerminalSession?
+      weak var releasedSurface: TerminalSurface?
+      autoreleasepool {
+        let terminal = session()
+        releasedSession = terminal
+        terminal.consume([.output(data: Data([65]))])
+        releasedSurface = terminal.surface
+        terminal.close()
+      }
+      XCTAssertNil(releasedSession)
+      XCTAssertNil(releasedSurface)
+    }
+  }
+
   func testNativeSurfaceDoesNotRetainItsClosedSession() {
     weak var released: TerminalSession?
     var retainedSurface: TerminalSurface?
@@ -113,6 +150,11 @@ final class TerminalLifecycleTests: XCTestCase {
       XCTAssertEqual(
         listing.selection([entries[1].remoteNameID]).map(\.remoteNameID), [entries[1].remoteNameID])
       XCTAssertNotEqual(entries[0].remoteNameID, entries[1].remoteNameID)
+      XCTAssertTrue(PreparedListing.unchanged(entries, entries))
+      XCTAssertFalse(PreparedListing.unchanged([entries[0]], [entries[1]]))
+      var modified = entries[0]
+      modified.size = 42
+      XCTAssertFalse(PreparedListing.unchanged([entries[0]], [modified]))
     }
   #endif
 }

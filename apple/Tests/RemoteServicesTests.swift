@@ -6,6 +6,77 @@ import XCTest
 
 @MainActor
 final class RemoteServicesTests: XCTestCase {
+  func testMonitorChartWindowTracksSampleChangesAndMissingRates() {
+    let cache = MonitorChartCache()
+    func sample(_ cpu: Double?, _ rx: Double?, _ tx: Double?) -> MonitorPoint {
+      MonitorPoint(
+        date: Date(),
+        metrics: ServerMetrics(
+          logicalCpus: 1, loadAverage: [], swapTotal: nil, swapUsed: nil, mounts: [],
+          interfaces: [], system: "test", uptimeSeconds: 1, cpuPercent: cpu,
+          memoryTotal: 10, memoryUsed: 4, diskTotal: 0, diskUsed: 0, diskPercent: 0,
+          receiveBytesPerSecond: rx, transmitBytesPerSecond: tx))
+    }
+    let history = [sample(nil, nil, nil), sample(60, 10, 20)]
+    cache.update(history: history, limit: 2)
+    XCTAssertEqual(cache.cpu.map(\.id), [1])
+    XCTAssertEqual(cache.network.map(\.index), [1, 1])
+    XCTAssertEqual(cache.memory.map(\.value), [40, 40])
+    cache.update(history: history, limit: 1)
+    XCTAssertEqual(cache.cpu.map(\.id), [0])
+    cache.update(history: [sample(120, .nan, nil)], limit: 1)
+    XCTAssertEqual(cache.cpu.map(\.value), [100])
+    XCTAssertTrue(cache.network.isEmpty)
+    cache.update(history: [], limit: 1)
+    XCTAssertTrue(cache.cpu.isEmpty)
+  }
+
+  func testLargeListingReusesOnlyMatchingDirectoryAndOrder() async throws {
+    let rows = (1...10000).reversed().map {
+      RemoteFileEntry(
+        name: "file\($0)", kind: .regular, size: UInt64($0),
+        modifiedSeconds: nil, permissions: nil, uid: nil, gid: nil, ownerName: nil, groupName: nil)
+    }
+    let revision = UUID()
+    let request = ListingRequest(
+      revision: revision, sort: .name, ascending: true,
+      filter: RemoteFileFilter(query: "", hideDotFiles: false))
+    let initial = try await PreparedListing.prepare(rows, request: request, previous: nil)
+    XCTAssertEqual(initial.listing.position(of: "file10"), 9)
+    let filtered = ListingRequest(
+      revision: revision, sort: .name, ascending: true,
+      filter: RemoteFileFilter(query: "FILE10000", hideDotFiles: false))
+    let result = try await PreparedListing.prepare(rows, request: filtered, previous: initial)
+    XCTAssertEqual(result.listing.rows.map(\.name), ["file10000"])
+    let next = ListingRequest(
+      revision: UUID(), sort: .name, ascending: true, filter: request.filter)
+    XCTAssertTrue(PreparedListing([], request: next, previous: result).listing.rows.isEmpty)
+    let descending = ListingRequest(
+      revision: revision, sort: .size, ascending: false, filter: request.filter)
+    XCTAssertEqual(
+      PreparedListing(rows, request: descending, previous: initial).listing.rows.first?.name,
+      "file10000")
+  }
+
+  #if os(macOS)
+    func testDownloadStagingRespectsManualSaveAndExistingNames() async throws {
+      let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let source = folder.appendingPathComponent("temporary")
+      let target = folder.appendingPathComponent("report.txt")
+      try Data([1]).write(to: source)
+      try await FileExportIO.copy(source: source, destination: target)
+      XCTAssertEqual(try Data(contentsOf: source), Data([1]))
+      try Data([2]).write(to: source)
+      let other = try await FileExportIO.copyIntoDirectory(
+        source: source, directory: folder, fileName: "report.txt")
+      XCTAssertEqual(try Data(contentsOf: target), Data([1]))
+      XCTAssertEqual(try Data(contentsOf: other), Data([2]))
+      XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+    }
+  #endif
+
   func testUploadSelectionAcceptsRegularFilesAndRejectsDirectoriesAndWebURLs() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

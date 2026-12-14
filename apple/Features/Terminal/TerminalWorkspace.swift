@@ -640,7 +640,7 @@ private struct TerminalPane: View {
 
       GeometryReader { geometry in
         ZStack {
-          if let session, !session.isActive, !session.isConnectionTest, session.receivedBytes == 0 {
+          if let session, !session.isActive, !session.isConnectionTest, !session.hasOutput {
             endedSession(session, palette: palette)
           } else if session?.connectionOptions.filesOnly == true {
             VStack(spacing: 14) {
@@ -867,7 +867,7 @@ private struct TerminalPane: View {
         .foregroundStyle(.secondary).truncationMode(.middle)
         .help(Text(verbatim: endpoint))
       Spacer(minLength: 0)
-      if !narrowPane, session.receivedBytes > 0, workspace.selection == tab.id {
+      if !narrowPane, session.hasOutput, workspace.selection == tab.id {
         IconButton(key: "terminal.find.title", symbol: "magnifyingglass", macSize: 26) {
           workspace.showTerminalFind()
         }

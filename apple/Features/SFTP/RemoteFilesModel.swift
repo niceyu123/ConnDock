@@ -239,6 +239,52 @@ struct RemoteFileFilter: Equatable {
   }
 }
 
+struct ListingRequest: Equatable {
+  let revision: UUID
+  let sort: RemoteFileSortKey
+  let ascending: Bool
+  let filter: RemoteFileFilter
+  let locale = Locale.current.identifier
+
+  func sameOrder(as other: Self) -> Bool {
+    revision == other.revision && sort == other.sort && ascending == other.ascending
+      && locale == other.locale
+  }
+}
+
+struct PreparedListing {
+  let request: ListingRequest
+  let sorted: [RemoteFileEntry]
+  let listing: RemoteFileListing
+
+  init(_ source: [RemoteFileEntry], request: ListingRequest, previous: Self?) {
+    self.request = request
+    if let previous, request.sameOrder(as: previous.request) {
+      sorted = previous.sorted
+    } else {
+      sorted = request.sort.sortedEntries(source, ascending: request.ascending)
+    }
+    listing = RemoteFileListing(sorted, filter: request.filter)
+  }
+
+  static func unchanged(_ old: [RemoteFileEntry], _ new: [RemoteFileEntry]) -> Bool {
+    old.count == new.count
+      && zip(old, new).allSatisfy {
+        $0.name.utf8.elementsEqual($1.name.utf8) && $0 == $1
+      }
+  }
+
+  nonisolated static func prepare(
+    _ source: [RemoteFileEntry], request: ListingRequest, previous: Self?
+  ) async throws -> Self {
+    if !request.filter.query.isEmpty {
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    try Task.checkCancellation()
+    return Self(source, request: request, previous: previous)
+  }
+}
+
 struct RemoteFileListing {
   let rows: [RemoteFileEntry]
   private let positions: [RemoteNameID: Int]
@@ -277,35 +323,39 @@ struct RemoteFileListing {
 final class RemoteFilesModel {
   private(set) var entries: [RemoteFileEntry] = [] {
     didSet {
-      sortedCache = nil
-      listingCache = nil
+      invalidateListing()
     }
   }
 
-  // Keep only the current sort and filter. Reading entries on cache hits preserves observation.
-  @ObservationIgnored private var sortedCache:
-    (key: RemoteFileSortKey, ascending: Bool, locale: String, rows: [RemoteFileEntry])?
-  @ObservationIgnored private var listingCache:
-    (filter: RemoteFileFilter, listing: RemoteFileListing)?
+  private(set) var listingRevision = UUID()
+  @ObservationIgnored private var smallListing: PreparedListing?
+  private var largeListing: PreparedListing?
 
-  func listing(sort: RemoteFileSortKey, ascending: Bool, filter: RemoteFileFilter)
-    -> RemoteFileListing
-  {
-    let source = entries
-    let locale = Locale.current.identifier
-    let sorted: [RemoteFileEntry]
-    if let cached = sortedCache, cached.key == sort, cached.ascending == ascending,
-      cached.locale == locale
-    {
-      if let cachedList = listingCache, cachedList.filter == filter { return cachedList.listing }
-      sorted = cached.rows
-    } else {
-      sorted = sort.sortedEntries(source, ascending: ascending)
-      sortedCache = (sort, ascending, locale, sorted)
+  private func invalidateListing() {
+    listingRevision = UUID()
+    smallListing = nil
+    largeListing = nil
+  }
+
+  nonisolated private static let largeDirectoryThreshold = 512
+
+  func listing(_ request: ListingRequest) -> RemoteFileListing? {
+    if entries.count >= Self.largeDirectoryThreshold {
+      return largeListing?.request == request ? largeListing?.listing : nil
     }
-    let result = RemoteFileListing(sorted, filter: filter)
-    listingCache = (filter, result)
-    return result
+    if smallListing?.request != request {
+      smallListing = PreparedListing(entries, request: request, previous: smallListing)
+    }
+    return smallListing?.listing
+  }
+
+  func prepareListing(_ request: ListingRequest) async {
+    guard request.revision == listingRevision, !Task.isCancelled,
+      let result = try? await PreparedListing.prepare(
+        entries, request: request, previous: largeListing),
+      !Task.isCancelled, request.revision == listingRevision
+    else { return }
+    largeListing = result
   }
 
   private(set) var path: String?
@@ -314,7 +364,21 @@ final class RemoteFilesModel {
   static let transferLimit = 50
   private(set) var transfers: [FileTransfer] = []
   private(set) var failedBrowsePath: String?
-  private(set) var subdirectoriesByPath: [RemoteNameID: [String]] = [:]
+  private(set) var subdirectoriesByPath: [RemoteNameID: [String]] = [:] {
+    didSet { treeCache = nil }
+  }
+  @ObservationIgnored private var treeCache:
+    (expanded: Set<RemoteNameID>, nodes: [RemoteDirectoryTreeNode])?
+
+  func treeNodes(expanded: Set<RemoteNameID>) -> [RemoteDirectoryTreeNode] {
+    let directories = subdirectoriesByPath
+    if let treeCache, treeCache.expanded == expanded { return treeCache.nodes }
+    let nodes = RemoteDirectoryTreeNode.flattened(
+      subdirectoriesByPath: directories, expandedPaths: expanded)
+    treeCache = (expanded, nodes)
+    return nodes
+  }
+
   private(set) var loadedTreePaths: Set<RemoteNameID> = []
   private(set) var loadingTreePaths: Set<RemoteNameID> = []
   private(set) var selectedNames: Set<RemoteNameID> = []
@@ -381,6 +445,7 @@ final class RemoteFilesModel {
   @ObservationIgnored private var opening: RemoteOperation?
   @ObservationIgnored private var treeTasks: [RemoteNameID: Task<Void, Never>] = [:]
   @ObservationIgnored private var treeOperations: [RemoteNameID: RemoteOperation] = [:]
+  @ObservationIgnored private var uploadRefresh: Task<Void, Never>?
   @ObservationIgnored private var pendingRefresh: Set<RemoteNameID> = []
   @ObservationIgnored private var browserSuspended = false
   private var generation = 0
@@ -393,10 +458,6 @@ final class RemoteFilesModel {
     guard selectedNames.count == 1, let selectedName else { return nil }
     return entries.first { $0.name.utf8.elementsEqual(selectedName.utf8) }
   }
-  var canDownloadSelection: Bool {
-    isConnected && (selectedEntry?.kind == .regular || selectedEntry?.kind == .symlink)
-  }
-
   var uploadDestination: UploadDestination? {
     guard isConnected, !isLoading, let path else { return nil }
     return UploadDestination(path: path, revision: locationRevision)
@@ -443,9 +504,10 @@ final class RemoteFilesModel {
 
   func suspendBrowser() {
     browserSuspended = true
+    treeCache = nil
+    cancelUploadRefresh()
     pendingRefresh.removeAll()
-    sortedCache = nil
-    listingCache = nil
+    invalidateListing()
     selectedName = nil
     generation += 1
     locationRevision += 1
@@ -467,15 +529,26 @@ final class RemoteFilesModel {
     loadingTreePaths.removeAll()
   }
 
-  func recordDirectoryListing(path directoryPath: String, entries: [RemoteFileEntry]) {
-    let normalized = Self.normalizeTreePath(directoryPath)
-    let folders =
-      entries
+  nonisolated private static func folderNames(_ entries: [RemoteFileEntry]) async -> [String] {
+    entries
       .filter { $0.kind == .directory }
       .map(\.name)
       .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    subdirectoriesByPath[RemoteNameID(normalized)] = folders
-    loadedTreePaths.insert(RemoteNameID(normalized))
+  }
+
+  private func recordDirectoryListing(path directoryPath: String, folders: [String]) {
+    let normalized = Self.normalizeTreePath(directoryPath)
+    let key = RemoteNameID(normalized)
+    // Swift String equality folds distinct remote filenames.
+    if subdirectoriesByPath[key]?.elementsEqual(
+      folders,
+      by: {
+        $0.utf8.elementsEqual($1.utf8)
+      }) != true
+    {
+      subdirectoriesByPath[key] = folders
+    }
+    if !loadedTreePaths.contains(key) { loadedTreePaths.insert(key) }
 
     // Ensure every ancestor along the current path points to its next segment
     // so the tree displays the full chain from `/` without extra round-trips.
@@ -530,8 +603,10 @@ final class RemoteFilesModel {
           self.treeOperations[key] === operation
         else { return }
         let directory = try await client.listDirectory(path: normalized)
+        try Task.checkCancellation()
+        let folders = await Self.folderNames(directory.entries)
         guard !Task.isCancelled, self.isConnected, self.generation == revision else { return }
-        self.recordDirectoryListing(path: directory.path, entries: directory.entries)
+        self.recordDirectoryListing(path: directory.path, folders: folders)
       } catch {
         // Leave partial/existing tree nodes intact; main browser reports SFTP errors.
       }
@@ -560,6 +635,19 @@ final class RemoteFilesModel {
     browse(failedBrowsePath, selecting: nil, historyIndex: failedLocationIndex)
   }
 
+  // Prepare a refresh while the old, disabled list is still mounted. Publish the
+  // entries and their index together, only if this browse still owns the model.
+  nonisolated private static func refreshListing(
+    _ source: [RemoteFileEntry], replacing old: [RemoteFileEntry]?, request: ListingRequest?
+  ) async -> (changed: Bool, ready: PreparedListing?) {
+    if let old, PreparedListing.unchanged(old, source) { return (false, nil) }
+    guard let request, source.count >= largeDirectoryThreshold else { return (true, nil) }
+    let next = ListingRequest(
+      revision: UUID(), sort: request.sort,
+      ascending: request.ascending, filter: request.filter)
+    return (true, PreparedListing(source, request: next, previous: nil))
+  }
+
   func browse(_ requestedPath: String? = nil, selecting name: String? = nil) {
     browse(requestedPath, selecting: name, historyIndex: nil)
   }
@@ -569,6 +657,7 @@ final class RemoteFilesModel {
     if let requestedPath, path?.utf8.elementsEqual(requestedPath.utf8) != true {
       locationRevision += 1
     }
+    cancelUploadRefresh()
     pendingRefresh.removeAll()
     generation += 1
     let revision = generation
@@ -599,8 +688,24 @@ final class RemoteFilesModel {
           browser = client
         }
         let directory = try await client.listDirectory(path: destination)
+        try Task.checkCancellation()
+        let samePath = path?.utf8.elementsEqual(directory.path.utf8) == true
+        let refresh = await Self.refreshListing(
+          directory.entries, replacing: samePath && !entries.isEmpty ? entries : nil,
+          request: samePath ? largeListing?.request : nil)
         guard revision == generation, !Task.isCancelled else { return }
-        entries = directory.entries
+        if refresh.changed || !loadedTreePaths.contains(RemoteNameID(directory.path)) {
+          let folders = await Self.folderNames(directory.entries)
+          guard revision == generation, !Task.isCancelled else { return }
+          recordDirectoryListing(path: directory.path, folders: folders)
+        }
+        if refresh.changed {
+          entries = directory.entries
+          if let ready = refresh.ready {
+            listingRevision = ready.request.revision
+            largeListing = ready
+          }
+        }
         if let historyIndex {
           locationIndex = historyIndex
           locations[historyIndex] = directory.path
@@ -610,8 +715,7 @@ final class RemoteFilesModel {
           if locations.count > 50 { locations.removeFirst() }
           locationIndex = locations.count - 1
         }
-        path = directory.path
-        recordDirectoryListing(path: directory.path, entries: directory.entries)
+        if !samePath { path = directory.path }
         selectedName = name.flatMap { candidate in
           directory.entries.contains { $0.name.utf8.elementsEqual(candidate.utf8) }
             ? candidate : nil
@@ -871,6 +975,40 @@ final class RemoteFilesModel {
     }
   }
 
+  private func cancelUploadRefresh() {
+    uploadRefresh?.cancel()
+    uploadRefresh = nil
+  }
+
+  // One timer per visible directory. A failed or cancelled last upload also flushes
+  // any earlier successes. Manual navigation supersedes the timer.
+  private func uploadEnded(_ transfer: FileTransfer) {
+    guard transfer.direction == .upload, isConnected, !browserSuspended else { return }
+    if isLoading {
+      if transfer.status == .completed { refreshAfterWrite(to: transfer.remotePath) }
+      return
+    }
+    guard let path, RemotePaths.parent(transfer.remotePath).utf8.elementsEqual(path.utf8),
+      transfer.status == .completed || uploadRefresh != nil
+    else { return }
+    let more = transfers.contains {
+      $0.direction == .upload && $0.inProgress
+        && RemotePaths.parent($0.remotePath).utf8.elementsEqual(path.utf8)
+    }
+    let remotePath = transfer.remotePath
+    if !more {
+      cancelUploadRefresh()
+      refreshAfterWrite(to: remotePath)
+    } else if uploadRefresh == nil {
+      uploadRefresh = Task { [weak self] in
+        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        guard let self, !Task.isCancelled else { return }
+        uploadRefresh = nil
+        refreshAfterWrite(to: remotePath)
+      }
+    }
+  }
+
   private func refreshAfterWrite(to remotePath: String) {
     guard isConnected, !browserSuspended else { return }
     if isLoading {
@@ -995,6 +1133,7 @@ final class RemoteFilesModel {
   func cancel(_ transfer: FileTransfer) {
     if transfer.status == .queued {
       transfer.status = .cancelled
+      uploadEnded(transfer)
       return
     }
     guard transfer.status == .running || transfer.status == .cancelling else { return }
@@ -1061,6 +1200,7 @@ final class RemoteFilesModel {
       transfer.task = Task { [weak self, weak transfer] in
         guard let self, let transfer else { return }
         await run(transfer)
+        uploadEnded(transfer)
         transfer.remoteFile = nil
         transfer.opening = nil
         if !transfer.needsExport { transfer.diskFile = nil }
@@ -1162,7 +1302,8 @@ final class RemoteFilesModel {
         try Task.checkCancellation()
         #if os(macOS)
           if let destination = transfer.localDestination {
-            try await FileExportIO.copy(source: tempURL, destination: destination)
+            try await FileExportIO.copy(
+              source: tempURL, destination: destination, consumeTemporary: true)
             await disk.close(removeDownload: true)
             transfer.savedLocalURL = destination
             transfer.downloadedURL = nil
@@ -1185,7 +1326,6 @@ final class RemoteFilesModel {
       guard transfer.status == .finishing || transfer.savedLocalURL != nil else { return }
       transfer.errorKey = nil
       transfer.status = .completed
-      if transfer.direction == .upload { refreshAfterWrite(to: transfer.remotePath) }
     } catch {
       transfer.remoteFile?.cancel()
       transfer.bytesPerSecond = nil

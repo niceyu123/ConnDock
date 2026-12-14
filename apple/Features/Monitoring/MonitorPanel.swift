@@ -292,16 +292,52 @@ private enum MetricKind: String, CaseIterable {
   }
 }
 
-private struct SparklineSample: Identifiable {
+struct SparklineSample: Identifiable {
   let id: Int
   let value: Double
 }
 
-private struct NetworkSample: Identifiable {
+struct NetworkSample: Identifiable {
   let id: String
   let index: Int
   let series: String
   let bytesPerSecond: Double
+}
+
+// History is append-only until disconnect. Each new point has a unique ID,
+// including when the oldest point falls out of the fixed-size window.
+@MainActor final class MonitorChartCache {
+  private var lastID: UUID?
+  private var limit = 0
+  private(set) var cpu: [SparklineSample] = []
+  private(set) var memory: [SparklineSample] = []
+  private(set) var network: [NetworkSample] = []
+
+  func update(history: [MonitorPoint], limit: Int) {
+    guard lastID != history.last?.id || self.limit != limit else { return }
+    lastID = history.last?.id
+    self.limit = limit
+    cpu.removeAll(keepingCapacity: true)
+    memory.removeAll(keepingCapacity: true)
+    network.removeAll(keepingCapacity: true)
+    for (index, point) in history.suffix(limit).enumerated() {
+      let metrics = point.metrics
+      if let value = MetricKind.cpu.value(metrics), value.isFinite {
+        cpu.append(SparklineSample(id: index, value: max(0, min(100, value))))
+      }
+      if let value = MetricKind.memory.value(metrics), value.isFinite {
+        memory.append(SparklineSample(id: index, value: max(0, min(100, value))))
+      }
+      if let rx = metrics.receiveBytesPerSecond, rx.isFinite {
+        network.append(
+          NetworkSample(id: "rx-\(index)", index: index, series: "rx", bytesPerSecond: max(0, rx)))
+      }
+      if let tx = metrics.transmitBytesPerSecond, tx.isFinite {
+        network.append(
+          NetworkSample(id: "tx-\(index)", index: index, series: "tx", bytesPerSecond: max(0, tx)))
+      }
+    }
+  }
 }
 
 private struct LiveMonitorContent: View {
@@ -310,6 +346,7 @@ private struct LiveMonitorContent: View {
   @Environment(\.scenePhase) private var scenePhase
   @Bindable var model: ServerMonitorModel
   var bastionMode = false
+  @State private var charts = MonitorChartCache()
   @State private var sampleLimit = 36
   @State private var hoveredKind: MetricKind?
   @State private var hoveredIndex: Int?
@@ -467,6 +504,7 @@ private struct LiveMonitorContent: View {
 
   private func card(_ kind: MetricKind) -> some View {
     let palette = WorkspacePalette(scheme: scheme)
+    charts.update(history: model.history, limit: sampleLimit)
     let selected = hoveredKind == kind ? hoveredIndex.flatMap { point(at: $0) } : nil
     let displayed = selected?.metrics ?? model.latest
     let displayedValue = displayed.flatMap { kind.value($0) }.flatMap { $0.isFinite ? $0 : nil }
@@ -526,7 +564,7 @@ private struct LiveMonitorContent: View {
         }
         networkSparkline()
       } else if kind == .cpu || kind == .memory {
-        let samples = recentPercentSamples(for: kind)
+        let samples = kind == .cpu ? charts.cpu : charts.memory
         if samples.count >= 2 {
           percentSparkline(samples: samples, color: tint, kind: kind)
         } else {
@@ -625,14 +663,6 @@ private struct LiveMonitorContent: View {
     }
   }
 
-  private func recentPercentSamples(for kind: MetricKind) -> [SparklineSample] {
-    let slice = Array(model.history.suffix(sampleLimit))
-    return slice.enumerated().compactMap { index, point in
-      guard let value = kind.value(point.metrics), value.isFinite else { return nil }
-      return SparklineSample(id: index, value: max(0, min(100, value)))
-    }
-  }
-
   private func percentSparkline(samples: [SparklineSample], color: Color, kind: MetricKind)
     -> some View
   {
@@ -681,8 +711,9 @@ private struct LiveMonitorContent: View {
             guard let x: Double = proxy.value(atX: location.x - frame.minX), x.isFinite else {
               return
             }
-            hoveredIndex = min(max(Int(x.rounded()), 0), min(model.history.count, sampleLimit) - 1)
-            hoveredKind = kind
+            let index = min(max(Int(x.rounded()), 0), min(model.history.count, sampleLimit) - 1)
+            if hoveredIndex != index { hoveredIndex = index }
+            if hoveredKind != kind { hoveredKind = kind }
           case .ended:
             if hoveredKind == kind { hoveredKind = nil }
           }
@@ -693,22 +724,8 @@ private struct LiveMonitorContent: View {
 
   @ViewBuilder
   private func networkSparkline() -> some View {
-    let slice = Array(model.history.suffix(sampleLimit))
-    let samples: [NetworkSample] = slice.enumerated().flatMap { index, point -> [NetworkSample] in
-      var items: [NetworkSample] = []
-      if let rx = point.metrics.receiveBytesPerSecond, rx.isFinite {
-        items.append(
-          NetworkSample(
-            id: "rx-\(index)", index: index, series: "rx", bytesPerSecond: max(0, rx)))
-      }
-      if let tx = point.metrics.transmitBytesPerSecond, tx.isFinite {
-        items.append(
-          NetworkSample(
-            id: "tx-\(index)", index: index, series: "tx", bytesPerSecond: max(0, tx)))
-      }
-      return items
-    }
-    if Set(samples.map(\.index)).count >= 2 {
+    let samples = charts.network
+    if samples.first?.index != samples.last?.index {
       Chart(samples) { sample in
         LineMark(
           x: .value(Text(verbatim: "index"), sample.index),

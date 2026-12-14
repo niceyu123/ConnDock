@@ -1,13 +1,13 @@
 # ConnDock 架构
 
-需求依据为 [requirements.md](requirements.md)。产品名称 ConnDock，当前仅开发 macOS，最低 macOS 14。移动端源码仅供后续恢复开发，移动端行为描述为历史记录。Phase 1/2/3 已接通 SSH、主机管理、SFTP 和监控；Phase 4 的 iCloud 同步于 2026-12-02 移除，配置迁移使用加密备份；Phase 5 接通 macOS MCP，默认关闭。
+当前目标为 macOS 14 及以上版本的 Apple Silicon Mac。开发范围见[任务书](requirements.md)。
 
 ```mermaid
 flowchart TD
     Mac[macOS App / SwiftUI] --> Shared[ConnDockKit 共享 Swift 模块]
     Shared --> Preferences[AppPreferences / UserDefaults]
     Shared --> Catalog[String Catalog / zh-Hans & en]
-    Shared --> Terminal[每标签独立 SwiftTerm 原生视图]
+    Shared --> Terminal[按需创建的 SwiftTerm 原生视图]
     Shared --> Files[RemoteFilesModel / 文件与传输队列]
     Shared --> Monitor[ServerMonitorModel / Swift Charts]
     Shared --> Bridge[TerminalSession / UniFFI Swift 对象]
@@ -17,11 +17,11 @@ flowchart TD
     Library --> Vault[Keychain actor / 不同步的认证材料]
     Shared --> Backup[本机加密配置导入与导出]
     Backup --> Library
-    Bridge --> FFI[SSHClientFFI XCFramework]
+    Bridge --> FFI[ConnDockFFI XCFramework]
     Files --> Disk[TransferDiskFile actor / 本机授权文件]
     Files --> FFI
     Monitor --> FFI
-    FFI --> Core[sshclient-core / Tokio / russh]
+    FFI --> Core[conndock-core / Tokio / russh]
     Core --> SSH[远程 SSH 服务器 / PTY]
     Core --> SFTP[russh-sftp / 独立 Channel]
     Core --> Collector[固定 Linux 只读采集 / 独立 Channel]
@@ -30,73 +30,28 @@ flowchart TD
     Bridge --> Terminal
 ```
 
-## Apple 侧
+## 工作区与存储
 
-- `SSHClientKit` 是两 App 共用的 Swift Package。所有界面使用 SwiftUI；SwiftTerm 通过 NSViewRepresentable/UIViewRepresentable 嵌入，不使用 WebView。
-- `AppPreferences` 在 MainActor 上由 Observation 管理。语言、三态外观、独立终端配色和面板布局分别持久化；缺失/损坏设置回退到可用默认值。这里不存放服务器认证材料。
-- `L10n` 从 String Catalog 编译的语言 Bundle 明确取文案，并向 SwiftUI 注入选定 Locale。菜单和原生组件同样使用选定 Bundle 的字符串，避免只改页面、未改 Commands。系统提供的应用菜单与系统权限文案保留平台行为。
-- `WorkspacePalette` 分别定义浅色和深色语义颜色；按用户最新反馈采用中性黑白方向，浅色主区域为纯白、深色主区域接近 #090909、终端接近 #050505，用灰阶区分面板。Follow App 在应用或系统外观更新后更新 SwiftTerm 原生属性，不修改终端字节流。
-- 设置使用稳定的分类模型：通用、外观、终端、安全、关于，以及 macOS 的 AI 工具接入授权与审批页面。Mac 使用分类侧栏与详情，移动端在宽度足够时使用双栏，紧凑宽度使用原生分类列表与详情导航；全部标题复用 String Catalog。
-- `HostLibrary` 使用版本化 SwiftData 与显式 ModelContext 保存主机/分组；V3 以扩展表保存标签，V4 增加连接选项，V5 移除历史同步表。主机只持有不可猜测的凭据引用，不持有密码、私钥或口令。编辑用版本检查防止旧表单覆盖新配置；分组删除保留主机，主机删除使用 tombstone。
-- `KeychainCredentialStorage` actor 在主线程之外调用系统 Security.framework。macOS 使用本机登录 Keychain，iOS 使用 WhenUnlockedThisDeviceOnly 的应用 Keychain；不启用同步，不回退到明文。新引用写入成功后才提交配置；被替换或删除的引用清理失败时保存非秘密的重试队列。
-- `WorkspaceState` 管理标签、独立 `TerminalSession` 和主机信任确认队列。Host UUID、标签 UUID、会话 UUID 分离；每次认证使用不可变目标快照。关闭标签主动断开并释放会话；关闭最后一页恢复起始页。修改目标身份会撤销旧凭据引用，删除主机配置不强制关闭已建立会话。
-- 当前 macOS 使用单一主工作窗口及独立设置窗口，iPad 支持窗口尺寸变化但不启用多个 Scene，避免同一 SwiftTerm 原生视图同时被多个窗口持有；多窗口工作区属于后续生命周期扩展，不影响多标签并发连接。
-- macOS 分隔条通过轻量 AppKit NSView 接收原生鼠标拖动，并提供键盘和辅助功能增减动作；SwiftUI 管理有界尺寸与本地保存，界面以终端为主。iPhone 使用 TabView + NavigationStack；iPad 使用 NavigationSplitView + 独立工具 Sheet，窄尺寸采用手机式布局。
+- `ConnDockKit` 使用 SwiftUI，通过 `NSViewRepresentable` 嵌入 SwiftTerm。语言、外观和布局由 `AppPreferences` 在本机保存。中英文界面文案集中于 String Catalog。
+- `WorkspaceState` 分别管理主机、标签和会话身份。凭据读取和重连完成后复核发起标签与生命周期，防止迟到的结果恢复已关闭的会话。
+- `HostLibrary` 使用本地 SwiftData，显式关闭 CloudKit。V2 至 V5 迁移保留主机、分组、标签、连接选项及凭据引用，V5 移除旧同步表。搜索字段按需缓存，重新加载主机库时失效。
+- 密码、私钥和口令保存在本机 Keychain。新凭据写入成功后才提交配置，删除失败的旧引用进入重试队列。跨设备迁移使用[加密配置备份](CONFIGURATION-BACKUP.md)。
 
-## Rust 与 FFI
+## SSH 与终端
 
-- Cargo Workspace 包含 `sshclient-core`、`sshclient-apple-ffi` 与 macOS `sshclient-mcp`；Apple 库脚本仅构建 FFI，MCP helper 只在 macOS 打包。元数据协议升至 2，`network_enabled: true`；FFI 暴露应用级配置、认证请求、会话对象、状态与稳定错误码，不暴露 russh 类型。
-- Tokio 共享两个工作线程。每会话拥有输入通道、合并的 resize、取消信号和 socket shutdown 控制。网络、握手、认证、PTY 等都有期限；人机确认的等待时间独立计时。任何阶段取消或释放 FFI 对象都会关闭底层 socket；满输出队列不阻止最终收尾。
-- UniFFI 0.32.2 使用 proc macros 与 library mode；生成代码完全由脚本生成。Swift 每帧非阻塞批取至多约 64 KiB 输出，避免逐字符回调与跨线程 UI 操作。Rust 输出队列 64×32 KiB，输入队列 64×16 KiB，russh channel 缓冲 16 包；Swift 待发送输入至多 256 KiB，SwiftTerm scrollback 5000 行。
-- SwiftTerm `send` delegate 传递原始字节；远程输出用 `feed(byteArray:)` 解释 ANSI/UTF-8；尺寸 delegate 进入 Rust `window_change`。视图归属会话，切换标签不丢屏幕。不允许远程 OSC 读取/写入剪贴板、自动打开链接。
-- 主机密钥必须验证。未知主机需明确确认，已保存指纹变化不能忽略；本机 `HostTrustStore` 不参与云同步。认证材料仅由内存和用户选择的 Keychain 持有，Rust 自有秘密缓冲使用 Zeroizing；不承诺 Swift String 或第三方库内部副本能逐一清零。
-- 按 2026-10-27 用户新要求，macOS 只支持 Apple Silicon（M 系列，arm64）。XCFramework 仅包括 macOS arm64 slice；移除 Intel Rust 目标和 lipo Universal 合并。构建后验证实际 slice 与 App Mach-O 均为 arm64，不能把历史 Intel 编译记录当作当前发布承诺。
-- 生成的绑定与二进制不进 Git，首次构建先执行 `build-xcframework.sh`。输入 Cargo.lock、toolchain、UniFFI 配置都受版本管理。
+- Rust 工作区包含 `conndock-core`、`conndock-apple-ffi` 和 `conndock-mcp`。通过 `scripts/build-xcframework.sh` 重建 UniFFI 绑定和 arm64 静态库，生成物不进入 Git。
+- SSH 会话共享 Tokio 运行时，分别持有输入队列、尺寸更新和取消信号。首次连接需确认主机指纹，已信任密钥变化时阻断连接。单跳连接分别验证跳板和目标。
+- 终端使用 `waitEvents()` 等待事件。Rust 每批最多读取 64 个队列事件，累计输出达到 64 KiB 后停止读取。相邻输出在进入 UniFFI 前合并，状态和认证事件保持原顺序。
+- SwiftTerm 按原始字节解析输出，保留 5,000 行滚动历史。隐藏标签和不可见窗口可短暂聚合小块输出。文件与服务模式不请求 PTY。远端转义序列不能自动打开链接或读取剪贴板。
 
-## 后续边界与风险
+## SFTP 与监控
 
-1. 密码正向验收已在用户提供的真实服务完成，不能用密码禁用的本机 OpenSSH 代替。主机证书/CA、MFA、SSH Agent 和跳板机不在当前支持范围。
-2. Phase 2 使用 SwiftData 本地权威主机/分组与 Keychain。正式签名的 Keychain 身份、物理设备、最低系统版本和多窗口生命周期仍需后续验证；ad-hoc macOS 重建后系统可能再次要求授权。
-3. Phase 3：russh-sftp 与 Linux 采集使用已认证 Handle 的独立 Channel；无数据、非 Linux、权限不足、超时分别提示。Swift Charts 只展示实际指标。
-4. Phase 5：macOS rmcp stdio helper、本地 IPC、逐主机/工具授权和逐操作审批已实现；默认关闭，无 HTTP。正式 Team/App Group 沙盒仍须验收，Local 形态不代替正式签名。
-5. SwiftTerm 2.x 与 UniFFI Swift 并发 API 仍有演进；升级时同步生成器、Rust 与 Swift 代码，并重跑 macOS 构建、主题和交互测试。
-6. Debug/Release 使用用户提供的 `com.ruohai.conndock`、Team `86HC8YA388`；Local 继续使用原开发身份、ad-hoc 签名及无云权限。旧开发沙盒不会自动迁移到正式身份；保留旧数据，不复制活动 SQLite 或导出凭据。真实设备、签名及 MCP helper 需要对应环境验证。
+- `RemoteFilesModel` 每个会话最多保留 50 项任务，同时传输最多两项。Swift 管理本地授权和文件句柄，按块与 Rust 交换数据。Rust 不接收本机文件路径。
+- 文件名按 UTF-8 字节区分。大目录在后台排序和建立索引，同目录刷新时复用未变化的结果。文件操作校验会话和目录版本。批量上传合并目录刷新，删除不递归。
+- 上传先写远端临时文件，再重命名提交。提交时断网可能导致结果不确定。下载先写私有缓存，同卷优先移动临时文件，跨卷回退到分块复制。自动保存遇到同名文件会另取名称。
+- `ServerMonitorModel` 在连接有效、面板可见且应用处于前台时采集 Linux 指标。默认间隔 5 秒，历史最多 120 个采样点。图表按最新采样和时间范围缓存，缺失值不补零。
 
-## 已核查上游
+## MCP 与发行边界
 
-- [SwiftTerm 固定 1.19.0 源码](https://github.com/migueldeicaza/SwiftTerm/tree/v1.19.0)：AppKit/UIKit TerminalView、原生前景/背景色属性与构建插件。
-- [UniFFI Swift bindings](https://mozilla.github.io/uniffi-rs/latest/swift/overview.html)：生成 Swift/C header/modulemap、Swift 6 兼容边界；最终以 Cargo.lock 中版本与实际生成物为准。
-- [Apple String Catalog](https://developer.apple.com/documentation/xcode/localizing-and-varying-text-with-a-string-catalog)：源目录只维护 `.xcstrings`，由 Xcode 生成本地化资源。
-
-## Phase 3 文件与监控
-
-- `RemoteFilesModel` 持有会话级目录和最多 50 项内存任务，最多同时 2 项传输。Swift actor 管理本地文件句柄，每次最多读写 256 KiB，通过 UniFFI 异步 API 与 Rust 交换数据。Rust 不接受本机路径，不保存文件内容。UI 进度约 100 ms 更新一次。
-- `SftpClient` 仅使用已认证且验证主机身份的 Handle；浏览、每个传输与监控均使用独立 Channel。普通取消和句柄 Drop 有关闭保护，未知 Channel 确认由有界 owner 接收并关闭；无法确认时断开传输层，避免未知会话积累。
-- Swift Task 取消不等同于取消 UniFFI future，因此打开过程另有显式 `RemoteOperation`；已建立的文件和监控对象也有同步取消信号。取消、隐藏、离开前台与断开按各自资源归属收尾。
-- 文件列表和目录树使用 UTF-8 字节区分名称。重命名、删除和权限修改绑定原会话和目录，提交前检查目录版本。删除不递归。上传以独占临时文件写入，最终 rename 提交；替换保留普通权限和 UID/GID，不恢复特殊权限位，不能保留时失败。最终提交禁用主动取消；提交期间断网提示结果不确定。
-- 下载先分块写入应用私有缓存，再通过目标目录所在卷的暂存文件完成保存。自动下载遇到同名文件时尝试新名称，手动另存时沿用系统保存窗口选择的目标。保存成功后释放临时副本，尚待导出的文件保留到用户保存或关闭会话。突然退出可能留下系统可清理的缓存。真实断网也可能留下未提交的远端临时文件，不能承诺跨网络事务回滚。
-- `ServerMonitorModel` 在面板可见、连接有效且应用前台时执行固定的 Linux 采集命令，每轮完成后等待 2、5、10 或 30 秒，默认 5 秒，隐藏、暂停、后台或断开停止。CPU 不重复累加 guest，网络对同名接口做差并处理计数器重置，第一样本不伪造速率，历史最多 120 点。
-- Linux 内存读取 MemAvailable，旧系统按可用字段估算。磁盘概览使用 `df -Pk /`，另从 `df -Plk` 选取最多 32 个设备名以 `/dev/` 开头的非根挂载点。面板不展示 cgroup 配额。任意远程 Shell 执行 API 不在本阶段向外部调用者开放。
-- 新增 russh-sftp 3.0.1 的实际 API 已核对 [固定源码](https://docs.rs/russh-sftp/3.0.1/russh_sftp/)；图表使用 [Swift Charts](https://developer.apple.com/documentation/charts)。最终行为以项目测试记录为准。
-
-## 配置迁移
-
-- [加密配置备份](CONFIGURATION-BACKUP.md) 提供手动导出与导入。旧数据库升级到 SwiftData V5 时保留本机主机、凭据引用、分组、标签与连接选项，并移除旧同步表。
-
-## Phase 5 MCP
-
-- helper 仅依赖 rmcp/序列化/本机 IPC，不链接 SSH、数据库或 Keychain；主 App 独立负责所有授权、凭据和远程操作。
-- 正式 macOS 使用 Team `86HC8YA388` 的专用 group `86HC8YA388.com.ruohai.conndock.mcp`，仅存 0700/0600 Unix socket；helper 为独立 sandbox wrapper，不继承外部 Codex 的沙盒。Local 使用 ad-hoc 诊断 helper 和主 App 私有容器，主 App 仍沙盒化。
-- 每个请求校验内核 audit token、UID、实际程序路径、封装包和代码签名。六个工具严格参数验证；白名单为空、权限变化/关闭/锁定/取消均拒绝或撤销。任意命令绑定一次性精确参数批准，最多 64 KiB 输出，独立 SSH 连接，不复用终端标签。
-- 自动化 Keychain 查询禁止系统认证 UI；目录根必须为真实规范绝对路径。审计只存工具、UUID、时间、结果、耗时和命令摘要，不保存参数/路径/输出/凭据。全部偏好本机保存。
-- 本机真实 stdio、Codex CLI、隔离 Linux 与 UI 验收已运行。正式签名缺 profile、systemd 成功路径、最低系统/锁屏等未验证项见 [Phase 5 验证](PHASE5-VALIDATION.md)。
-
-## Phase 6 生命周期与发布边界
-
-- iOS/iPadOS 的 `ScenePhase.background` 通知 Workspace 暂停所有会话；`inactive` 不取消 SSH。macOS 普通失焦保留连接。未完成认证停止，未发送输入清空，SFTP/监控按归属取消。
-- 终端恢复使用已验证 SSH Handle 开启并关闭独立 channel，不执行探测命令。Swift 启动事件消费后等待显式可取消 UniFFI operation；只有会话仍存活、状态仍 connected、生命周期代次匹配时才解除输入暂停。失败关闭原连接并走手动重连，不自动获取凭据重试。
-- Rust 输入包携带代次。后台/恢复切换更新 watch gate；既丢弃过时排队输入，也用优先取消的 select 丢弃正在等待 SSH 流控窗口的写入。已送到 SSH/网络的字节无法撤回，不承诺远端命令的事务回滚。
-- 关闭会话后不再消费迟到 state/output/end 事件；弱引用 polling/native delegate 与明确 close 配合释放 tab。凭据读取跨 await 后必须仍属于有效的应用生命周期和发起标签，不能借用新的选中标签继续连接。
-- `PrivacyInfo.xcprivacy` 分别随主 App/helper 打包；系统本地网络用途从唯一 String Catalog 生成两种语言的 `InfoPlist.strings`。关于页读取实际 Bundle 版本/build 与构建类型，bridge 版本独立显示。
-- 发行检查只校验已存在的源码/包与本机材料，不修改待检查产物；证书对比仅使用临时提取的公有 DER。Local、未签名编译、内部预检与 Apple 实际接受状态分别报告。Archive/Export 入口只落本地，不上传或修改 Apple 门户；加密分类未完成时发行预检拒绝继续。
-- 真实隔离多标签、90 秒 channel 循环与弱引用测试提供有限资源证据；长期 Instruments、物理后台/网络/Keychain、正式 CloudKit/helper 和 TestFlight 验收保留为人工步骤，见 [Phase 6 验收矩阵](PHASE6-ACCEPTANCE.md)。
+- [MCP](PHASE5-MCP-SETUP.md) 默认关闭。辅助程序负责 stdio 和本机 IPC，主应用负责授权、凭据和远端操作。命令逐次确认，使用独立连接。协议细节见[辅助程序说明](../rust-core/crates/mcp-server/README.md)。
+- 正式应用标识为 `com.ruohai.conndock`，Team 为 `86HC8YA388`。Local 保留开发身份。旧应用数据不自动迁移。发行签名、App Group、沙盒和 TestFlight 需要独立验证。

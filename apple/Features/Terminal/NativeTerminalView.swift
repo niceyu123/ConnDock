@@ -73,7 +73,7 @@ final class TerminalSurface: NSObject, @preconcurrency TerminalViewDelegate {
     session?.resize(columns: newCols, rows: newRows)
   }
   func send(source: TerminalView, data: ArraySlice<UInt8>) {
-    session?.send(Array(data))
+    session?.send(data)
   }
   func setTerminalTitle(source: TerminalView, title: String) {
     session?.updateRemoteTitle(title)

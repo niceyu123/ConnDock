@@ -19,7 +19,7 @@ Get the macOS ZIP from [GitHub Releases](https://github.com/niceyu123/ConnDock/r
 - Connect using passwords or supported OpenSSH keys. Single-hop jump hosts and keyboard-interactive authentication support common MFA flows.
 - Browse and transfer files with SFTP. File and Services mode opens an authenticated connection without requesting a terminal.
 - View CPU, memory, disk, and network metrics on supported Linux hosts.
-- Export and import encrypted configuration backups to move settings between devices. SSH credentials you choose to save are stored in the device Keychain. See the [backup guide](docs/CONFIGURATION-BACKUP.md) and [privacy policy](docs/PRIVACY.md).
+- Export and import encrypted configuration backups to move settings between devices. SSH credentials you choose to save are stored in the device Keychain. See the [backup guide](docs/CONFIGURATION-BACKUP.md).
 - Switch between Simplified Chinese and English and choose system, light, or dark appearance.
 
 ## Build from source

@@ -69,7 +69,11 @@ final class HostLibrary {
     cleanupPending = !(cleanupDefaults.stringArray(forKey: cleanupKey) ?? []).isEmpty
   }
 
+  // Cache only searchable metadata, rebuilt on the first query after a store change.
+  @ObservationIgnored private var searchFields: [UUID: [String]]?
+
   private func reload() throws {
+    searchFields = nil
     var profiles: [UUID: HostConnectionOptions] = [:]
     for row in try context.fetch(FetchDescriptor<StoredHostConnectionOptions>()) {
       let value = try JSONDecoder().decode(HostConnectionOptions.self, from: row.data)
@@ -134,17 +138,25 @@ final class HostLibrary {
     -> [StoredHost]
   {
     let terms = search.split(whereSeparator: \.isWhitespace).map(String.init)
-    let groupNames =
-      terms.isEmpty
-      ? [:] : Dictionary(groups.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    if terms.isEmpty && !favoritesOnly && !recentOnly { return hosts }
+    if !terms.isEmpty, searchFields == nil {
+      let names = Dictionary(
+        groups.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+      var index: [UUID: [String]] = [:]
+      index.reserveCapacity(hosts.count)
+      for host in hosts {
+        let group = host.groupID.flatMap { names[$0] } ?? ""
+        let endpoint = "\(host.username)@\(host.hostname):\(host.port)"
+        index[host.id] = [host.title, endpoint, group] + tags(for: host.id) + [host.notes]
+      }
+      searchFields = index
+    }
     let result = hosts.filter { host in
       guard !favoritesOnly || host.favorite, !recentOnly || host.lastConnectedAt != nil else {
         return false
       }
       guard !terms.isEmpty else { return true }
-      let group = host.groupID.flatMap { groupNames[$0] } ?? ""
-      let endpoint = "\(host.username)@\(host.hostname):\(host.port)"
-      let fields = [host.title, endpoint, group] + tags(for: host.id) + [host.notes]
+      guard let fields = searchFields?[host.id] else { return false }
       return terms.allSatisfy { term in fields.contains { $0.localizedStandardContains(term) } }
     }
     return recentOnly

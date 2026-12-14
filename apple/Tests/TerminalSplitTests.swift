@@ -150,6 +150,8 @@ final class TerminalSplitTests: XCTestCase {
           displayName: "Test", host: "example.invalid", port: 22, username: "test",
           usesPrivateKey: false), authentication: .password(password: ""))
       let session = try XCTUnwrap(workspace.selectedSession)
+      // A disconnected tab only mounts its native terminal when it has scrollback.
+      session.consume([.output(data: Data([65]))])
       session.close()
       workspace.splitSelected(axis: .horizontal)
       workspace.selection = first

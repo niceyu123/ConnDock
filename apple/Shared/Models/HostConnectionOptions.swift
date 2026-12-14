@@ -118,17 +118,6 @@ extension HostLibrary {
     connectionProfiles[id] ?? HostConnectionOptions()
   }
 
-  func storedConnectionOptions(for id: UUID) throws -> HostConnectionOptions {
-    let rows = try context.fetch(FetchDescriptor<StoredHostConnectionOptions>()).filter {
-      $0.hostID == id
-    }
-    guard rows.count <= 1 else { throw HostLibraryError.unavailable }
-    guard let row = rows.first else { return HostConnectionOptions() }
-    let value = try JSONDecoder().decode(HostConnectionOptions.self, from: row.data)
-    try value.validate()
-    return value
-  }
-
   func setConnectionOptions(_ value: HostConnectionOptions, for id: UUID) throws {
     try value.validate()
     let rows = try context.fetch(FetchDescriptor<StoredHostConnectionOptions>()).filter {

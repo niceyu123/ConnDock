@@ -321,9 +321,11 @@ private struct RemoteFileBrowser: View {
   private var browserContent: some View {
     let palette = WorkspacePalette(scheme: scheme)
     let destination = model.uploadDestination
-    let listing = model.listing(
-      sort: sortKey, ascending: sortAscending,
+    let request = ListingRequest(
+      revision: model.listingRevision, sort: sortKey, ascending: sortAscending,
       filter: RemoteFileFilter(query: fileFilter, hideDotFiles: hideDotFiles))
+    let prepared = model.listing(request)
+    let listing = prepared ?? RemoteFileListing([], filter: request.filter)
     let visibleEntries = listing.rows
     let selection = listing.selection(model.selectedNames)
     let downloadable =
@@ -525,8 +527,14 @@ private struct RemoteFileBrowser: View {
                   .background(palette.panel)
                 Rectangle().fill(palette.border).frame(height: 1)
               }
-              fileListContent(listing: listing, layout: layout, palette: palette)
-                .background(palette.listBackground)
+              Group {
+                if prepared == nil {
+                  PanelLoading(key: "sftp.loading")
+                } else {
+                  fileListContent(listing: listing, layout: layout, palette: palette)
+                }
+              }
+              .background(palette.listBackground)
             }
           }
         }
@@ -539,6 +547,9 @@ private struct RemoteFileBrowser: View {
       #else
         fileListContent(visibleEntries: visibleEntries, palette: palette)
       #endif
+    }
+    .task(id: request) {
+      if prepared == nil { await model.prepareListing(request) }
     }
   }
 

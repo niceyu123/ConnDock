@@ -165,10 +165,16 @@ final class HostPersistenceTests: XCTestCase {
       credential: nil, rememberCredential: false)
     XCTAssertNil(store.host(saved.id)?.groupID)
 
+    XCTAssertTrue(store.matching(search: "Production").isEmpty)
     try store.moveHost(saved.id, toGroup: group.id)
+    XCTAssertEqual(store.matching(search: "production ops@web").map(\.id), [saved.id])
+    try store.renameGroup(group.id, name: "Staging", expectedRevision: group.syncRevision)
+    XCTAssertTrue(store.matching(search: "Production").isEmpty)
+    XCTAssertEqual(store.matching(search: "staging").map(\.id), [saved.id])
     XCTAssertEqual(store.host(saved.id)?.groupID, group.id)
 
     try store.moveHost(saved.id, toGroup: nil)
+    XCTAssertTrue(store.matching(search: "staging").isEmpty)
     XCTAssertNil(store.host(saved.id)?.groupID)
 
     XCTAssertThrowsError(try store.moveHost(saved.id, toGroup: UUID()))

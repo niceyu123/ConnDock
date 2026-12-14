@@ -283,7 +283,7 @@ public final class WorkspaceState {
     guard tabs.contains(where: { $0.id == id }) else { return }
     selection = id
     #if os(macOS)
-      let view: NSView? = sessions[id]?.surface.view
+      let view: NSView? = sessions[id]?.focusSurface?.view
       if let view {
         let restore: () -> Void = { [weak self, weak view] in
           guard let self, let view, self.selection == id,
@@ -291,7 +291,7 @@ public final class WorkspaceState {
             !self.showNewHost, !self.showQuickConnect, !self.showGroupEditor,
             self.trustPrompt == nil,
             self.authenticationPrompt == nil,
-            self.sessions[id]?.surface.view === view
+            self.sessions[id]?.focusSurface?.view === view
           else { return }
           view.window?.makeFirstResponder(view)
         }
@@ -303,7 +303,7 @@ public final class WorkspaceState {
         NSApp.keyWindow?.makeFirstResponder(nil)
       }
     #else
-      _ = sessions[id]?.surface.view.becomeFirstResponder()
+      _ = sessions[id]?.focusSurface?.view.becomeFirstResponder()
     #endif
   }
 
@@ -382,7 +382,7 @@ public final class WorkspaceState {
 
   var canFindTerminal: Bool {
     guard let session = selectedSession, !session.connectionOptions.filesOnly else { return false }
-    return session.isConnected || session.receivedBytes > 0
+    return session.isConnected || session.hasOutput
   }
 
   var terminalFindView: TerminalView? {

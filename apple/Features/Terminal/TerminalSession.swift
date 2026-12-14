@@ -88,7 +88,8 @@ final class TerminalSession {
     var stagedPaste: String?
     @ObservationIgnored var onPasteLimit: (() -> Void)?
   #endif
-  private(set) var receivedBytes = 0
+  @ObservationIgnored private(set) var receivedBytes = 0
+  private(set) var hasOutput = false
   private(set) var columns: UInt32 = 80
   private(set) var rows: UInt32 = 24
   private(set) var remoteTitle: String?
@@ -134,6 +135,12 @@ final class TerminalSession {
       probeOperation?.cancel()
       reconnectTask?.cancel()
     #endif
+  }
+
+  // Focus changes must not allocate a terminal for a transport-only or empty ended tab.
+  var focusSurface: TerminalSurface? {
+    guard !connectionOptions.filesOnly else { return nil }
+    return isActive || hasOutput ? surface : terminalSurface
   }
 
   var surface: TerminalSurface {
@@ -225,6 +232,16 @@ final class TerminalSession {
     }
   }
 
+  private var canBatchSmallWrites: Bool {
+    if hasUnreadOutput { return true }
+    #if os(macOS)
+      if let window = terminalSurface?.view.window {
+        return !window.occlusionState.contains(.visible)
+      }
+    #endif
+    return false
+  }
+
   private func startPolling(_ connection: SshConnection) {
     guard polling == nil, !receivedEnd else { return }
     polling = Task { [weak self, connection] in
@@ -245,6 +262,16 @@ final class TerminalSession {
         if self?.receivedEnd == true { return }
         if events.isEmpty {
           do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+        } else if events.count == 1, case .output(let bytes) = events[0],
+          bytes.count < 8192, self?.canBatchSmallWrites == true
+        {
+          // Coalesce only hidden tabs or obscured windows. Drain full batches immediately.
+          do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
+        } else if events.contains(where: {
+          if case .output = $0 { return true }
+          return false
+        }) {
+          await Task.yield()
         }
       }
     }
@@ -451,8 +478,10 @@ final class TerminalSession {
           )
         }
       case .output(let data):
+        guard !data.isEmpty else { continue }
         receivedBytes += data.count
-        if !hasUnreadOutput && !data.isEmpty { onOutput?() }
+        if !hasOutput { hasOutput = true }
+        if !hasUnreadOutput { onOutput?() }
         surface.view.feed(byteArray: Array(data)[...])
       case .ended(let reason, let error, let status):
         agentAccess = nil
@@ -523,7 +552,7 @@ final class TerminalSession {
     }
   #endif
 
-  func send(_ bytes: [UInt8]) {
+  func send(_ bytes: some Collection<UInt8>) {
     guard canSendInput, !bytes.isEmpty else { return }
     guard pendingInput.count + bytes.count <= Self.inputLimit else {
       localErrorKey = "ssh.error.inputBackpressure"
@@ -540,7 +569,7 @@ final class TerminalSession {
       guard !pendingInput.isEmpty else { return }
       let chunk = pendingInput.prefix(16 * 1024)
       do {
-        try connection.sendInput(bytes: Data(chunk))
+        try connection.sendInput(bytes: chunk)
         pendingInput.removeFirst(chunk.count)
       } catch SshError.Failure(let code) where code == .inputBackpressure {
         scheduleInputRetry()
@@ -626,6 +655,7 @@ final class TerminalSession {
 
   // Keep scrollback and pending local exports available on a disconnected tab.
   private func finishSession(userInitiated: Bool) {
+    if !hasOutput && !isConnectionTest { terminalSurface = nil }
     files?.endSession(userInitiated: userInitiated)
     monitor?.setConnected(false)
     monitor = nil

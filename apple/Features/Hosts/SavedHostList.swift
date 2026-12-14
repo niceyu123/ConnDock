@@ -114,13 +114,14 @@ struct SavedHostList: View {
       let groupNames = Dictionary(
         groups.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
       let validGroupIDs = Set(groupNames.keys)
-      let rowsByGroup = filtered ? [:] : Dictionary(grouping: rows, by: \.groupID)
-      let ungrouped =
+      let rowsByGroup: [UUID?: [StoredHost]] =
         filtered
-        ? []
-        : rows.filter { host in
-          host.groupID.map { !validGroupIDs.contains($0) } ?? true
+        ? [:]
+        : Dictionary(grouping: rows) { host in
+          guard let id = host.groupID, validGroupIDs.contains(id) else { return nil }
+          return id
         }
+      let ungrouped = rowsByGroup[nil] ?? []
       let favorites = filtered ? [] : rows.filter(\.favorite)
 
       return GeometryReader { viewport in

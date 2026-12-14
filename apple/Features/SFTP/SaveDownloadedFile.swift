@@ -71,7 +71,7 @@ struct SaveDownloadedFile: View {
       }
     }
 
-    static func copy(source: URL, destination: URL) async throws {
+    static func copy(source: URL, destination: URL, consumeTemporary: Bool = false) async throws {
       try await runCopy {
         let scoped = destination.startAccessingSecurityScopedResource()
         defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
@@ -82,7 +82,7 @@ struct SaveDownloadedFile: View {
         defer { try? manager.removeItem(at: staging) }
         let copy = staging.appendingPathComponent(source.lastPathComponent)
         try Task.checkCancellation()
-        try stage(source, at: copy)
+        try stage(source, at: copy, consumeTemporary: consumeTemporary)
         try Task.checkCancellation()
         if manager.fileExists(atPath: destination.path) {
           _ = try manager.replaceItemAt(destination, withItemAt: copy)
@@ -106,7 +106,7 @@ struct SaveDownloadedFile: View {
         defer { try? manager.removeItem(at: staging) }
         let copy = staging.appendingPathComponent(destination.lastPathComponent)
         try Task.checkCancellation()
-        try stage(source, at: copy)
+        try stage(source, at: copy, consumeTemporary: true)
         try Task.checkCancellation()
         // Publish once without replacing a file created by another task or application.
         let ext = destination.pathExtension
@@ -128,7 +128,14 @@ struct SaveDownloadedFile: View {
       }
     }
 
-    private static func stage(_ source: URL, at destination: URL) throws {
+    private static func stage(_ source: URL, at destination: URL, consumeTemporary: Bool) throws {
+      // Only move disposable, closed downloads. Manual Save must keep its source for retries.
+      // A cross-volume rename fails without copying, so the cancellable fallback still applies.
+      if consumeTemporary,
+        renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) == 0
+      {
+        return
+      }
       let input = try FileHandle(forReadingFrom: source)
       defer { try? input.close() }
       guard
