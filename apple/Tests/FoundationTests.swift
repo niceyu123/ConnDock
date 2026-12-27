@@ -12,6 +12,15 @@ final class FoundationTests: XCTestCase {
     return (AppPreferences(defaults: defaults), defaults, domain)
   }
 
+  func testCompactEndpointKeepsNonstandardPortsAndBracketsIPv6() {
+    var target = ConnectionTarget(
+      displayName: "", host: "example.test", port: 22, username: "user", usesPrivateKey: false)
+    XCTAssertEqual(target.compactEndpoint, "user@example.test")
+    target.host = "2001:db8::1"
+    target.port = 2222
+    XCTAssertEqual(target.compactEndpoint, "user@[2001:db8::1]:2222")
+  }
+
   func testDefaultsAreChineseSystemAndFollowApp() {
     let (preferences, defaults, domain) = isolatedPreferences()
     defer { defaults.removePersistentDomain(forName: domain) }
@@ -19,6 +28,36 @@ final class FoundationTests: XCTestCase {
     XCTAssertEqual(preferences.appearance, .system)
     XCTAssertNil(preferences.appearance.colorScheme)
     XCTAssertEqual(preferences.terminalTheme, .followApp)
+  }
+
+  func testFilePanelDefaultsFollowSessionUntilUserChoosesLayout() {
+    let (preferences, defaults, domain) = isolatedPreferences()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    XCTAssertTrue(preferences.compactHostRows)
+    XCTAssertFalse(preferences.inspectorVisible)
+    XCTAssertFalse(preferences.commandBarPinned)
+    preferences.inspectorVisible = true
+    preferences.compactHostRows = false
+    preferences.commandBarPinned = true
+    XCTAssertFalse(preferences.filesVisible)
+    preferences.filesOnlySession = true
+    XCTAssertTrue(preferences.filesVisible)
+    preferences.focusMode = true
+    XCTAssertFalse(preferences.filesVisible)
+    preferences.focusMode = false
+    XCTAssertTrue(preferences.filesVisible)
+    preferences.filesVisible = false
+    XCTAssertFalse(preferences.filesVisible)
+    preferences.filesVisible = true
+    let restored = AppPreferences(defaults: defaults)
+    XCTAssertTrue(restored.inspectorVisible)
+    XCTAssertFalse(restored.compactHostRows)
+    XCTAssertTrue(restored.commandBarPinned)
+    XCTAssertTrue(restored.filesVisible)
+    restored.resetLayout()
+    XCTAssertFalse(restored.inspectorVisible)
+    XCTAssertFalse(restored.commandBarPinned)
+    XCTAssertFalse(restored.filesVisible)
   }
 
   func testPreferencesPersistIndependentlyAcrossInstances() {
@@ -69,6 +108,8 @@ final class FoundationTests: XCTestCase {
           displayName: "", host: "example.invalid", port: 22, username: "tester",
           usesPrivateKey: false))
       let view = session.surface.view
+      XCTAssertFalse(view.acceptsTerminalInput)
+      XCTAssertTrue(view.isAccessibilityEnabled())
       XCTAssertTrue(view.isAccessibilityElement())
       XCTAssertEqual(view.accessibilityRole(), .textArea)
       XCTAssertEqual(view.accessibilityIdentifier(), "sshTerminal")
@@ -183,11 +224,40 @@ final class FoundationTests: XCTestCase {
   }
 
   func testLocalizationSwitchUsesActualCompiledCatalog() {
+    for language in [AppLanguage.simplifiedChinese, .english, .simplifiedChinese] {
+      for key in ["CFBundleName", "CFBundleDisplayName"] {
+        XCTAssertEqual(L10n.text(key, language: language), "ConnDock")
+      }
+      XCTAssertEqual(
+        L10n.text("settings.saveRemoteFile", language: language),
+        language == .english ? "Save in Remote File Editor" : "在远程文件编辑器中保存")
+      XCTAssertNotNil(DurationDisplay.uptime.string(3600, language: language))
+    }
     XCTAssertEqual(L10n.text("settings.title", language: .simplifiedChinese), "设置")
     XCTAssertEqual(L10n.text("settings.title", language: .english), "Settings")
     XCTAssertEqual(L10n.text("terminal.disconnected", language: .english), "Not Connected")
     XCTAssertEqual(L10n.text("action.newHost", language: .simplifiedChinese), "新建连接")
     XCTAssertEqual(L10n.text("language.chinese", language: .english), "简体中文")
+  }
+
+  func testShortcutAliasesIncludeSpecialKeys() {
+    XCTAssertEqual(SettingsScreen.shortcutAliases("⌘−"), "cmd -")
+    XCTAssertEqual(SettingsScreen.shortcutAliases("␣"), "space")
+    XCTAssertEqual(SettingsScreen.shortcutAliases("↩"), "enter")
+    XCTAssertEqual(SettingsScreen.shortcutAliases("⌘⌫"), "cmd delete")
+    XCTAssertEqual(SettingsScreen.shortcutAliases("⇧⌘J"), "shift cmd J")
+  }
+
+  func testQuickConnectIsModalAndCommandsRequireAnActiveWorkspaceWindow() throws {
+    let store = try HostLibrary(memoryOnly: true)
+    let workspace = WorkspaceState(library: store, trustDefaults: .standard)
+    XCTAssertFalse(workspace.hasActiveModal)
+    XCTAssertFalse(workspace.acceptsWorkspaceCommands)
+    workspace.showQuickConnect = true
+    XCTAssertTrue(workspace.hasActiveModal)
+    XCTAssertTrue(workspace.presentingEditor)
+    workspace.showQuickConnect = false
+    XCTAssertFalse(workspace.hasActiveModal)
   }
 
   func testActualRustBridgeReturnsExpectedContract() async {

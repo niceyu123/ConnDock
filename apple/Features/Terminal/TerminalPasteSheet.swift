@@ -49,7 +49,9 @@
         NativeCodeTextView(
           text: $text, wrapsLines: true, editable: true,
           font: preferences.terminalFont.nativeFont(size: CGFloat(preferences.terminalFontSize)),
-          palette: MacTerminalPalette(scheme: scheme, preset: preferences.terminalColorPreset)
+          palette: MacTerminalPalette(
+            scheme: preferences.terminalTheme.resolvedScheme(appScheme: scheme),
+            preset: preferences.terminalColorPreset)
         )
         .frame(minHeight: 160, idealHeight: 248)
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -68,7 +70,7 @@
         } else if let error {
           Copy(error).foregroundStyle(.red)
         } else if busy {
-          Copy("terminal.paste.busy").foregroundStyle(.orange)
+          Copy("terminal.paste.busy").foregroundStyle(palette.warning)
         } else {
           SymbolLabel(key: "terminal.paste.warning", symbol: "exclamationmark.triangle")
             .font(.callout)

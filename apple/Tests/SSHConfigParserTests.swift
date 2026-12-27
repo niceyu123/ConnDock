@@ -6,6 +6,22 @@ import XCTest
 #endif
 
 final class SSHConfigParserTests: XCTestCase {
+  func testTokenHashesMixedNewlinesAndUnicodeGlobsPreserveProxyBlocks() throws {
+    let result = try SSHConfigParser.parse(
+      "User dev#ops # comment\r\nHost * !prod#x\r\n  ProxyJump relay\rHost prod\nHost prod#x\nHostName clean.invalid"
+    )
+    XCTAssertTrue(result.diagnostics.isEmpty)
+    XCTAssertEqual(result.entries.map(\.canImport), [false, true])
+    XCTAssertEqual(result.entries.first?.issues.first?.line, 3)
+    XCTAssertEqual(result.entries.first?.username, "dev#ops")
+    let glob = try SSHConfigParser.parse("Host ?x\r\n ProxyJump relay\r\nHost 中x\r\nUser test")
+    XCTAssertEqual(glob.entries.first?.issues.first?.line, 2)
+    XCTAssertEqual(glob.entries.first?.canImport, false)
+    for control in ["\u{202e}", "\u{200b}", "\u{2028}", "\u{2029}"] {
+      XCTAssertThrowsError(try SSHConfigParser.parse("Host x\(control)y"))
+    }
+  }
+
   func testQuotedValuesCommentsAndEqualsProduceConnectionWithoutReadingIdentityFile() throws {
     let result = try SSHConfigParser.parse(
       #"""

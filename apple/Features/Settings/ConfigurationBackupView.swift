@@ -327,20 +327,18 @@ private struct ConfigurationBackupSheet: View {
           report = try await library.importConfiguration(snapshot)
           self.snapshot = nil
         } else if let encrypted = operation.data {
-          let existing = library.hosts.map { ($0.hostname, $0.port, $0.username) }
+          let existing = Set(
+            library.hosts.map {
+              BackupHostConfiguration.Endpoint($0.hostname, port: $0.port, username: $0.username)
+            })
           let (decoded, skipped) = try await Task.detached(priority: .userInitiated) {
-            let decoded = try ConfigurationSnapshot.decode(
-              ConfigurationArchiveCryptor.open(encrypted, password: backupPassword))
+            let decoded = try ConfigurationArchiveCryptor.openSnapshot(
+              encrypted, password: backupPassword)
             // Follow import order. An earlier row in this archive may already own the endpoint.
             var seen = existing
             var skipped = Set<UUID>()
             for item in decoded.hosts {
-              let host = item.configuration
-              if seen.contains(where: { host.matchesEndpoint($0.0, port: $0.1, username: $0.2) }) {
-                skipped.insert(item.id)
-              } else {
-                seen.append((host.hostname, host.port, host.username))
-              }
+              if !seen.insert(item.configuration.endpoint).inserted { skipped.insert(item.id) }
             }
             return (decoded, skipped)
           }.value
@@ -352,7 +350,7 @@ private struct ConfigurationBackupSheet: View {
         } else {
           let captured = try await ConfigurationSnapshot.capture(from: library)
           let encrypted = try await Task.detached(priority: .userInitiated) {
-            try ConfigurationArchiveCryptor.seal(captured.encoded(), password: backupPassword)
+            try ConfigurationArchiveCryptor.sealSnapshot(captured, password: backupPassword)
           }.value
           try Task.checkCancellation()
           password = ""

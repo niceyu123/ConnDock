@@ -140,6 +140,7 @@ struct TerminalTabBar: View {
 
     private var tabSwitcher: some View {
       Button {
+        guard workspace.acceptsWorkspaceCommands else { return }
         showsTabList.toggle()
       } label: {
         HStack(spacing: 4) {

@@ -25,6 +25,18 @@ enum ConfigurationArchiveCryptor {
     let sealed: Data
   }
 
+  static func sealSnapshot(_ snapshot: ConfigurationSnapshot, password: String) throws -> Data {
+    var plaintext = try snapshot.encoded()
+    defer { plaintext.resetBytes(in: plaintext.indices) }
+    return try seal(plaintext, password: password)
+  }
+
+  static func openSnapshot(_ archive: Data, password: String) throws -> ConfigurationSnapshot {
+    var plaintext = try open(archive, password: password)
+    defer { plaintext.resetBytes(in: plaintext.indices) }
+    return try ConfigurationSnapshot.decode(plaintext)
+  }
+
   static func seal(_ plaintext: Data, password: String) throws -> Data {
     guard password.count >= 12, password.utf8.count <= 1024 else {
       throw ConfigurationArchiveError.password

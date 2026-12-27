@@ -34,6 +34,6 @@
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>NSLocalNetworkUsageDescription</string>
+	<string>连接你选择的局域网 SSH 服务器，用于终端、文件传输和资源监控。</string>
 </dict>
 </plist>

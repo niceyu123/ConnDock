@@ -6,7 +6,10 @@ struct QuickConnectSpec: Equatable, Sendable {
   let host: String
   let port: UInt16
 
-  var isJumpServerFormat: Bool { username.contains("@") }
+  var isJumpServerFormat: Bool {
+    let parts = username.split(separator: "@", omittingEmptySubsequences: false)
+    return parts.count == 3 && parts.allSatisfy { !$0.isEmpty }
+  }
 
   var target: ConnectionTarget {
     ConnectionTarget(
@@ -103,6 +106,7 @@ struct QuickConnectSpec: Equatable, Sendable {
 
 #if os(macOS)
   struct QuickConnectSheet: View {
+    @Binding var afterDismiss: (() -> Void)?
     @Environment(AppPreferences.self) private var preferences
     @Environment(WorkspaceState.self) private var workspace
     @Environment(\.colorScheme) private var scheme
@@ -475,22 +479,24 @@ struct QuickConnectSpec: Equatable, Sendable {
 
     private func openInNewTab(_ host: StoredHost) {
       let id = host.id
+      afterDismiss = { [workspace] in Task { await workspace.connectSavedHost(id, newTab: true) } }
       dismiss()
-      Task { await workspace.connectSavedHost(id, newTab: true) }
     }
 
     private func execute(_ item: PaletteItem) {
-      dismiss()
-      switch item {
-      case .direct(let spec):
-        workspace.requestQuickConnect(target: spec.target, options: spec.suggestedOptions)
-      case .tab(let tab):
-        workspace.activateTerminal(tab.id)
-      case .host(let host):
-        Task { await workspace.connectSavedHost(host.id) }
-      case .command(let cmd, let sessionID):
-        workspace.chooseSnippet(cmd, for: sessionID)
+      afterDismiss = { [workspace] in
+        switch item {
+        case .direct(let spec):
+          workspace.requestQuickConnect(target: spec.target, options: spec.suggestedOptions)
+        case .tab(let tab):
+          workspace.activateTerminal(tab.id)
+        case .host(let host):
+          Task { await workspace.connectSavedHost(host.id) }
+        case .command(let cmd, let sessionID):
+          workspace.chooseSnippet(cmd, for: sessionID)
+        }
       }
+      dismiss()
     }
   }
 #endif

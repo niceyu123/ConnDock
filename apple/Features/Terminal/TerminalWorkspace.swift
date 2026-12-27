@@ -74,8 +74,7 @@ struct TerminalWorkspace: View {
       let selected = workspace.selection
       await Task.yield()
       guard !Task.isCancelled, workspace.selection == selected,
-        !workspace.showNewHost, !workspace.showQuickConnect, !workspace.showGroupEditor,
-        workspace.trustPrompt == nil,
+        !workspace.hasActiveModal,
         workspace.terminalFindRequest == nil
       else { return }
       workspace.activateTerminal(selected)
@@ -120,6 +119,7 @@ struct TerminalWorkspace: View {
     @Environment(WorkspaceState.self) private var workspace
     @Environment(\.colorScheme) private var scheme
     @FocusState private var inputFocused: Bool
+    @State private var showHistory = false
     @State private var editingSnippet: SavedCommand?
     @State private var productionReview: CommandExecution?
     @State private var replacement: WorkspaceState.DraftRequest?
@@ -137,6 +137,7 @@ struct TerminalWorkspace: View {
         nsColor: MacTerminalPalette(
           scheme: terminalScheme, preset: preferences.terminalColorPreset
         ).background)
+      let expanded = session.showsCommandBar(pinned: preferences.commandBarPinned)
       let pillFill = palette.activeTab
       let pillBorder = inputFocused ? palette.accentForeground : palette.activeTabBorder
       let command = session.commandDraft
@@ -145,179 +146,217 @@ struct TerminalWorkspace: View {
       let invalidCommand =
         !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         && !hasCommand
-      VStack(alignment: .leading, spacing: 3) {
-        if let replacement {
-          HStack(spacing: 8) {
-            Copy("commands.replaceDraft").font(.callout).fixedSize()
-            Text(verbatim: replacement.text)
-              .font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
-            Button(preferences.text("action.cancel")) { self.replacement = nil }
-            Button(preferences.text("commands.replace")) { applyDraft(replacement) }
-          }
-          .padding(.horizontal, 6).padding(.bottom, 5)
-        }
-        if let split = workspace.selectedSplit {
-          HStack(spacing: 6) {
-            Image(systemName: split.first == tabID ? "1.square.fill" : "2.square.fill")
-              .foregroundStyle(palette.accentForeground)
-            Copy("terminal.commandTarget")
-            if let badge = session.connectionOptions.environmentBadge {
-              HostEnvironmentLabel(badge: badge, compact: true)
-            }
-            if let name = workspace.selectedTab?.title, name != session.target.host {
-              Text(verbatim: name).fontWeight(.medium).lineLimit(1).frame(
-                maxWidth: 150, alignment: .leading)
-            }
-            Text(
-              verbatim: "\(session.target.username)@\(session.target.host):\(session.target.port)"
-            )
-            .font(.system(size: 11, design: .monospaced))
-            .lineLimit(1).truncationMode(.middle)
-            .layoutPriority(1)
-          }
-          .font(.system(size: 11, weight: .medium))
-          .foregroundStyle(palette.terminalText)
-          .padding(.bottom, 2)
-        }
-        HStack(spacing: 4) {
-          Image(systemName: "chevron.right")
-            .font(.system(size: 10, weight: .bold, design: .monospaced))
-            .foregroundStyle(session.canSendInput ? .primary : .secondary)
-            .accessibilityHidden(true)
-
-          TextField(
-            preferences.text("terminal.commandInput.title"), text: $session.commandDraft,
-            prompt: Text(
-              verbatim: preferences.text(
-                session.canSendInput ? "terminal.commandInput.prompt" : session.statusKey))
-          )
-          .textFieldStyle(.plain)
-          .autocorrectionDisabled()
-          .font(.system(size: 12, design: .monospaced))
-          .focused($inputFocused)
-          .onSubmit(submit)
-          .onKeyPress(.escape) {
-            guard inputFocused, isCurrent else { return .ignored }
-            inputFocused = false
-            workspace.activateTerminal(tabID)
-            return .handled
-          }
-          .disabled(!session.canSendInput)
-          .accessibilityIdentifier("terminalCommandInput")
-
-          if !command.isEmpty && session.canSendInput {
-            Button {
-              session.commandDraft = ""
-            } label: {
-              Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .frame(width: 20, height: 20)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(preferences.text("terminal.commandInput.clear"))
-          }
-
-          HStack(spacing: 2) {
-            if let staged = session.stagedPaste {
-              IconButton(key: "terminal.paste.draft", symbol: "doc.on.clipboard", macSize: 26) {
-                guard isCurrent, session.canSendInput else { return }
-                session.pasteReview = TerminalPasteReview(text: staged, fromDraft: true)
+      // Keep paste review and draft handling mounted when the input is collapsed.
+      VStack(spacing: 0) {
+        if expanded {
+          VStack(alignment: .leading, spacing: 3) {
+            if let replacement {
+              HStack(spacing: 8) {
+                Copy("commands.replaceDraft").font(.callout).fixedSize()
+                Text(verbatim: replacement.text)
+                  .font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                Button(preferences.text("action.cancel")) { self.replacement = nil }
+                Button(preferences.text("commands.replace")) { applyDraft(replacement) }
               }
-              .buttonStyle(SidebarButtonStyle(selected: true))
-              .foregroundStyle(palette.accentForeground)
+              .padding(.horizontal, 6).padding(.bottom, 5)
             }
-            if !command.isEmpty {
-              IconButton(key: "commands.add", symbol: "text.badge.plus", macSize: 26) {
-                guard isCurrent, session.canSendInput else { return }
-                editingSnippet = SavedCommand(name: "", command: session.commandDraft)
+            if let split = workspace.selectedSplit {
+              HStack(spacing: 6) {
+                Image(systemName: split.first == tabID ? "1.square.fill" : "2.square.fill")
+                  .foregroundStyle(palette.accentForeground)
+                Copy("terminal.commandTarget")
+                if let badge = session.connectionOptions.environmentBadge {
+                  HostEnvironmentLabel(badge: badge, compact: true)
+                }
+                if let name = workspace.selectedTab?.title, name != session.target.host {
+                  Text(verbatim: name).fontWeight(.medium).lineLimit(1).frame(
+                    maxWidth: 150, alignment: .leading)
+                }
+                Text(
+                  verbatim:
+                    "\(session.target.username)@\(session.target.host):\(session.target.port)"
+                )
+                .font(.system(size: 11, design: .monospaced))
+                .lineLimit(1).truncationMode(.middle)
+                .layoutPriority(1)
               }
-              .buttonStyle(SidebarButtonStyle())
-              .disabled(!workspace.commandLibrary.isLoaded || workspace.commandLibrary.isBusy)
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(palette.terminalText)
+              .padding(.bottom, 2)
             }
+            HStack(spacing: 4) {
+              Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(session.canSendInput ? .primary : .secondary)
+                .accessibilityHidden(true)
 
-            Menu {
-              if workspace.commandLibrary.commands.isEmpty {
-                Text(verbatim: preferences.text("commands.empty"))
-              } else {
-                ForEach(workspace.commandLibrary.matching()) { item in
-                  Button {
+              TextField(
+                preferences.text("terminal.commandInput.title"), text: $session.commandDraft,
+                prompt: Text(
+                  verbatim: preferences.text(
+                    session.canSendInput ? "terminal.commandInput.prompt" : session.statusKey))
+              )
+              .textFieldStyle(.plain)
+              .autocorrectionDisabled()
+              .font(.system(size: 12, design: .monospaced))
+              .focused($inputFocused)
+              .onSubmit(submit)
+              .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard inputFocused, isCurrent, replacement == nil,
+                  press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
+                  session.stepCommandHistory(older: press.key == .upArrow)
+                else { return .ignored }
+                return .handled
+              }
+              .onKeyPress(.escape) {
+                guard inputFocused, isCurrent else { return .ignored }
+                inputFocused = false
+                workspace.activateTerminal(tabID)
+                return .handled
+              }
+              .disabled(!session.canSendInput)
+              .accessibilityIdentifier("terminalCommandInput")
+
+              if !command.isEmpty && session.canSendInput {
+                Button {
+                  session.commandDraft = ""
+                } label: {
+                  Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(preferences.text("terminal.commandInput.clear"))
+              }
+
+              HStack(spacing: 2) {
+                if let staged = session.stagedPaste {
+                  IconButton(key: "terminal.paste.draft", symbol: "doc.on.clipboard", macSize: 26) {
                     guard isCurrent, session.canSendInput else { return }
-                    workspace.chooseSnippet(item, for: session.id)
-                  } label: {
-                    Label {
-                      Text(
-                        verbatim: [item.category, item.name].compactMap { $0 }.joined(
-                          separator: " · "))
-                    } icon: {
-                      Image(
-                        systemName: item.isFavorite
-                          ? "star.fill"
-                          : (item.canInsert ? "arrow.turn.down.left" : "text.alignleft"))
-                    }
+                    session.pasteReview = TerminalPasteReview(text: staged, fromDraft: true)
+                  }
+                  .buttonStyle(SidebarButtonStyle(selected: true))
+                  .foregroundStyle(palette.accentForeground)
+                }
+                if !command.isEmpty {
+                  IconButton(key: "commands.add", symbol: "text.badge.plus", macSize: 26) {
+                    guard isCurrent, session.canSendInput else { return }
+                    editingSnippet = SavedCommand(name: "", command: session.commandDraft)
+                  }
+                  .buttonStyle(SidebarButtonStyle())
+                  .disabled(!workspace.commandLibrary.isLoaded || workspace.commandLibrary.isBusy)
+                }
+
+                IconButton(key: "terminal.history.title", symbol: "clock.arrow.circlepath") {
+                  showHistory.toggle()
+                }
+                .buttonStyle(SidebarButtonStyle(selected: showHistory))
+                .foregroundStyle(.secondary)
+                .disabled(!session.canSendInput || replacement != nil)
+                .accessibilityIdentifier("terminalCommandHistory")
+                .popover(isPresented: $showHistory, arrowEdge: .bottom) {
+                  SessionCommandHistoryPopover(session: session) { text in
+                    showHistory = false
+                    guard isCurrent, session.canSendInput, replacement == nil else { return }
+                    session.commandDraft = text
+                    inputFocused = true
                   }
                 }
-              }
-            } label: {
-              Image(systemName: "list.bullet.rectangle")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .frame(width: 26, height: 26)
-                .modifier(SidebarHighlight())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .tint(.secondary)
-            .fixedSize()
-            .disabled(!session.canSendInput)
-            .accessibilityLabel(preferences.text("commands.title"))
-            .help(preferences.text("commands.title"))
 
-            Button(action: submit) {
-              Image(systemName: "arrow.up")
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(
-                  canSubmit ? palette.onPrimaryButton : .secondary
+                Menu {
+                  if workspace.commandLibrary.commands.isEmpty {
+                    Text(verbatim: preferences.text("commands.empty"))
+                  } else {
+                    ForEach(workspace.commandLibrary.matching()) { item in
+                      Button {
+                        guard isCurrent, session.canSendInput else { return }
+                        workspace.chooseSnippet(item, for: session.id)
+                      } label: {
+                        Label {
+                          Text(
+                            verbatim: [item.category, item.name].compactMap { $0 }.joined(
+                              separator: " · "))
+                        } icon: {
+                          Image(
+                            systemName: item.isFavorite
+                              ? "star.fill"
+                              : (item.canInsert ? "arrow.turn.down.left" : "text.alignleft"))
+                        }
+                      }
+                    }
+                  }
+                } label: {
+                  Image(systemName: "list.bullet.rectangle")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .modifier(SidebarHighlight())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .tint(.secondary)
+                .fixedSize()
+                .disabled(!session.canSendInput)
+                .accessibilityLabel(preferences.text("commands.title"))
+                .help(preferences.text("commands.title"))
+
+                Button(action: submit) {
+                  Image(systemName: "arrow.up")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(
+                      canSubmit ? palette.onPrimaryButton : .secondary
+                    )
+                    .frame(width: 26, height: 26)
+                    .background(
+                      canSubmit ? palette.primaryButton : palette.raised,
+                      in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(preferences.text("terminal.commandInput.send"))
+                .help(
+                  preferences.text(
+                    session.connectionOptions.environmentBadge == .production
+                      ? "commands.confirmRun" : "terminal.commandInput.send")
                 )
-                .frame(width: 26, height: 26)
-                .background(
-                  canSubmit ? palette.primaryButton : palette.raised,
-                  in: Circle())
+                .disabled(!canSubmit)
+                .accessibilityIdentifier("terminalCommandSend")
+              }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(preferences.text("terminal.commandInput.send"))
-            .help(
-              preferences.text(
-                session.connectionOptions.environmentBadge == .production
-                  ? "commands.confirmRun" : "terminal.commandInput.send")
-            )
-            .disabled(!canSubmit)
-            .accessibilityIdentifier("terminalCommandSend")
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .background(pillFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+              RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(pillBorder, lineWidth: 1)
+            }
+            if invalidCommand {
+              Copy("terminal.commandInput.invalid")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 10)
+            }
           }
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 6)
-        .frame(maxWidth: .infinity, minHeight: 34)
-        .background(pillFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-          RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(pillBorder, lineWidth: 1)
-        }
-        if invalidCommand {
-          Copy("terminal.commandInput.invalid")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.leading, 10)
+          .environment(\.colorScheme, terminalScheme)
+          .font(.callout)
+          .controlSize(.small)
+          .padding(.horizontal, 14)
+          .padding(.top, 6)
+          .padding(.bottom, 10)
+          .background(terminalBackground)
         }
       }
-      .environment(\.colorScheme, terminalScheme)
-      .font(.callout)
-      .controlSize(.small)
-      .padding(.horizontal, 14)
-      .padding(.top, 6)
-      .padding(.bottom, 10)
-      .background(terminalBackground)
+      .onChange(of: expanded) { _, visible in
+        guard isCurrent else { return }
+        if visible {
+          inputFocused = true
+        } else {
+          showHistory = false
+          workspace.activateTerminal(tabID)
+        }
+      }
       .sheet(
         item: $session.pasteReview,
         onDismiss: {
@@ -328,6 +367,7 @@ struct TerminalWorkspace: View {
       }
       .sheet(item: $productionReview) { request in
         CommandExecutionSheet(request: request) {
+          session.recordSubmittedCommand(request.command.command)
           if session.commandDraft.utf8.elementsEqual(request.command.command.utf8) {
             session.commandDraft = ""
           }
@@ -353,6 +393,7 @@ struct TerminalWorkspace: View {
         guard !Task.isCancelled, workspace.draftRequest?.id == request.id, isCurrent else { return }
         workspace.draftRequest = nil
         guard session.canSendInput else { return }
+        session.commandBarOverride = true
         if session.commandDraft.isEmpty
           || session.commandDraft.utf8.elementsEqual(request.text.utf8)
         {
@@ -366,6 +407,7 @@ struct TerminalWorkspace: View {
       }
       .onChange(of: session.canSendInput) { _, canSend in
         if !canSend {
+          showHistory = false
           replacement = nil
           if workspace.draftRequest?.sessionID == session.id { workspace.draftRequest = nil }
           session.commandDraft = ""
@@ -394,9 +436,67 @@ struct TerminalWorkspace: View {
           target: session.target)
         return
       }
+      let submitted = session.commandDraft
       session.commandDraft = ""
       session.surface.view.scrollTo(row: .max)
       session.send(bytes)
+      session.recordSubmittedCommand(submitted)
+    }
+  }
+
+  private struct SessionCommandHistoryPopover: View {
+    @Environment(AppPreferences.self) private var preferences
+    let session: TerminalSession
+    let onSelect: (String) -> Void
+    @State private var query = ""
+
+    var body: some View {
+      let matches = session.commandHistory.filter {
+        query.isEmpty || $0.localizedCaseInsensitiveContains(query)
+      }
+      VStack(spacing: 8) {
+        HStack {
+          Copy("terminal.history.title").font(.headline)
+          Spacer()
+          Button(preferences.text("terminal.history.clear")) {
+            session.clearCommandHistory()
+            query = ""
+          }
+          .disabled(session.commandHistory.isEmpty)
+        }
+        TextField(preferences.text("terminal.history.search"), text: $query)
+          .textFieldStyle(.roundedBorder)
+          .autocorrectionDisabled()
+        if matches.isEmpty {
+          Copy(
+            session.commandHistory.isEmpty ? "terminal.history.empty" : "terminal.history.noMatch"
+          )
+          .foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+              ForEach(matches.indices, id: \.self) { index in
+                let text = matches[index]
+                Button {
+                  onSelect(text)
+                } label: {
+                  Text(verbatim: text)
+                    .font(.callout.monospaced())
+                    .lineLimit(2).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SidebarButtonStyle())
+              }
+            }
+          }
+        }
+        Copy("terminal.history.hint").font(.caption).foregroundStyle(.secondary)
+      }
+      .padding(12)
+      .frame(width: 380, height: 280)
     }
   }
 #endif
@@ -448,7 +548,6 @@ private struct TerminalPane: View {
   var compact = false
   var showsPaneHeader = false
   @State private var narrowPane = false
-  @State private var showsElapsedTime = false
 
   var body: some View {
     let palette = WorkspacePalette(scheme: scheme)
@@ -467,10 +566,13 @@ private struct TerminalPane: View {
       if showsPaneHeader { paneHeader }
 
       if tab.id == workspace.selection, let request = workspace.terminalFindRequest,
-        let terminal = workspace.terminalFindView
+        let session, let terminal = workspace.terminalFindView
       {
-        TerminalFindBar(terminal: terminal, request: request, close: workspace.dismissTerminalFind)
-          .background(palette.panel)
+        TerminalFindBar(
+          terminal: terminal, session: session, request: request,
+          close: workspace.dismissTerminalFind
+        )
+        .background(palette.panel)
         Divider()
       }
 
@@ -482,14 +584,16 @@ private struct TerminalPane: View {
           }
           HStack(spacing: narrowPane ? 4 : 8) {
             Circle()
-              .fill(session.isConnected ? Color.green : Color.orange)
+              .fill(session.isConnected ? Color.green : palette.warning)
               .frame(width: 6.5, height: 6.5)
               .accessibilityLabel(preferences.text(session.statusKey))
-              .accessibilityHidden(!narrowPane)
-            if !narrowPane {
+              .accessibilityIdentifier("connectionStatus")
+              .accessibilityHidden(!session.isConnected && !narrowPane)
+              .help(preferences.text(session.statusKey))
+            if !session.isConnected && !narrowPane {
               Copy(session.statusKey)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(session.isConnected ? Color.secondary : Color.orange)
+                .foregroundStyle(palette.warning)
                 .accessibilityIdentifier("connectionStatus")
             }
             if let envBadge {
@@ -510,38 +614,16 @@ private struct TerminalPane: View {
               .padding(.vertical, 1.5)
               .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
             }
-            Text(
-              verbatim: "\(session.target.username)@\(session.target.host):\(session.target.port)"
-            )
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(.primary)
-            .lineLimit(1).truncationMode(.middle)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
-            if !narrowPane, let remoteTitle = session.remoteTitle,
-              remoteTitle != session.target.title
-            {
-              Text(verbatim: remoteTitle)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            }
+            Text(verbatim: session.target.compactEndpoint)
+              .font(.system(size: 11, design: .monospaced))
+              .foregroundStyle(.primary)
+              .lineLimit(1).truncationMode(.middle)
+              .help(Text(verbatim: session.target.compactEndpoint))
             Spacer(minLength: 4)
             #if os(macOS)
-              if session.isConnected && !narrowPane {
-                if showsElapsedTime, let since = session.connectedAt {
-                  Label {
-                    Text(since, style: .timer).monospacedDigit()
-                  } icon: {
-                    Image(systemName: "clock")
-                  }
-                  .font(.caption).foregroundStyle(.secondary).fixedSize()
-                  .help(preferences.text("terminal.connectedDuration"))
-                  .accessibilityLabel(preferences.text("terminal.connectedDuration"))
-                  .accessibilityValue(Text(since, style: .timer))
-                }
+              if session.isConnected
+                && (session.health == .uncertain || session.health == .checking)
+              {
                 transportIndicator(session)
               }
               if !narrowPane && !session.connectionOptions.filesOnly
@@ -573,7 +655,7 @@ private struct TerminalPane: View {
               }
             #endif
             if !session.isConnectionTest && session.isConnected {
-              IconButton(key: "action.disconnect", symbol: "power", macSize: 26) {
+              IconButton(key: "action.disconnect", symbol: "bolt.slash", macSize: 26) {
                 guard workspace.session(for: tab.id)?.id == session.id, session.isConnected else {
                   return
                 }
@@ -616,24 +698,25 @@ private struct TerminalPane: View {
           .font(.callout).padding(8).background(palette.panel)
         } else if let issue = session?.reconnectIssue {
           Copy(issue).font(.callout).padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading).background(palette.panel)
         } else if let session, session.isConnected, !workspace.networkAvailable {
           SymbolLabel(key: "ssh.recovery.offline", symbol: "network.slash")
             .font(.callout).padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.10)).background(palette.panel)
+            .background(palette.warning.opacity(0.10)).background(palette.panel)
         }
       #endif
 
       if let key = session?.localErrorKey ?? session?.failure?.localizationKey {
         HStack(alignment: .top, spacing: 8) {
           Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(.orange)
+            .foregroundStyle(palette.warning)
           Copy(key).fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
           Spacer(minLength: 0)
         }
         .font(.callout).padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Color.orange.opacity(0.10)).background(palette.panel)
+        .background(palette.warning.opacity(0.10)).background(palette.panel)
         .accessibilityIdentifier("terminalError")
         Divider()
       }
@@ -657,6 +740,7 @@ private struct TerminalPane: View {
               }
               .buttonStyle(.bordered).disabled(session?.isConnected != true)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.canvas)
           } else if let session {
             NativeTerminalView(
               scheme: terminalScheme, accessibilityText: preferences.text("terminal.nativeCanvas"),
@@ -721,17 +805,27 @@ private struct TerminalPane: View {
           } else {
             ScrollView {
               VStack(spacing: 16) {
-                BrandIcon(size: geometry.size.height < 360 ? 36 : 54)
+                #if os(macOS)
+                  let recent =
+                    showsPaneHeader
+                    ? [] : (workspace.library?.matching(recentOnly: true) ?? []).prefix(4)
+                  let showGuide = recent.isEmpty
+                #else
+                  let showGuide = true
+                #endif
+                BrandIcon(size: !showGuide || geometry.size.height < 360 ? 36 : 54)
                 VStack(spacing: 6) {
                   Copy("app.displayName")
                     .font(compact ? .title3.weight(.bold) : .title2.weight(.bold))
                     .foregroundStyle(.primary)
-                  Copy("terminal.emptyDetail")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 340)
+                  if showGuide {
+                    Copy("terminal.emptyDetail")
+                      .font(.callout)
+                      .foregroundStyle(.secondary)
+                      .multilineTextAlignment(.center)
+                      .fixedSize(horizontal: false, vertical: true)
+                      .frame(maxWidth: 340)
+                  }
                 }
                 let buttons =
                   geometry.size.width < 440
@@ -784,7 +878,7 @@ private struct TerminalPane: View {
                   #endif
                 }
                 #if os(macOS)
-                  if !showsPaneHeader { welcomeConnections }
+                  if !showsPaneHeader { welcomeConnections(recent) }
                 #endif
               }
               .padding(.vertical, 20)
@@ -816,12 +910,10 @@ private struct TerminalPane: View {
         terminalScheme == .dark ? "terminalCanvas.dark" : "terminalCanvas.light")
     }
     .background(terminalBackground)
-    .onGeometryChange(for: Int.self) { geometry in
-      let width = geometry.size.width
-      return width < 460 ? 0 : (width < 640 ? 1 : 2)
-    } action: { level in
-      narrowPane = level == 0
-      showsElapsedTime = level == 2
+    .onGeometryChange(for: Bool.self) {
+      $0.size.width < 460
+    } action: { narrow in
+      narrowPane = narrow
     }
   }
 
@@ -837,7 +929,8 @@ private struct TerminalPane: View {
           case .checking:
             ProgressView().controlSize(.mini)
           case .uncertain:
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(
+              WorkspacePalette(scheme: scheme).warning)
           case .verified(let ms):
             Text(verbatim: "\(ms) ms").monospacedDigit()
               .foregroundStyle(.secondary)
@@ -880,7 +973,7 @@ private struct TerminalPane: View {
           Text(status, format: .number.grouping(.never))
         }
         .font(.caption.monospacedDigit())
-        .foregroundStyle(status == 0 ? Color.secondary : Color.orange)
+        .foregroundStyle(status == 0 ? Color.secondary : palette.warning)
       }
       Button {
         guard workspace.session(for: tab.id)?.id == session.id, !session.isActive else { return }
@@ -936,8 +1029,7 @@ private struct TerminalPane: View {
   }
 
   #if os(macOS)
-    @ViewBuilder private var welcomeConnections: some View {
-      let recent = (workspace.library?.matching(recentOnly: true) ?? []).prefix(4)
+    @ViewBuilder private func welcomeConnections(_ recent: ArraySlice<StoredHost>) -> some View {
       if recent.isEmpty {
         SSHConfigImportButton().buttonStyle(.link)
       } else {

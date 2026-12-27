@@ -77,13 +77,16 @@ public final class AppPreferences {
   }
   // Automatic layout changes never overwrite the user's panel choices.
   var focusMode = false
-  var hasWorkspaceSession = false
+  var commandBarPinned: Bool {
+    didSet { defaults.set(commandBarPinned, forKey: "layout.commandBarPinned") }
+  }
+  var filesOnlySession = false
   var compactWorkspace = false
   var compactHostRows: Bool {
     didSet { defaults.set(compactHostRows, forKey: "hosts.compactRows") }
   }
   private var preferredSidebar: Bool
-  private var preferredInspector: Bool?
+  private var preferredInspector: Bool
   private var preferredFiles: Bool?
 
   public var sidebarVisible: Bool {
@@ -95,7 +98,7 @@ public final class AppPreferences {
     }
   }
   public var inspectorVisible: Bool {
-    get { !focusMode && (preferredInspector ?? (hasWorkspaceSession && !compactWorkspace)) }
+    get { !focusMode && preferredInspector }
     set {
       focusMode = false
       preferredInspector = newValue
@@ -103,7 +106,7 @@ public final class AppPreferences {
     }
   }
   public var filesVisible: Bool {
-    get { !focusMode && (preferredFiles ?? hasWorkspaceSession) }
+    get { !focusMode && (preferredFiles ?? filesOnlySession) }
     set {
       focusMode = false
       preferredFiles = newValue
@@ -135,7 +138,8 @@ public final class AppPreferences {
 
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    compactHostRows = defaults.bool(forKey: "hosts.compactRows")
+    compactHostRows = defaults.object(forKey: "hosts.compactRows") as? Bool ?? true
+    commandBarPinned = defaults.bool(forKey: "layout.commandBarPinned")
     let interval = defaults.integer(forKey: "monitor.interval")
     monitorInterval = Self.monitorIntervals.contains(interval) ? interval : 5
     remoteBookmarks = RemoteBookmarkStore(defaults: defaults)
@@ -153,7 +157,7 @@ public final class AppPreferences {
     storedTerminalFontSize = Self.dimension(
       defaults.double(forKey: "terminal.fontSize"), fallback: 13, range: 10...24)
     preferredSidebar = defaults.object(forKey: "layout.sidebarVisible") as? Bool ?? true
-    preferredInspector = defaults.object(forKey: "layout.inspectorVisible") as? Bool
+    preferredInspector = defaults.bool(forKey: "layout.inspectorVisible")
     preferredFiles = defaults.object(forKey: "layout.filesVisible") as? Bool
     sidebarWidth = Self.dimension(
       defaults.double(forKey: "layout.sidebarWidth"), fallback: 228, range: 200...340)
@@ -195,7 +199,8 @@ public final class AppPreferences {
 
   public func resetLayout() {
     sidebarVisible = true
-    preferredInspector = nil
+    preferredInspector = false
+    commandBarPinned = false
     preferredFiles = nil
     defaults.removeObject(forKey: "layout.inspectorVisible")
     defaults.removeObject(forKey: "layout.filesVisible")

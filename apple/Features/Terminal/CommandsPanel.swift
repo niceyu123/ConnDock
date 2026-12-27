@@ -209,7 +209,7 @@ struct CommandsPanel: View {
           symbol: command.isFavorite ? "star.fill" : "star", macSize: 22
         ) {
           Task { await library.toggleFavorite(command.id) }
-        }.foregroundStyle(command.isFavorite ? Color.orange : Color.secondary)
+        }.foregroundStyle(command.isFavorite ? palette.warning : Color.secondary)
       #endif
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 5) {
@@ -385,7 +385,9 @@ struct CommandEditor: View {
           Copy("commands.requiresReview").font(.callout).foregroundStyle(.secondary)
         }
       #endif
-      if let error = library.errorKey { Copy(error).font(.caption).foregroundStyle(.orange) }
+      if let error = library.errorKey {
+        Copy(error).font(.caption).foregroundStyle(WorkspacePalette(scheme: scheme).warning)
+      }
       HStack {
         Button(preferences.text("action.cancel")) {
           if changed { confirmDiscard = true } else { dismiss() }
@@ -457,8 +459,10 @@ struct CommandExecutionSheet: View {
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                 .accessibilityLabel(Text(verbatim: name))
               if let value = values[name], !value.isEmpty, !CommandTemplate.accepts(value) {
-                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
-                  .accessibilityLabel(preferences.text("commands.valueHelp"))
+                Image(systemName: "exclamationmark.circle").foregroundStyle(
+                  WorkspacePalette(scheme: scheme).warning
+                )
+                .accessibilityLabel(preferences.text("commands.valueHelp"))
               }
             }
           }

@@ -56,6 +56,9 @@ struct AuditToken {
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+    // Opaque framework constants. Only their addresses are passed back to CF.
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
     fn CFRelease(value: CFRef);
     fn CFGetTypeID(value: CFRef) -> usize;
     fn CFStringGetTypeID() -> usize;
@@ -217,8 +220,7 @@ pub(super) fn verify_peer(
     }
     let app_bytes = app.as_os_str().as_bytes();
     // SAFETY: byte slices and CF objects stay alive through each synchronous call.
-    // The dictionary uses non-retaining callbacks; its sole key is a framework
-    // constant and its value is retained in `audit_data` for the entire lookup.
+    // Standard CFType callbacks retain and compare both the CFString key and CFData value.
     // No CF object crosses a thread boundary, and each Create/Copy is released.
     unsafe {
         let url = OwnedCF::new(CFURLCreateFromFileSystemRepresentation(
@@ -268,8 +270,8 @@ pub(super) fn verify_peer(
             keys.as_ptr(),
             values.as_ptr(),
             1,
-            ptr::null(),
-            ptr::null(),
+            &raw const kCFTypeDictionaryKeyCallBacks,
+            &raw const kCFTypeDictionaryValueCallBacks,
         ))?;
         let mut dynamic_code = ptr::null();
         status(SecCodeCopyGuestWithAttributes(

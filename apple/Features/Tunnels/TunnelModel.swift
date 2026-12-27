@@ -172,11 +172,14 @@ final class TunnelSessionModel {
 
   @ObservationIgnored private var connection: SshConnection?
   @ObservationIgnored private var handles: [UUID: LocalTunnel] = [:]
-  @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var starts: [UUID: Task<LocalTunnel, Error>] = [:]
+  @ObservationIgnored private var liveness: Task<Void, Never>?
 
   init(connection: SshConnection) { self.connection = connection }
 
   deinit {
+    liveness?.cancel()
+    for start in starts.values { start.cancel() }
     for handle in handles.values { handle.stop() }
   }
 
@@ -206,33 +209,53 @@ final class TunnelSessionModel {
     ruleErrors[id] = nil
   }
 
-  func start(_ rule: TunnelRule) async {
+  func start(_ rule: TunnelRule, workspace: WorkspaceState? = nil) async {
     guard isConnected, let connection else {
       errorKey = "remote.error.notConnected"
       return
     }
-    guard !isInUse(rule.id) else { return }
+    guard !Task.isCancelled, !isInUse(rule.id) else { return }
+    #if os(macOS)
+      if workspace?.usesTunnelPort(rule.localPort) == true {
+        ruleErrors[rule.id] = "tunnels.error.portInUse"
+        return
+      }
+    #endif
+    guard !usesPort(rule.localPort) else {
+      ruleErrors[rule.id] = "tunnels.error.portInUse"
+      return
+    }
     guard activeStates.count + startingIDs.count < Self.maxActivePerSession else {
       ruleErrors[rule.id] = "tunnels.error.limit"
       return
     }
-    let revision = generation
     startingPorts[rule.id] = rule.localPort
-    defer {
-      if revision == generation { startingPorts[rule.id] = nil }
-    }
     clearError(rule.id)
     errorKey = nil
-    do {
-      let handle: LocalTunnel
+    let task = Task {
+      try Task.checkCancellation()
       switch rule.mode {
       case .local:
-        handle = try await connection.startLocalForward(
+        return try await connection.startLocalForward(
           localPort: rule.localPort, remoteHost: rule.remoteHost, remotePort: rule.remotePort)
       case .socks5:
-        handle = try await connection.startSocks5Forward(localPort: rule.localPort)
+        return try await connection.startSocks5Forward(localPort: rule.localPort)
       }
-      guard isConnected, revision == generation else {
+    }
+    starts[rule.id] = task
+    defer {
+      if starts[rule.id] == task {
+        starts[rule.id] = nil
+        startingPorts[rule.id] = nil
+      }
+    }
+    do {
+      let handle = try await withTaskCancellationHandler {
+        try await task.value
+      } onCancel: {
+        task.cancel()
+      }
+      guard !Task.isCancelled, isConnected, starts[rule.id] == task else {
         handle.stop()
         return
       }
@@ -244,8 +267,9 @@ final class TunnelSessionModel {
       }
       handles[rule.id] = handle
       activeStates[rule.id] = state
+      monitorLiveness()
     } catch {
-      if revision == generation {
+      if !Task.isCancelled, starts[rule.id] == task {
         ruleErrors[rule.id] =
           remoteCode(error) == .alreadyExists
           ? "tunnels.error.portInUse" : remoteErrorKey(error)
@@ -255,12 +279,17 @@ final class TunnelSessionModel {
 
   func stop(_ ruleID: UUID) {
     clearError(ruleID)
+    starts.removeValue(forKey: ruleID)?.cancel()
+    startingPorts.removeValue(forKey: ruleID)
     handles.removeValue(forKey: ruleID)?.stop()
     activeStates.removeValue(forKey: ruleID)
+    if handles.isEmpty { stopMonitoring() }
   }
 
   func stopAll() {
-    generation += 1
+    stopMonitoring()
+    for task in starts.values { task.cancel() }
+    starts.removeAll()
     for handle in handles.values { handle.stop() }
     handles.removeAll()
     activeStates.removeAll()
@@ -268,20 +297,35 @@ final class TunnelSessionModel {
     ruleErrors.removeAll()
   }
 
-  func refreshStats() {
+  private func monitorLiveness() {
+    guard liveness == nil else { return }
+    liveness = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        guard let self, !Task.isCancelled else { return }
+        self.refreshStats(includeRates: false)
+      }
+    }
+  }
+
+  private func stopMonitoring() {
+    liveness?.cancel()
+    liveness = nil
+  }
+
+  func refreshStats(includeRates: Bool = true) {
     var stopped: [UUID] = []
     for (id, handle) in handles {
       let stats = handle.stats()
       if !stats.isActive {
         stopped.append(id)
-      } else {
+      } else if includeRates {
         activeStates[id] = ActiveTunnelState(
           boundPort: handle.boundPort(), stats: stats, previous: activeStates[id])
       }
     }
     for id in stopped {
-      handles.removeValue(forKey: id)?.stop()
-      activeStates.removeValue(forKey: id)
+      stop(id)
       ruleErrors[id] = "tunnels.error.stopped"
     }
   }

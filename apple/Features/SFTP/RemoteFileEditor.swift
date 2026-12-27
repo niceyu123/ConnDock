@@ -1,3 +1,4 @@
+import SSHCoreBridge
 import SwiftUI
 
 #if os(macOS)
@@ -8,7 +9,13 @@ struct RemoteEditRequest: Identifiable {
   let id = UUID()
   let name: String
   let remotePath: String
-  var previewOnly = false
+  let previewOnly: Bool
+
+  init(entry: RemoteFileEntry, remotePath: String, previewOnly: Bool) {
+    name = entry.name
+    self.remotePath = remotePath
+    self.previewOnly = previewOnly || entry.kind != .regular
+  }
 }
 
 enum RemoteFileEditError: Error {
@@ -344,6 +351,11 @@ struct RemoteFileEditorSheet: View {
       return scrollView
     }
 
+    static func clampedSelection(_ range: NSRange, length: Int) -> NSRange {
+      let start = min(max(0, range.location), length)
+      return NSRange(location: start, length: min(max(0, range.length), length - start))
+    }
+
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
       guard let textView = scrollView.documentView as? NSTextView else { return }
       context.coordinator.text = $text
@@ -355,7 +367,10 @@ struct RemoteFileEditorSheet: View {
       if !textView.string.utf8.elementsEqual(text.utf8) {
         let selection = textView.selectedRanges
         textView.string = text
-        textView.selectedRanges = selection
+        let length = (text as NSString).length
+        textView.selectedRanges = selection.map {
+          NSValue(range: Self.clampedSelection($0.rangeValue, length: length))
+        }
       }
     }
 

@@ -4,7 +4,7 @@ import SwiftData
 
 enum HostLibraryError: Error {
   case invalidHost, invalidGroup, duplicateGroup, conflict, notFound, busy, unavailable, credential,
-    jumpCredential
+    jumpCredential, jumpInUse
   var localizationKey: String {
     switch self {
     case .invalidHost: "storage.error.invalidHost"
@@ -15,6 +15,7 @@ enum HostLibraryError: Error {
     case .busy: "storage.error.busy"
     case .unavailable: "storage.error.unavailable"
     case .credential: "storage.error.credential"
+    case .jumpInUse: "storage.error.jumpInUse"
     case .jumpCredential: "ssh.error.jumpCredential"
     }
   }
@@ -22,6 +23,7 @@ enum HostLibraryError: Error {
 
 @MainActor @Observable
 final class HostLibrary {
+  private(set) var duplicateTitles = Set<String>()
   private(set) var hosts: [StoredHost] = []
   private(set) var groups: [StoredHostGroup] = []
   private(set) var hostTags: [UUID: [String]] = [:]
@@ -33,6 +35,8 @@ final class HostLibrary {
   @ObservationIgnored let context: ModelContext
   @ObservationIgnored private let vault: any CredentialStorage
   @ObservationIgnored let cleanupDefaults: UserDefaults
+  @ObservationIgnored private var pendingConnections: [UUID: Date] = [:]
+  @ObservationIgnored var onHostConfigurationChanged: (() -> Void)?
   @ObservationIgnored private let cleanupKey = "credentials.pendingDeletion.v1"
 
   init(
@@ -91,6 +95,12 @@ final class HostLibrary {
     }
     hosts = try context.fetch(FetchDescriptor<StoredHost>()).filter { $0.deletedAt == nil }
       .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    var seen = Set<String>()
+    duplicateTitles = Set(
+      hosts.compactMap { host in
+        let title = host.title.lowercased()
+        return seen.insert(title).inserted ? nil : title
+      })
     groups = try context.fetch(FetchDescriptor<StoredHostGroup>()).filter { $0.deletedAt == nil }
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }
@@ -112,7 +122,8 @@ final class HostLibrary {
   }
 
   func setTags(_ tags: [String], for id: UUID) throws {
-    let rows = try context.fetch(FetchDescriptor<StoredHostLabels>()).filter { $0.hostID == id }
+    let rows = try context.fetch(
+      FetchDescriptor<StoredHostLabels>(predicate: #Predicate { $0.hostID == id }))
     guard rows.count <= 1 else { throw HostLibraryError.unavailable }
     if let row = rows.first {
       row.labels = tags
@@ -129,7 +140,21 @@ final class HostLibrary {
     guard !isBusy else { throw HostLibraryError.busy }
     isBusy = true
   }
-  func endConfigurationOperation() { isBusy = false }
+  func endConfigurationOperation() {
+    isBusy = false
+    do { try flushConnections() } catch { refreshErrorKey = "storage.error.unavailable" }
+  }
+
+  func isJumpHost(_ id: UUID) -> Bool {
+    hosts.contains {
+      $0.id != id && $0.deletedAt == nil && connectionProfiles[$0.id]?.jumpHostID == id
+    }
+  }
+
+  private func clearAgentPreferences(_ id: UUID) {
+    cleanupDefaults.removeObject(forKey: "ssh.agent.directory.\(id.uuidString)")
+    cleanupDefaults.removeObject(forKey: "ssh.agent.socket.\(id.uuidString)")
+  }
 
   func host(_ id: UUID) -> StoredHost? { hosts.first { $0.id == id } }
   func tags(for id: UUID) -> [String] { hostTags[id] ?? [] }
@@ -168,7 +193,7 @@ final class HostLibrary {
   private func validate(_ draft: HostDraft) throws {
     guard HostDraft.validHostname(draft.hostname), draft.port > 0,
       HostDraft.validUsername(draft.username),
-      draft.displayName.count <= 256, draft.notes.count <= 4096
+      draft.notes.count <= 4096
     else { throw HostLibraryError.invalidHost }
     if let groupID = draft.groupID, !groups.contains(where: { $0.id == groupID }) {
       throw HostLibraryError.invalidGroup
@@ -179,17 +204,21 @@ final class HostLibrary {
     _ input: HostDraft, credential: SavedCredential? = nil,
     rememberCredential: Bool = false
   ) async throws -> StoredHost {
-    guard !isBusy else { throw HostLibraryError.busy }
-    isBusy = true
-    defer { isBusy = false }
+    try beginConfigurationOperation()
+    defer { endConfigurationOperation() }
+    try Task.checkCancellation()
     var draft = input
     draft.hostname = draft.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
     draft.username = draft.username.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard HostDraft.validLabel(draft.displayName, limit: 256) else {
+      throw HostLibraryError.invalidHost
+    }
     draft.displayName = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
     try validate(draft)
     if let options = draft.connectionOptions {
       try options.validate()
       if let jumpID = options.jumpHostID {
+        if let id = draft.id, isJumpHost(id) { throw HostLibraryError.jumpInUse }
         guard jumpID != draft.id, let jump = host(jumpID),
           connectionOptions(for: jump.id).jumpHostID == nil
         else {
@@ -204,6 +233,7 @@ final class HostLibrary {
     if let credential, credential.authMethod != draft.authMethod {
       throw HostLibraryError.credential
     }
+    let leavingAgent = existing?.authMethod == .agent && draft.authMethod != .agent
     let oldReference = existing?.credentialRef
     let identityUnchanged =
       existing.map {
@@ -215,7 +245,13 @@ final class HostLibrary {
     var createdReference: String?
     if rememberCredential, let credential {
       let reference = UUID().uuidString
-      do { try await vault.store(credential, reference: reference) } catch {
+      do {
+        try await vault.store(credential, reference: reference)
+        try Task.checkCancellation()
+      } catch {
+        // A vault can report failure after it has already written the new item.
+        await retire(reference)
+        if Task.isCancelled || error is CancellationError { throw CancellationError() }
         throw HostLibraryError.credential
       }
       newReference = reference
@@ -241,12 +277,15 @@ final class HostLibrary {
     do {
       if let options = draft.connectionOptions { try setConnectionOptions(options, for: row.id) }
       if let tags { try setTags(tags, for: row.id) }
+      try Task.checkCancellation()
       try commit()
     } catch {
       context.rollback()
       if let createdReference { await retire(createdReference) }
       throw error
     }
+    if leavingAgent { clearAgentPreferences(row.id) }
+    onHostConfigurationChanged?()
     if let oldReference, oldReference != newReference { await retire(oldReference) }
     return row
   }
@@ -280,8 +319,9 @@ final class HostLibrary {
   func deleteHost(_ id: UUID) async throws {
     guard !isBusy else { throw HostLibraryError.busy }
     guard let row = host(id) else { throw HostLibraryError.notFound }
+    guard !isJumpHost(id) else { throw HostLibraryError.jumpInUse }
     isBusy = true
-    defer { isBusy = false }
+    defer { endConfigurationOperation() }
     let reference = row.credentialRef
     row.deletedAt = Date()
     row.updatedAt = Date()
@@ -289,11 +329,17 @@ final class HostLibrary {
     row.credentialRef = nil
     do {
       try setTags([], for: row.id)
+      for options in try context.fetch(FetchDescriptor<StoredHostConnectionOptions>())
+      where options.hostID == id {
+        context.delete(options)
+      }
       try commit()
     } catch {
       context.rollback()
       throw error
     }
+    clearAgentPreferences(id)
+    onHostConfigurationChanged?()
     if let reference { await retire(reference) }
   }
 
@@ -320,14 +366,30 @@ final class HostLibrary {
   }
 
   func markConnected(_ id: UUID) throws {
-    guard let row = host(id) else { return }
-    row.lastConnectedAt = Date()
-    try commit()
+    pendingConnections[id] = Date()
+    if !isBusy { try flushConnections() }
+  }
+
+  private func flushConnections() throws {
+    guard !pendingConnections.isEmpty else { return }
+    for (id, date) in pendingConnections {
+      guard let row = host(id), row.deletedAt == nil else { continue }
+      row.lastConnectedAt = date
+    }
+    do {
+      if context.hasChanges { try context.save() }
+      pendingConnections.removeAll()
+    } catch {
+      context.rollback()
+      try? reload()
+      throw HostLibraryError.unavailable
+    }
   }
 
   private func groupName(_ name: String, excluding id: UUID? = nil) throws -> String {
+    guard HostDraft.validLabel(name, limit: 64) else { throw HostLibraryError.invalidGroup }
     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !name.isEmpty, name.count <= 64 else { throw HostLibraryError.invalidGroup }
+    guard !name.isEmpty else { throw HostLibraryError.invalidGroup }
     guard
       !groups.contains(where: {
         $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
@@ -370,25 +432,29 @@ final class HostLibrary {
     try commit()
   }
 
+  private var pendingDeletions: Set<String> {
+    get { Set(cleanupDefaults.stringArray(forKey: cleanupKey) ?? []) }
+    set {
+      cleanupDefaults.set(Array(newValue), forKey: cleanupKey)
+      cleanupPending = !newValue.isEmpty
+    }
+  }
+
   func retire(_ reference: String) async {
-    var pending = Set(cleanupDefaults.stringArray(forKey: cleanupKey) ?? [])
-    pending.insert(reference)
-    cleanupDefaults.set(Array(pending), forKey: cleanupKey)
+    pendingDeletions.insert(reference)
     do {
       try await vault.delete(reference: reference)
-      pending.remove(reference)
-      cleanupDefaults.set(Array(pending), forKey: cleanupKey)
-    } catch {}
-    cleanupPending = !pending.isEmpty
+      // Other retirements can start while this deletion is suspended.
+      pendingDeletions.remove(reference)
+    } catch { cleanupPending = !pendingDeletions.isEmpty }
   }
 
   func retryCredentialCleanup() async {
     guard !isBusy else { return }
     isBusy = true
-    defer { isBusy = false }
-    let pending = cleanupDefaults.stringArray(forKey: cleanupKey) ?? []
-    let referenced = Set(hosts.compactMap(\.credentialRef))
-    for reference in pending where !referenced.contains(reference) { await retire(reference) }
+    defer { endConfigurationOperation() }
+    pendingDeletions.subtract(hosts.compactMap(\.credentialRef))
+    for reference in pendingDeletions { await retire(reference) }
   }
 
   /// Stage new Keychain items first, then commit all local metadata together.
@@ -403,19 +469,22 @@ final class HostLibrary {
     do {
       var report = ConfigurationImportReport()
       var mapping: [UUID: UUID] = [:]
+      let sourceByID = Dictionary(
+        uniqueKeysWithValues: snapshot.hosts.map { ($0.id, $0.configuration) })
+      var endpoints: [BackupHostConfiguration.Endpoint: UUID] = [:]
+      var routes: [UUID: (auth: HostAuthMethod, jump: UUID?)] = [:]
+      for host in hosts {
+        let key = BackupHostConfiguration.Endpoint(
+          host.hostname, port: host.port, username: host.username)
+        if endpoints[key] == nil { endpoints[key] = host.id }
+        routes[host.id] = (host.authMethod, connectionOptions(for: host.id).jumpHostID)
+      }
       var newHosts: [(ConfigurationSnapshot.Host, StoredHost)] = []
       for item in snapshot.hosts {
         let value = item.configuration
         // Endpoint identity is deliberately independent of aliases and credentials.
-        let duplicate =
-          hosts.first {
-            value.matchesEndpoint($0.hostname, port: $0.port, username: $0.username)
-          }
-          ?? newHosts.first {
-            value.matchesEndpoint($0.1.hostname, port: $0.1.port, username: $0.1.username)
-          }?.1
-        if let duplicate {
-          mapping[item.id] = duplicate.id
+        if let duplicate = endpoints[value.endpoint] {
+          mapping[item.id] = duplicate
           report.skippedHosts += 1
         } else {
           let row = StoredHost(
@@ -424,39 +493,34 @@ final class HostLibrary {
             notes: value.notes, favorite: value.favorite)
           row.sortIndex = value.sortIndex
           mapping[item.id] = row.id
+          endpoints[value.endpoint] = row.id
+          routes[row.id] = (row.authMethod, value.connectionOptions?.jumpHostID)
           newHosts.append((item, row))
         }
       }
       for (item, _) in newHosts {
         if let jumpID = item.configuration.connectionOptions?.jumpHostID {
-          guard let mappedID = mapping[jumpID] else { throw ConfigurationArchiveError.route }
-          if let localJump = host(mappedID) {
-            let sourceJump = snapshot.hosts.first { $0.id == jumpID }!
-            guard connectionOptions(for: mappedID).jumpHostID == nil,
-              localJump.authMethod == sourceJump.configuration.authMethod
-            else { throw ConfigurationArchiveError.route }
-          }
-          // A duplicate endpoint inside the backup must not turn a direct jump into a chain.
-          if let newJump = newHosts.first(where: { $0.1.id == mappedID }),
-            newJump.0.configuration.connectionOptions?.jumpHostID != nil
-              || newJump.1.authMethod
-                != snapshot.hosts.first(where: { $0.id == jumpID })?.configuration.authMethod
-          {
-            throw ConfigurationArchiveError.route
-          }
+          // Neither local nor intra-archive duplicates may introduce an extra hop.
+          guard let mappedID = mapping[jumpID], let route = routes[mappedID],
+            route.jump == nil, route.auth == sourceByID[jumpID]?.authMethod
+          else { throw ConfigurationArchiveError.route }
         }
       }
       var groupMapping: [UUID: UUID] = [:]
       var newGroups: [StoredHostGroup] = []
+      let locale = Locale.current
+      var byName = Dictionary(
+        groups.map { ($0.name.folding(options: .caseInsensitive, locale: locale), $0) },
+        uniquingKeysWith: { first, _ in first })
       for item in snapshot.groups {
-        if let existing = (groups + newGroups).first(where: {
-          $0.name.localizedCaseInsensitiveCompare(item.configuration.name) == .orderedSame
-        }) {
+        let key = item.configuration.name.folding(options: .caseInsensitive, locale: locale)
+        if let existing = byName[key] {
           groupMapping[item.id] = existing.id
         } else {
           let row = StoredHostGroup(name: item.configuration.name)
           row.sortIndex = item.configuration.sortIndex
           groupMapping[item.id] = row.id
+          byName[key] = row
           newGroups.append(row)
         }
       }
@@ -481,8 +545,13 @@ final class HostLibrary {
         var options = item.configuration.connectionOptions ?? HostConnectionOptions()
         options.jumpHostID = options.jumpHostID.flatMap { mapping[$0] }
         guard options.jumpHostID != row.id else { throw ConfigurationArchiveError.route }
-        try setConnectionOptions(options, for: row.id)
-        try setTags(HostTags.normalized(item.configuration.tags ?? []), for: row.id)
+        // Imported rows have fresh IDs. No existing option or label row can belong to them.
+        try options.validate()
+        if options.isAdvanced {
+          context.insert(try StoredHostConnectionOptions(hostID: row.id, value: options))
+        }
+        let tags = try HostTags.normalized(item.configuration.tags ?? [])
+        if !tags.isEmpty { context.insert(StoredHostLabels(hostID: row.id, labels: tags)) }
       }
       try commit()
       report.importedHosts = newHosts.count

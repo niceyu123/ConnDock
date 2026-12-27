@@ -296,16 +296,6 @@ pub fn connect_advanced(
     allow_interactive: bool,
     jump: Option<Arc<SshConnection>>,
 ) -> Result<Arc<SshConnection>, SshError> {
-    let mut options = core::ConnectionOptions::new(request.host, request.port, request.username);
-    options.trusted_fingerprint = request.trusted_fingerprint;
-    options.size = core::TerminalSize::new(request.columns, request.rows)?;
-    options.timeout = Duration::from_secs(request.timeout_seconds.into());
-    options.mode = if transport_only {
-        core::SessionMode::Transport
-    } else {
-        core::SessionMode::Terminal
-    };
-    options.allow_interactive = allow_interactive;
     let auth = match authentication {
         AuthenticationRequest::KeyboardInteractive => core::Authentication::KeyboardInteractive,
         AuthenticationRequest::Agent {
@@ -326,6 +316,16 @@ pub fn connect_advanced(
             passphrase: passphrase.map(Zeroizing::new),
         },
     };
+    let mut options = core::ConnectionOptions::new(request.host, request.port, request.username);
+    options.trusted_fingerprint = request.trusted_fingerprint;
+    options.size = core::TerminalSize::new(request.columns, request.rows)?;
+    options.timeout = Duration::from_secs(request.timeout_seconds.into());
+    options.mode = if transport_only {
+        core::SessionMode::Transport
+    } else {
+        core::SessionMode::Terminal
+    };
+    options.allow_interactive = allow_interactive;
     let session = match jump {
         Some(parent) => core::SshSession::start_via(options, auth, parent.inner.clone())?,
         None => core::SshSession::start(options, auth)?,

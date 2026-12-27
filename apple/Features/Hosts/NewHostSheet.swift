@@ -26,6 +26,7 @@ struct NewHostSheet: View {
   @State private var saveConfiguration = true
   @State private var rememberCredential: Bool
   @State private var isSaving = false
+  @State private var keyImportTask: Task<Void, Never>?
   @State private var showKeyImporter = false
   @State private var errorKey: String?
   @State private var showAdvancedOptions = false
@@ -103,7 +104,7 @@ struct NewHostSheet: View {
     _notes = State(initialValue: host?.notes ?? "")
     _saveConfiguration = State(initialValue: persistenceAvailable && (host != nil || target == nil))
     _rememberCredential = State(
-      initialValue: host == nil || requireCredential || host?.credentialRef != nil)
+      initialValue: Self.defaultRememberCredential(for: host))
     if let connectionOptions {
       _showAdvancedOptions = State(initialValue: connectionOptions.hasAdvancedConnectionSettings)
       _filesOnly = State(initialValue: connectionOptions.filesOnly)
@@ -115,6 +116,26 @@ struct NewHostSheet: View {
     }
   }
 
+  static func defaultRememberCredential(for host: StoredHost?) -> Bool {
+    host == nil || host?.credentialRef != nil
+  }
+
+  private var normalizedPort: String { port.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var socketPath: String { agentSocket.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var fingerprint: String {
+    agentFingerprint.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  private var usedAsJump: Bool {
+    guard let savedID else { return false }
+    return workspace.library?.isJumpHost(savedID) == true
+  }
+  private var validJump: Bool {
+    guard let jumpHostID else { return true }
+    guard !usedAsJump, jumpHostID != savedID, let library = workspace.library else { return false }
+    return library.host(jumpHostID) != nil
+      && library.connectionOptions(for: jumpHostID).jumpHostID == nil
+  }
+
   private var normalizedHost: String {
     hostname.replacingOccurrences(of: "。", with: ".")
       .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -124,8 +145,9 @@ struct NewHostSheet: View {
     // Only offer a fill action for an empty new configuration. Never replace an existing identity.
     private var pastedEndpoint: QuickConnectSpec? {
       guard savedID == nil, !testOnly, normalizedUsername.isEmpty,
-        port.isEmpty || port == "22", password.isEmpty, privateKey.isEmpty, passphrase.isEmpty,
-        agentSocket.isEmpty,
+        normalizedPort.isEmpty || normalizedPort == "22", password.isEmpty, privateKey.isEmpty,
+        passphrase.isEmpty,
+        socketPath.isEmpty,
         let spec = QuickConnectSpec.parse(normalizedHost),
         !spec.username.contains(":"), !spec.isJumpServerFormat
       else { return nil }
@@ -138,7 +160,8 @@ struct NewHostSheet: View {
   }
 
   private var draft: HostDraft? {
-    guard let port = UInt16(port), port > 0,
+    guard keyImportTask == nil, validJump, HostDraft.validLabel(displayName, limit: 256),
+      let port = UInt16(normalizedPort), port > 0,
       HostDraft.validHostname(normalizedHost), HostDraft.validUsername(normalizedUsername)
     else { return nil }
     var value = HostDraft(
@@ -155,7 +178,7 @@ struct NewHostSheet: View {
     value.connectionOptions = HostConnectionOptions(
       filesOnly: filesOnly, jumpHostID: jumpHostID,
       allowInteractive: allowInteractive || authentication == .keyboardInteractive,
-      agentFingerprint: authentication == .agent ? agentFingerprint : nil,
+      agentFingerprint: authentication == .agent ? fingerprint : nil,
       bastionMode: bastionMode, environmentBadge: environmentBadge)
     return value
   }
@@ -180,8 +203,8 @@ struct NewHostSheet: View {
     if authentication == .keyboardInteractive { return .keyboardInteractive }
     if authentication == .agent {
       #if os(macOS)
-        guard agentSocket.hasPrefix("/"), !agentFingerprint.isEmpty else { return nil }
-        return .agent(socketPath: agentSocket, fingerprint: agentFingerprint)
+        guard socketPath.hasPrefix("/"), !fingerprint.isEmpty else { return nil }
+        return .agent(socketPath: socketPath, fingerprint: fingerprint)
       #else
         return nil
       #endif
@@ -195,6 +218,9 @@ struct NewHostSheet: View {
         Section {
           TextField(preferences.text("host.name"), text: $displayName).accessibilityIdentifier(
             "connectionName")
+          if !HostDraft.validLabel(displayName, limit: 256) {
+            fieldWarning("storage.error.invalidHost")
+          }
           TextField(preferences.text("host.address"), text: $hostname).autocorrectionDisabled()
             .onChange(of: hostname) { _, value in
               if value.contains("。") {
@@ -224,7 +250,7 @@ struct NewHostSheet: View {
           }
           TextField(preferences.text("host.port"), text: $port).accessibilityIdentifier(
             "connectionPort")
-          if (UInt16(port) ?? 0) == 0 {
+          if (UInt16(normalizedPort) ?? 0) == 0 {
             fieldWarning("host.invalidPort")
           }
           TextField(preferences.text("host.username"), text: $username).autocorrectionDisabled()
@@ -297,8 +323,8 @@ struct NewHostSheet: View {
               } catch { errorKey = "storage.error.unavailable" }
             }
             if agentDirectory != nil { Copy("host.agentAuthorized").font(.caption) }
-            if !agentSocket.isEmpty {
-              Text(verbatim: AgentSocketAccess.setupCommands(socketPath: agentSocket))
+            if !socketPath.isEmpty {
+              Text(verbatim: AgentSocketAccess.setupCommands(socketPath: socketPath))
                 .font(.caption.monospaced()).textSelection(.enabled)
               Copy("host.agentSetupNotice").font(.caption).foregroundStyle(.secondary)
             }
@@ -354,7 +380,7 @@ struct NewHostSheet: View {
             Picker(preferences.text("host.jump"), selection: $jumpHostID) {
               Copy("host.direct").tag(UUID?.none)
               ForEach(
-                (workspace.library?.hosts ?? []).filter {
+                (usedAsJump ? [] : workspace.library?.hosts ?? []).filter {
                   $0.id != savedID
                     && workspace.library?.connectionOptions(for: $0.id).jumpHostID == nil
                 }
@@ -362,7 +388,14 @@ struct NewHostSheet: View {
                 Text(verbatim: host.title).tag(Optional(host.id))
               }
             }.accessibilityIdentifier("connectionJumpHost")
-            Copy("host.jumpNotice").font(.caption).foregroundStyle(.secondary)
+              .disabled(usedAsJump && jumpHostID == nil)
+            if usedAsJump {
+              Copy("storage.error.jumpInUse").font(.caption).foregroundStyle(.secondary)
+            } else if !validJump {
+              fieldWarning("storage.error.invalidHost")
+            } else {
+              Copy("host.jumpNotice").font(.caption).foregroundStyle(.secondary)
+            }
           }
         }
         Section {
@@ -470,7 +503,7 @@ struct NewHostSheet: View {
           }
         }
       #endif
-      .fileImporter(isPresented: $showKeyImporter, allowedContentTypes: [.item]) { result in
+      .fileImporter(isPresented: $showKeyImporter, allowedContentTypes: [.data]) { result in
         importKey(result)
       }
       .fileImporter(isPresented: $showAgentDirectoryImporter, allowedContentTypes: [.folder]) {
@@ -505,6 +538,8 @@ struct NewHostSheet: View {
       .frame(minWidth: 520, idealWidth: 560, minHeight: 440, idealHeight: 650)
     #endif
     .onDisappear {
+      keyImportTask?.cancel()
+      keyImportTask = nil
       cancelInlineTest()
       password = ""
       privateKey = ""
@@ -811,7 +846,7 @@ struct NewHostSheet: View {
     defer { isSaving = false }
     do {
       let agentBookmark = try (authentication == .agent ? agentDirectory : nil).map { directory in
-        try AgentSocketAccess(directory: directory, socketPath: agentSocket).bookmark()
+        try AgentSocketAccess(directory: directory, socketPath: socketPath).bookmark()
       }
       var credential = enteredCredential
       if connect && credential == nil, canReuseCredential, let savedID,
@@ -837,7 +872,7 @@ struct NewHostSheet: View {
           draft, credential: enteredCredential,
           rememberCredential: rememberCredential && self.authentication.needsCredential)
         hostID = saved.id
-        if self.authentication == .agent { library.setAgentSocket(agentSocket, for: saved.id) }
+        if self.authentication == .agent { library.setAgentSocket(socketPath, for: saved.id) }
         if self.authentication == .agent, let agentBookmark {
           library.storeAgentAuthorization(agentBookmark, for: saved.id)
         }
@@ -890,7 +925,7 @@ struct NewHostSheet: View {
       .trimmingCharacters(in: .whitespacesAndNewlines)
     guard !user.isEmpty, !assetAccount.isEmpty, !assetHost.isEmpty else { return }
     username = "\(user)@\(assetAccount)@\(assetHost)"
-    if port.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || port == "22" {
+    if normalizedPort.isEmpty || normalizedPort == "22" {
       port = "2222"
     }
     if displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -901,29 +936,46 @@ struct NewHostSheet: View {
   }
 
   private func importKey(_ result: Result<URL, Error>) {
-    do {
-      let url = try result.get()
-      let scoped = url.startAccessingSecurityScopedResource()
-      defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-      let handle = try FileHandle(forReadingFrom: url)
-      defer { try? handle.close() }
-      let data = try handle.read(upToCount: 128 * 1024 + 1) ?? Data()
-      let supportedHeaders = [
-        "-----BEGIN OPENSSH PRIVATE KEY-----",
-        "-----BEGIN RSA PRIVATE KEY-----",
-        "-----BEGIN EC PRIVATE KEY-----",
-        "-----BEGIN PRIVATE KEY-----",
-      ]
-      guard data.count <= 128 * 1024, let content = String(data: data, encoding: .utf8),
-        supportedHeaders.contains(where: { content.contains($0) })
-      else {
-        errorKey = "ssh.error.invalidPrivateKey"
-        return
-      }
-      privateKey = content
-      keyName = url.lastPathComponent
-      errorKey = nil
-    } catch { errorKey = "ssh.error.keyImport" }
+    guard case .success(let url) = result else { return }
+    keyImportTask?.cancel()
+    keyImportTask = Task {
+      defer { if !Task.isCancelled { keyImportTask = nil } }
+      do {
+        let content = try await Task.detached(priority: .userInitiated) {
+          try Self.readKey(url)
+        }.value
+        guard !Task.isCancelled, authentication == .ed25519 else { return }
+        guard let content else {
+          errorKey = "ssh.error.invalidPrivateKey"
+          return
+        }
+        privateKey = content
+        keyName = url.lastPathComponent
+        errorKey = nil
+      } catch { if !Task.isCancelled { errorKey = "ssh.error.keyImport" } }
+    }
+  }
+
+  nonisolated private static func readKey(_ url: URL) throws -> String? {
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+      return nil
+    }
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    var data = try handle.read(upToCount: 128 * 1024 + 1) ?? Data()
+    defer { data.resetBytes(in: data.indices) }
+    let supportedHeaders = [
+      "-----BEGIN OPENSSH PRIVATE KEY-----",
+      "-----BEGIN RSA PRIVATE KEY-----",
+      "-----BEGIN EC PRIVATE KEY-----",
+      "-----BEGIN PRIVATE KEY-----",
+    ]
+    guard data.count <= 128 * 1024, let content = String(data: data, encoding: .utf8),
+      supportedHeaders.contains(where: { content.contains($0) })
+    else { return nil }
+    return content
   }
 }
 

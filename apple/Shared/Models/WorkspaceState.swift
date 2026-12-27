@@ -57,6 +57,22 @@ public final class WorkspaceState {
   }
   public var showNewHost = false
   public var showQuickConnect = false
+  var presentingEditor: Bool {
+    showNewHost || showQuickConnect || showGroupEditor || showSSHConfigImport
+  }
+
+  var hasActiveModal: Bool {
+    if presentingEditor || trustPrompt != nil || authenticationPrompt != nil
+      || operationErrorKey != nil
+    {
+      return true
+    }
+    #if os(macOS)
+      return pendingSessionEnd != nil || selectedSession?.pasteReview != nil
+    #else
+      return false
+    #endif
+  }
   public var showSSHConfigImport = false
   public var searchFocused = false
   public var search = ""
@@ -146,6 +162,9 @@ public final class WorkspaceState {
   @ObservationIgnored private var nextOrdinal = 1
 
   public init(trustDefaults: UserDefaults? = nil) {
+    #if os(macOS)
+      _ = TransferCache.startup
+    #endif
     let isolated =
       ProcessInfo.processInfo.environment["CONNDOCK_UI_TESTING"] == "1"
       ? UserDefaults(suiteName: "ConnDock.UITesting") : nil
@@ -288,17 +307,16 @@ public final class WorkspaceState {
         let restore: () -> Void = { [weak self, weak view] in
           guard let self, let view, self.selection == id,
             self.tabs.contains(where: { $0.id == id }),
-            !self.showNewHost, !self.showQuickConnect, !self.showGroupEditor,
-            self.trustPrompt == nil,
-            self.authenticationPrompt == nil,
+            !self.hasActiveModal, self.terminalFindRequest == nil,
+            view.window?.attachedSheet == nil,
             self.sessions[id]?.focusSurface?.view === view
           else { return }
           view.window?.makeFirstResponder(view)
         }
         // SwiftUI may reparent a native surface after its layout task runs.
         // Keep the guarded request until the actual window attachment occurs.
-        (view as? FocusedTerminalView)?.onWindowAttachment = restore
-        restore()
+        (view as? FocusedTerminalView)?.onWindowAttachment = view.window == nil ? restore : nil
+        if view.window != nil { restore() }
       } else if sessions[id] == nil {
         NSApp.keyWindow?.makeFirstResponder(nil)
       }
@@ -330,6 +348,7 @@ public final class WorkspaceState {
       let endpoint: String
       let closesTab: Bool
       let transfers: Int
+      let unsavedDownloads: Set<UUID>
       let forwards: Int
     }
     var pendingSessionEnd: SessionEndRequest?
@@ -337,7 +356,13 @@ public final class WorkspaceState {
     func confirmEnd(_ request: SessionEndRequest) {
       guard let session = sessions[request.tabID], session.id == request.sessionID else { return }
       if request.closesTab {
-        closeTab(request.tabID)
+        let remaining = session.files?.unsavedDownloadIDs ?? []
+        guard remaining.isSubset(of: request.unsavedDownloads) else {
+          pendingSessionEnd = nil
+          requestSessionEnd(request.tabID)
+          return
+        }
+        removeTab(request.tabID)
       } else if session.state == .connected {
         removeTrustPrompt(for: session.id)
         session.disconnect()
@@ -348,14 +373,18 @@ public final class WorkspaceState {
   func requestSessionEnd(_ id: UUID, closesTab: Bool = true) {
     #if os(macOS)
       guard pendingSessionEnd == nil else { return }
-      if let session = sessions[id], session.state == .connected, !session.isConnectionTest {
+      let unsaved = sessions[id]?.files?.unsavedDownloadIDs ?? []
+      if let session = sessions[id], !session.isConnectionTest,
+        session.state == .connected || (closesTab && !unsaved.isEmpty)
+      {
         let target = session.target
         let forwards =
           (session.tunnels?.activeCount ?? 0) + (session.tunnels?.startingIDs.count ?? 0)
         pendingSessionEnd = SessionEndRequest(
           tabID: id, sessionID: session.id,
           endpoint: "\(target.username)@\(target.host):\(target.port)", closesTab: closesTab,
-          transfers: session.files?.transfers.filter(\.inProgress).count ?? 0, forwards: forwards)
+          transfers: session.files?.transfers.filter(\.inProgress).count ?? 0,
+          unsavedDownloads: closesTab ? unsaved : [], forwards: forwards)
         return
       }
     #endif
@@ -363,6 +392,16 @@ public final class WorkspaceState {
   }
 
   public func closeTab(_ id: UUID) {
+    #if os(macOS)
+      if sessions[id]?.files?.unsavedDownloadIDs.isEmpty == false {
+        requestSessionEnd(id)
+        return
+      }
+    #endif
+    removeTab(id)
+  }
+
+  private func removeTab(_ id: UUID) {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
     let companion = terminalSplits.first(where: { $0.contains(id) })?.companion(of: id)
     terminalSplits.removeAll { $0.contains(id) }
@@ -415,7 +454,11 @@ public final class WorkspaceState {
       return
     }
     if let current = sessions[selection] {
-      if current.isActive { addTerminal() } else { current.close() }
+      if current.isActive || current.files?.unsavedDownloadIDs.isEmpty == false {
+        addTerminal()
+      } else {
+        current.close()
+      }
     }
     let id = selection
     #if os(macOS)
@@ -560,8 +603,20 @@ public final class WorkspaceState {
 
     private func canRetry(_ session: TerminalSession) -> Bool {
       !Task.isCancelled && session.autoReconnect && selectedSession === session && !isBackgrounded
-        && openingHostID == nil && !showNewHost && !showQuickConnect && !showGroupEditor
-        && trustPrompt == nil && authenticationPrompt == nil
+        && openingHostID == nil && !hasActiveModal
+    }
+
+    var acceptsWorkspaceCommands: Bool { workspaceIsActive && !hasActiveModal }
+
+    var commandBarSession: TerminalSession? {
+      guard let session = selectedSession, session.isActive, !session.isConnectionTest,
+        !session.connectionOptions.filesOnly
+      else { return nil }
+      return session
+    }
+
+    func resetCommandBarOverrides() {
+      for session in sessions.values { session.commandBarOverride = nil }
     }
 
     private var workspaceIsActive: Bool {
@@ -640,7 +695,7 @@ public final class WorkspaceState {
   #endif
 
   func requestReconnect() {
-    guard openingHostID == nil, !isBackgrounded, !showNewHost,
+    guard openingHostID == nil, !isBackgrounded, !hasActiveModal,
       selectedSession?.isActive != true
     else { return }
     #if os(macOS)
@@ -658,7 +713,8 @@ public final class WorkspaceState {
       Task {
         guard selection == tab else { return }
         await connectSavedHost(
-          hostID, testOnly: session.isConnectionTest, replacingSessionID: session.id)
+          hostID, newTab: session.files?.unsavedDownloadIDs.isEmpty == false,
+          testOnly: session.isConnectionTest, replacingSessionID: session.id)
       }
       return
     }

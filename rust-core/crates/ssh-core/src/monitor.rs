@@ -6,12 +6,13 @@ use std::time::Instant;
 use tokio::sync::{Mutex, watch};
 
 // No host, path, interface, or command supplied by a caller is interpolated.
+// Limit /proc/net/dev at source too: two headings, loopback and 1024 interfaces.
 const COLLECT_COMMAND: &str = r#"LC_ALL=C; export LC_ALL
 if [ "$(uname -s)" != Linux ]; then exit 72; fi
 printf '__CONNDOCK_SYSTEM__\n'; uname -sr || exit 73
 printf '__CONNDOCK_STAT__\n'; cat /proc/stat || exit 73
 printf '__CONNDOCK_MEMORY__\n'; cat /proc/meminfo || exit 73
-printf '__CONNDOCK_NETWORK__\n'; cat /proc/net/dev || exit 73
+printf '__CONNDOCK_NETWORK__\n'; head -n 1027 /proc/net/dev || exit 73
 printf '__CONNDOCK_UPTIME__\n'; cat /proc/uptime || exit 73
 printf '__CONNDOCK_LOAD__\n'; cat /proc/loadavg 2>/dev/null
 printf '__CONNDOCK_DISK__\n'; df -Pk / || exit 73
@@ -69,6 +70,7 @@ pub struct LinuxMetrics {
 pub struct LinuxMonitor {
     context: RemoteContext,
     cancelled: watch::Sender<bool>,
+    sampling: Arc<Mutex<()>>,
     previous: Arc<Mutex<Option<(Instant, LinuxSample)>>>,
 }
 impl crate::SshSession {
@@ -77,6 +79,7 @@ impl crate::SshSession {
         Ok(LinuxMonitor {
             context: self.remote_context()?,
             cancelled,
+            sampling: Arc::new(Mutex::new(())),
             previous: Arc::new(Mutex::new(None)),
         })
     }
@@ -92,7 +95,7 @@ impl LinuxMonitor {
                 monitor.context.cancelled.clone(),
                 monitor.cancelled.subscribe(),
                 async {
-                    let mut previous = monitor.previous.lock().await;
+                    let _single_flight = monitor.sampling.lock().await;
                     let mut lease = monitor.context.open_channel().await?;
                     let channel = lease.channel.as_mut().ok_or(RemoteError::ConnectionLost)?;
                     channel
@@ -132,6 +135,7 @@ impl LinuxMonitor {
                         None => return Err(RemoteError::ConnectionLost),
                     }
                     let current = parse_output(&output)?;
+                    let mut previous = monitor.previous.lock().await;
                     let now = Instant::now();
                     let metrics =
                         current.metrics(previous.as_ref().map(|(time, sample)| {
@@ -301,31 +305,33 @@ pub fn parse_linux_sample(input: &str) -> Result<LinuxSample, RemoteError> {
             .checked_mul(1024)
             .ok_or(RemoteError::MalformedData)
     };
-    let (disk_total, disk_used, disk_available) =
-        (bytes(disk[1])?, bytes(disk[2])?, bytes(disk[3])?);
-    let disk_percent = number(
-        disk[4]
-            .strip_suffix('%')
-            .ok_or(RemoteError::MalformedData)?,
-    )? as f64;
-    if disk_total == 0
-        || disk_used > disk_total
-        || disk_available > disk_total
-        || disk_percent > 100.0
-    {
+    let (disk_total, disk_used) = (bytes(disk[1])?, bytes(disk[2])?);
+    // df may report negative available blocks when reserved space is in use.
+    let disk_available = if let Some(deficit) = disk[3].strip_prefix('-') {
+        number(deficit)?;
+        0
+    } else {
+        bytes(disk[3])?
+    };
+    let disk_percent = disk[4]
+        .strip_suffix('%')
+        .ok_or(RemoteError::MalformedData)?
+        .parse::<i64>()
+        .map_err(|_| RemoteError::MalformedData)?
+        .clamp(0, 100) as f64;
+    if disk_total == 0 || disk_used > disk_total || disk_available > disk_total {
         return Err(RemoteError::MalformedData);
     }
     let mut interfaces = BTreeMap::new();
     for line in sections[3].lines() {
+        if interfaces.len() >= 1024 {
+            break;
+        }
         let Some((name, data)) = line.split_once(':') else {
             continue;
         };
         let name = name.trim();
-        if name.is_empty()
-            || name.len() > 128
-            || name.chars().any(char::is_control)
-            || interfaces.len() >= 1024
-        {
+        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
             return Err(RemoteError::MalformedData);
         }
         let fields = data.split_whitespace().collect::<Vec<_>>();
@@ -449,6 +455,27 @@ impl LinuxSample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_many_interfaces_and_overfull_disk() {
+        let extra: String = (0..1100)
+            .map(|n| format!("veth{n}: 1 0 0 0 0 0 0 0 2 0 0 0 0 0 0 0\n"))
+            .collect();
+        let text = fixture("100 10 20 400 10 2 3 5", 1, 2)
+            .replace("__CONNDOCK_UPTIME__", &(extra + "__CONNDOCK_UPTIME__"))
+            .replace("550 43%", "-10 104%");
+        let sample = parse_linux_sample(&text).unwrap();
+        assert_eq!(sample.interfaces.len(), 1024);
+        assert!(sample.interfaces.contains_key("eth0"));
+        assert_eq!(sample.disk_percent, 100.0);
+        assert_eq!(sample.disk_available, 0);
+        assert_eq!(
+            parse_linux_sample(&text.replace("104%", "-1%"))
+                .unwrap()
+                .disk_percent,
+            0.0
+        );
+    }
 
     fn fixture(cpu: &str, rx: u64, tx: u64) -> String {
         format!(

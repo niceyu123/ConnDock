@@ -26,11 +26,12 @@ struct ConfigurationSnapshot: Codable, Sendable {
     guard hostIDs.count == hosts.count, groupIDs.count == groups.count else {
       throw ConfigurationArchiveError.invalid
     }
+    let hostsByID = Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, $0) })
     for group in groups {
       let name = group.configuration.name
-      guard !name.isEmpty, name.count <= 64,
+      guard !name.isEmpty,
         name == name.trimmingCharacters(in: .whitespacesAndNewlines),
-        !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        HostDraft.validLabel(name, limit: 64)
       else { throw ConfigurationArchiveError.invalid }
     }
     for host in hosts {
@@ -54,7 +55,7 @@ struct ConfigurationSnapshot: Codable, Sendable {
         }
       }
       if let jumpID = value.connectionOptions?.jumpHostID {
-        guard jumpID != host.id, let jump = hosts.first(where: { $0.id == jumpID }),
+        guard jumpID != host.id, let jump = hostsByID[jumpID],
           jump.configuration.connectionOptions?.jumpHostID == nil
         else { throw ConfigurationArchiveError.route }
       }
@@ -63,8 +64,9 @@ struct ConfigurationSnapshot: Codable, Sendable {
 
   func encoded() throws -> Data {
     try validate()
-    let result = try JSONEncoder().encode(self)
+    var result = try JSONEncoder().encode(self)
     guard result.count <= ConfigurationArchiveCryptor.maximumPlaintextBytes else {
+      result.resetBytes(in: result.indices)
       throw ConfigurationArchiveError.limit
     }
     return result
@@ -132,10 +134,19 @@ struct BackupHostConfiguration: Codable, Equatable, Sendable {
   var tags: [String]? = nil
   var connectionOptions: HostConnectionOptions? = nil
 
-  func matchesEndpoint(_ host: String, port: Int, username: String) -> Bool {
-    self.port == port && self.username == username
-      && hostname.caseInsensitiveCompare(host) == .orderedSame
+  struct Endpoint: Hashable, Sendable {
+    let host: String
+    let port: Int
+    let username: String
+
+    init(_ hostname: String, port: Int, username: String) {
+      host = hostname.folding(options: .caseInsensitive, locale: nil)
+      self.port = port
+      self.username = username
+    }
   }
+
+  var endpoint: Endpoint { Endpoint(hostname, port: port, username: username) }
 
   @MainActor init(_ host: StoredHost) {
     displayName = host.displayName
@@ -150,12 +161,8 @@ struct BackupHostConfiguration: Codable, Equatable, Sendable {
   }
 
   func validate() throws {
-    guard !hostname.isEmpty, hostname.utf8.count <= 253,
-      !hostname.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "@" }),
-      !hostname.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-      (1...65535).contains(port), !username.isEmpty, username.utf8.count <= 256,
-      !username.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-      displayName.count <= 256, notes.count <= 4096
+    guard HostDraft.validHostname(hostname), HostDraft.validUsername(username),
+      (1...65535).contains(port), HostDraft.validLabel(displayName, limit: 256), notes.count <= 4096
     else { throw ConfigurationArchiveError.invalid }
     if let tags { _ = try HostTags.normalized(tags) }
     try connectionOptions?.validate()

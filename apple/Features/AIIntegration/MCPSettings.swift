@@ -64,7 +64,7 @@
           ForEach(service.audit.prefix(30)) { entry in
             VStack(alignment: .leading, spacing: 4) {
               HStack {
-                Copy(entry.tool.titleKey)
+                Copy(entry.tool?.titleKey ?? "mcp.error.UNKNOWN_TOOL")
                 Spacer()
                 Text(entry.time, format: .dateTime.hour().minute().second())
               }
@@ -117,7 +117,7 @@
     @State private var invalid = false
     private var grant: MCPHostGrant? {
       let grant = service.policy.grants[host.id.uuidString]
-      return grant?.identity == MCPHostGrant.identity(host) ? grant : nil
+      return grant?.identity == MCPHostGrant.identity(host, library: service.library) ? grant : nil
     }
     var body: some View {
       DisclosureGroup(isExpanded: $expanded) {
@@ -127,7 +127,7 @@
             isOn: Binding(
               get: { grant?.tools.contains(tool) == true },
               set: { enabled in
-                var updated = grant ?? MCPHostGrant(host: host)
+                var updated = grant ?? MCPHostGrant(host: host, library: service.library)
                 if enabled { updated.tools.insert(tool) } else { updated.tools.remove(tool) }
                 service.setGrant(updated.tools.isEmpty ? nil : updated, for: host.id)
               })
@@ -157,7 +157,7 @@
             return
           }
           invalid = false
-          var updated = grant ?? MCPHostGrant(host: host)
+          var updated = grant ?? MCPHostGrant(host: host, library: service.library)
           updated.roots = Array(Set(rootValues)).sorted()
           updated.services = Array(Set(serviceValues)).sorted()
           service.setGrant(updated, for: host.id)
@@ -176,7 +176,8 @@
           ).foregroundStyle(.secondary)
         }
       }
-      .onAppear {
+      .onChange(of: grant, initial: true) { _, grant in
+        invalid = false
         roots = grant?.roots.joined(separator: "\n") ?? ""
         services = grant?.services.joined(separator: "\n") ?? ""
       }

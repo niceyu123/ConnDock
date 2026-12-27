@@ -44,7 +44,7 @@ struct HostSidebar: View {
     let palette = WorkspacePalette(scheme: scheme)
     Group {
       #if os(macOS)
-        desktopSidebar(search: $workspace.search, palette: palette)
+        desktopSidebar(search: $workspace.search)
       #else
         mobileSidebar(search: $workspace.search, palette: palette)
       #endif
@@ -79,45 +79,10 @@ struct HostSidebar: View {
   }
 
   #if os(macOS)
-    private func desktopSidebar(search: Binding<String>, palette: WorkspacePalette) -> some View {
-      VStack(spacing: 0) {
-        VStack(spacing: 6) {
-          HStack(spacing: 5) {
-            Button {
-              workspace.showNewHost = true
-            } label: {
-              HStack(spacing: 7) {
-                Image(systemName: "plus")
-                  .font(.system(size: 12, weight: .semibold))
-                Copy("action.newHost")
-                  .font(.system(size: 12.5, weight: .medium))
-                Spacer(minLength: 0)
-              }
-              .foregroundStyle(.primary)
-              .padding(.horizontal, 10)
-              .frame(maxWidth: .infinity, minHeight: 31, maxHeight: 31)
-              .background(palette.raised, in: RoundedRectangle(cornerRadius: 7))
-            }
-            .buttonStyle(SidebarButtonStyle())
-            .accessibilityIdentifier("sidebarQuickNewHost")
-
-            Menu {
-              SidebarCreationActions(showShortcut: true)
-            } label: {
-              Image(systemName: "folder.badge.plus")
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 31, height: 31)
-                .modifier(SidebarHighlight())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel(preferences.text("hosts.sidebarAdd"))
-            .help(preferences.text("hosts.sidebarAdd"))
-            .accessibilityIdentifier("sidebarCreateMenu")
-          }
-
+    private func desktopSidebar(search: Binding<String>) -> some View {
+      @Bindable var workspace = workspace
+      return VStack(spacing: 0) {
+        HStack(spacing: 4) {
           HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
               .font(.system(size: 11.5))
@@ -154,72 +119,68 @@ struct HostSidebar: View {
               }
               .buttonStyle(.plain)
               .accessibilityLabel(preferences.text("hosts.clearSearch"))
-            } else {
-              ShortcutHint(keys: "⌘K")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
             }
+            Menu {
+              Picker(preferences.text("hosts.listOptions"), selection: $workspace.hostFilter) {
+                ForEach(HostFilter.allCases) { filter in
+                  Label(preferences.text(filter.key), systemImage: filter.symbol).tag(filter)
+                }
+              }.pickerStyle(.inline)
+              Divider()
+              Picker(
+                preferences.text("host.environment"),
+                selection: Binding(
+                  get: { workspace.hostEnvironmentFilter },
+                  set: { workspace.hostEnvironmentFilter = $0 }
+                )
+              ) {
+                Copy("hosts.allEnvironments").tag(HostEnvironmentBadge?.none)
+                ForEach(HostEnvironmentBadge.allCases) { badge in
+                  Copy(badge.titleKey).tag(Optional(badge))
+                }
+              }.pickerStyle(.inline)
+              Divider()
+              Toggle(
+                preferences.text("hosts.compactRows"),
+                isOn: Binding(
+                  get: { preferences.compactHostRows }, set: { preferences.compactHostRows = $0 }
+                ))
+            } label: {
+              Image(
+                systemName: workspace.hostEnvironmentFilter == nil && workspace.hostFilter == .all
+                  ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
+              )
+              .foregroundStyle(
+                workspace.hostEnvironmentFilter?.tintColor(in: scheme) ?? Color.secondary
+              )
+              .frame(width: 26, height: 26)
+              .modifier(SidebarHighlight())
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help(preferences.text("hosts.listOptions"))
+            .accessibilityLabel(preferences.text("hosts.listOptions"))
           }
           .modifier(WorkspaceSearchField(focused: searchFocused))
+          Menu {
+            SidebarCreationActions(showShortcut: true)
+          } label: {
+            Image(systemName: "plus")
+              .font(.system(size: 12.5, weight: .medium))
+              .foregroundStyle(.secondary)
+              .frame(width: 31, height: 31)
+              .modifier(SidebarHighlight())
+          }
+          .menuStyle(.borderlessButton)
+          .menuIndicator(.hidden)
+          .fixedSize()
+          .accessibilityLabel(preferences.text("hosts.sidebarAdd"))
+          .help(preferences.text("hosts.sidebarAdd"))
+          .accessibilityIdentifier("sidebarCreateMenu")
         }
+
         .padding(.horizontal, 10)
         .padding(.top, 2)
         .padding(.bottom, 8)
-
-        HStack(spacing: 4) {
-          ForEach(HostFilter.allCases) { filter in
-            let active = workspace.hostFilter == filter
-            Button {
-              workspace.hostFilter = filter
-            } label: {
-              Image(systemName: filter.symbol)
-                .font(.system(size: 12, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? palette.accentForeground : Color.secondary)
-                .frame(maxWidth: .infinity, minHeight: 26)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(SidebarButtonStyle(selected: active))
-            .accessibilityLabel(preferences.text(filter.key))
-            .accessibilityAddTraits(active ? .isSelected : [])
-            .accessibilityIdentifier("hosts.filter.\(filter.rawValue)")
-            .help(preferences.text(filter.key))
-          }
-          Menu {
-            Picker(
-              preferences.text("host.environment"),
-              selection: Binding(
-                get: { workspace.hostEnvironmentFilter },
-                set: { workspace.hostEnvironmentFilter = $0 }
-              )
-            ) {
-              Copy("hosts.allEnvironments").tag(HostEnvironmentBadge?.none)
-              ForEach(HostEnvironmentBadge.allCases) { badge in
-                Copy(badge.titleKey).tag(Optional(badge))
-              }
-            }.pickerStyle(.inline)
-            Divider()
-            Toggle(
-              preferences.text("hosts.compactRows"),
-              isOn: Binding(
-                get: { preferences.compactHostRows }, set: { preferences.compactHostRows = $0 }
-              ))
-          } label: {
-            Image(
-              systemName: workspace.hostEnvironmentFilter == nil
-                ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
-            )
-            .foregroundStyle(
-              workspace.hostEnvironmentFilter?.tintColor(in: scheme) ?? Color.secondary
-            )
-            .frame(width: 26, height: 26)
-            .modifier(SidebarHighlight())
-          }
-          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-          .help(preferences.text("hosts.listOptions"))
-          .accessibilityLabel(preferences.text("hosts.listOptions"))
-        }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 6)
 
         SavedHostList(requestGroupDeletion: { deletingGroupID = $0 })
           .frame(maxHeight: .infinity)
@@ -240,18 +201,6 @@ struct HostSidebar: View {
           .accessibilityIdentifier("openSettings")
 
           Spacer(minLength: 0)
-          Button {
-            workspace.showQuickConnect = true
-          } label: {
-            HStack(spacing: 4) {
-              Image(systemName: "bolt.horizontal")
-              Text(verbatim: "⌘P").font(.caption.monospaced())
-            }
-            .padding(.horizontal, 6)
-            .frame(height: 28)
-          }
-          .accessibilityLabel(preferences.text("quickConnect.title"))
-          .help(preferences.text("quickConnect.title"))
         }
         .font(.system(size: 13, weight: .medium))
         .foregroundStyle(.secondary)

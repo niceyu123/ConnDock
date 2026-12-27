@@ -1,11 +1,14 @@
 use russh::keys::PublicKeyOrCertificate;
 use russh::{ChannelMsg, client, keys};
 use std::net::Shutdown;
+use std::pin::Pin;
 use std::sync::{
     Arc, Mutex, MutexGuard, OnceLock, Weak,
     atomic::{AtomicBool, Ordering},
 };
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
@@ -70,7 +73,7 @@ pub enum EndReason {
     Failure,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SessionEvent {
     State(ConnectionState),
     HostKey {
@@ -89,6 +92,31 @@ pub enum SessionEvent {
         error: Option<ErrorCode>,
         exit_status: Option<u32>,
     },
+}
+
+impl std::fmt::Debug for SessionEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::State(state) => f.debug_tuple("State").field(state).finish(),
+            Self::HostKey { .. } => f.write_str("HostKey(..)"),
+            Self::Output(bytes) => write!(f, "Output({} bytes)", bytes.len()),
+            Self::AuthenticationChallenge { id, prompts, .. } => f
+                .debug_struct("AuthenticationChallenge")
+                .field("id", id)
+                .field("prompt_count", &prompts.len())
+                .finish(),
+            Self::Ended {
+                reason,
+                error,
+                exit_status,
+            } => f
+                .debug_struct("Ended")
+                .field("reason", reason)
+                .field("error", error)
+                .field("exit_status", exit_status)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,12 +327,12 @@ struct PendingAuthentication {
 }
 impl Control {
     fn close_socket(&self) {
+        self.cancelled.send_replace(true);
         if let Some(socket) = lock(&self.socket).take() {
             let _ = socket.shutdown(Shutdown::Both);
         }
     }
     fn cancel(&self) {
-        self.cancelled.send_replace(true);
         self.close_socket();
         lock(&self.auth_reply).take();
     }
@@ -390,7 +418,13 @@ impl SshSession {
             if !cfg!(target_os = "macos")
                 || !socket_path.starts_with('/')
                 || socket_path.len() > 1024
-                || socket_path.contains('\0')
+                || socket_path.split('/').any(|part| part == "..")
+                || socket_path.chars().any(|c| {
+                    c.is_control()
+                        || matches!(c,
+                    '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' |
+                    '\u{2060}'..='\u{206f}' | '\u{feff}')
+                })
             {
                 return Err(ErrorCode::InvalidConfiguration);
             }
@@ -556,7 +590,15 @@ impl SshSession {
     }
 }
 
+// Only Handler owns the sender. Dropping it also wakes waiters if russh
+// exits without invoking disconnected (including a failed connection task).
+async fn wait_transport_end(mut disconnected: watch::Receiver<bool>) -> ErrorCode {
+    let _ = disconnected.wait_for(|ended| *ended).await;
+    ErrorCode::ConnectionLost
+}
+
 pub(crate) struct Handler {
+    disconnected: watch::Sender<bool>,
     control: Arc<Control>,
     events: EventSender,
     trusted: Option<String>,
@@ -570,6 +612,17 @@ impl Drop for TrustWaitGuard {
 }
 impl client::Handler for Handler {
     type Error = ErrorCode;
+    async fn disconnected(
+        &mut self,
+        reason: client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        self.disconnected.send_replace(true);
+        match reason {
+            client::DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            client::DisconnectReason::Error(error) => Err(error),
+        }
+    }
+
     async fn check_server_key(
         &mut self,
         received: &PublicKeyOrCertificate,
@@ -650,7 +703,6 @@ async fn worker(
         result
     };
     control.connected.store(false, Ordering::Release);
-    control.cancelled.send_replace(true);
     lock(&control.client).take();
     control.close_socket();
     lock(&control.pending_fingerprint).take();
@@ -683,6 +735,49 @@ async fn run(
     mut size: watch::Receiver<TerminalSize>,
     jump: Option<Arc<SshSession>>,
 ) -> Result<(EndReason, Option<u32>), ErrorCode> {
+    enum PreparedAuth {
+        Password(Zeroizing<String>),
+        SecretKey(crate::remote::AbortOnDrop<Result<keys::PrivateKey, ErrorCode>>),
+        KeyboardInteractive,
+        Agent {
+            socket_path: String,
+            fingerprint: String,
+        },
+    }
+
+    // Overlap CPU-intensive private key decryption (e.g. bcrypt-pbkdf) with
+    // DNS lookup, TCP connect, and SSH key exchange.
+    let prepared_auth = match auth {
+        Authentication::Password(password) => PreparedAuth::Password(password),
+        Authentication::Ed25519 {
+            private_key,
+            passphrase,
+        } => {
+            static DECRYPT_SLOTS: Semaphore = Semaphore::const_new(4);
+            let mut cancelled = control.cancelled.subscribe();
+            PreparedAuth::SecretKey(crate::remote::AbortOnDrop(tokio::spawn(async move {
+                let permit = decrypt_permit(&DECRYPT_SLOTS, &mut cancelled).await?;
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    if *cancelled.borrow() {
+                        return Err(ErrorCode::NotConnected);
+                    }
+                    keys::decode_secret_key(&private_key, passphrase.as_ref().map(|p| p.as_str()))
+                        .map_err(|_| ErrorCode::InvalidPrivateKey)
+                })
+                .await
+                .map_err(|_| ErrorCode::Internal)?
+            })))
+        }
+        Authentication::KeyboardInteractive => PreparedAuth::KeyboardInteractive,
+        Authentication::Agent {
+            socket_path,
+            fingerprint,
+        } => PreparedAuth::Agent {
+            socket_path,
+            fingerprint,
+        },
+    };
     events
         .send(SessionEvent::State(ConnectionState::Connecting))
         .await
@@ -691,22 +786,25 @@ async fn run(
         let context = parent
             .remote_context()
             .map_err(|_| ErrorCode::NotConnected)?;
-        Box::new(
-            timed(options.timeout, async {
-                context
-                    .handle
-                    .channel_open_direct_tcpip(
-                        options.host.clone(),
-                        options.port.into(),
-                        "127.0.0.1",
-                        0,
-                    )
-                    .await
-                    .map(|channel| channel.into_stream())
-                    .map_err(|_| ErrorCode::ConnectionFailed)
-            })
-            .await?,
-        )
+        let mut lease = timed(options.timeout, async {
+            let permit = context
+                .slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| ErrorCode::NotConnected)?;
+            context
+                .open_direct_tcpip(options.host.clone(), options.port, 0, permit)
+                .await
+                .map_err(|_| ErrorCode::ConnectionFailed)
+        })
+        .await?;
+        let channel = lease.channel.take().ok_or(ErrorCode::ConnectionFailed)?;
+        Box::new(JumpStream::new(
+            channel.into_stream(),
+            control.cancelled.subscribe(),
+            lease,
+        ))
     } else {
         let tcp = timed(
             options.timeout,
@@ -730,7 +828,9 @@ async fn run(
         preferred: fast_preferred_algorithms(),
         ..Default::default()
     };
+    let (disconnected, ended) = watch::channel(false);
     let handler = Handler {
+        disconnected,
         control: control.clone(),
         events: events.clone(),
         trusted: options.trusted_fingerprint.clone(),
@@ -751,29 +851,19 @@ async fn run(
         .await
         .map_err(|_| ErrorCode::Internal)?;
     let result = timed(options.timeout, async {
-        match auth {
-            Authentication::Password(password) => handle
+        match prepared_auth {
+            PreparedAuth::Password(password) => handle
                 .authenticate_password(&options.username, password.as_str())
                 .await
                 .map_err(|_| ErrorCode::ConnectionLost),
-            Authentication::Ed25519 {
-                private_key,
-                passphrase,
-            } => {
-                let key =
-                    keys::decode_secret_key(&private_key, passphrase.as_ref().map(|p| p.as_str()))
-                        .map_err(|_| ErrorCode::InvalidPrivateKey)?;
+            PreparedAuth::SecretKey(mut decode_task) => {
+                let key = (&mut decode_task.0)
+                    .await
+                    .map_err(|_| ErrorCode::Internal)??;
                 let hash = match key.algorithm() {
                     keys::Algorithm::Ed25519 | keys::Algorithm::Ecdsa { .. } => None,
                     keys::Algorithm::Rsa { .. } => {
-                        let negotiated = handle
-                            .best_supported_rsa_hash()
-                            .await
-                            .ok()
-                            .flatten()
-                            .flatten()
-                            .unwrap_or(keys::HashAlg::Sha512);
-                        Some(negotiated)
+                        Some(rsa_hash(handle.best_supported_rsa_hash().await)?)
                     }
                     _ => return Err(ErrorCode::UnsupportedPrivateKey),
                 };
@@ -785,13 +875,13 @@ async fn run(
                     .await
                     .map_err(|_| ErrorCode::ConnectionLost)
             }
-            Authentication::KeyboardInteractive => Ok(client::AuthResult::Failure {
+            PreparedAuth::KeyboardInteractive => Ok(client::AuthResult::Failure {
                 remaining_methods: russh::MethodSet::from(
                     &[russh::MethodKind::KeyboardInteractive][..],
                 ),
                 partial_success: true,
             }),
-            Authentication::Agent {
+            PreparedAuth::Agent {
                 socket_path,
                 fingerprint,
             } => {
@@ -821,10 +911,8 @@ async fn run(
             .await
             .map_err(|_| ErrorCode::Internal)?;
         // Retain the authenticated handle and its owned jump until disconnected.
-        while !handle.is_closed() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        return Err(ErrorCode::ConnectionLost);
+        // worker selects control.cancelled concurrently, even with a full event queue.
+        return Err(wait_transport_end(ended).await);
     }
     let mut channel = timed(options.timeout, async {
         handle
@@ -875,39 +963,46 @@ async fn run(
         options.timeout,
         control.input_gate.clone(),
     );
-    tokio::pin!(writing);
-    let mut writer_done = false;
-    let mut operation_error = None;
-    let mut exit_status = None;
-    let mut channel_closed = false;
-    let mut exit_signal = false;
-    loop {
-        tokio::select! {
-            incoming = reader.wait() => match incoming {
-                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+    // Backpressure suspends only this reader. Keep polling the writer even
+    // while a full bounded queue prevents forwarding the next output packet.
+    let reading = async {
+        let mut exit_status = None;
+        let mut channel_closed = false;
+        let mut exit_signal = false;
+        while let Some(incoming) = reader.wait().await {
+            match incoming {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
                     for chunk in data.chunks(MAX_OUTPUT_BYTES) {
-                        events.send(SessionEvent::Output(chunk.to_vec())).await.map_err(|_| ErrorCode::Internal)?;
+                        events
+                            .send(SessionEvent::Output(chunk.to_vec()))
+                            .await
+                            .map_err(|_| ErrorCode::Internal)?;
                     }
                 }
-                Some(ChannelMsg::ExitStatus { exit_status: code }) => exit_status = Some(code),
-                Some(ChannelMsg::ExitSignal { .. }) => exit_signal = true,
-                Some(ChannelMsg::Close) => {
+                ChannelMsg::ExitStatus { exit_status: code } => exit_status = Some(code),
+                ChannelMsg::ExitSignal { .. } => exit_signal = true,
+                ChannelMsg::Close => {
                     channel_closed = true;
                     control.connected.store(false, Ordering::Release);
                 }
-                None => {
-                    if channel_closed && !exit_signal { return Ok((EndReason::Remote, exit_status)); }
-                    return Err(operation_error.unwrap_or(ErrorCode::ConnectionLost));
-                }
                 _ => {}
-            },
-            // The writer is a separate polled future so a blocked SSH send window
-            // never prevents us from draining output and processing WINDOW_ADJUST.
-            result = &mut writing, if !writer_done && !handle.is_closed() && !channel_closed => {
-                writer_done = true;
-                operation_error = Some(result.err().unwrap_or(ErrorCode::ConnectionLost));
-                control.connected.store(false, Ordering::Release);
-                control.close_socket();
+            }
+        }
+        if channel_closed && !exit_signal {
+            Ok((EndReason::Remote, exit_status))
+        } else {
+            Err(ErrorCode::ConnectionLost)
+        }
+    };
+    tokio::pin!(reading);
+    tokio::select! {
+        result = &mut reading => result,
+        result = writing => {
+            if handle.is_closed() || !control.connected.load(Ordering::Acquire) {
+                // Preserve queued data and the peer's final exit status.
+                reading.await
+            } else {
+                Err(result.err().unwrap_or(ErrorCode::ConnectionLost))
             }
         }
     }
@@ -941,6 +1036,95 @@ async fn write_input(
 
 trait SshStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> SshStream for T {}
+
+async fn decrypt_permit<'a>(
+    slots: &'a Semaphore,
+    cancelled: &mut watch::Receiver<bool>,
+) -> Result<tokio::sync::SemaphorePermit<'a>, ErrorCode> {
+    tokio::select! {
+        biased;
+        _ = cancelled.wait_for(|v| *v) => Err(ErrorCode::NotConnected),
+        permit = slots.acquire() => permit.map_err(|_| ErrorCode::Internal),
+    }
+}
+
+fn rsa_hash(
+    negotiated: Result<Option<Option<keys::HashAlg>>, russh::Error>,
+) -> Result<keys::HashAlg, ErrorCode> {
+    match negotiated {
+        Ok(Some(Some(hash))) => Ok(hash),
+        // An explicit legacy-only ssh-rsa offer must not enable SHA-1.
+        Ok(Some(None)) => Err(ErrorCode::UnsupportedPrivateKey),
+        Ok(None) => Ok(keys::HashAlg::Sha512),
+        Err(_) => Err(ErrorCode::ConnectionLost),
+    }
+}
+
+// russh may split the stream. Each direction must register its own waker.
+type CancelWait = Option<Pin<Box<dyn Future<Output = ()> + Send>>>;
+fn cancel_wait(mut signal: watch::Receiver<bool>) -> CancelWait {
+    Some(Box::pin(async move {
+        let _ = signal.wait_for(|v| *v).await;
+    }))
+}
+fn check_stream(wait: &mut CancelWait, cx: &mut Context<'_>) -> std::io::Result<()> {
+    if let Some(future) = wait
+        && future.as_mut().poll(cx).is_pending()
+    {
+        return Ok(());
+    }
+    *wait = None;
+    Err(std::io::ErrorKind::ConnectionAborted.into())
+}
+
+struct JumpStream<S> {
+    inner: S,
+    read_cancel: CancelWait,
+    write_cancel: CancelWait,
+    _lease: crate::remote::RemoteChannel,
+}
+impl<S> JumpStream<S> {
+    fn new(
+        inner: S,
+        cancelled: watch::Receiver<bool>,
+        lease: crate::remote::RemoteChannel,
+    ) -> Self {
+        Self {
+            inner,
+            read_cancel: cancel_wait(cancelled.clone()),
+            write_cancel: cancel_wait(cancelled),
+            _lease: lease,
+        }
+    }
+}
+impl<S: AsyncRead + Unpin> AsyncRead for JumpStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        check_stream(&mut self.read_cancel, cx)?;
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+impl<S: AsyncWrite + Unpin> AsyncWrite for JumpStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        check_stream(&mut self.write_cancel, cx)?;
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        check_stream(&mut self.write_cancel, cx)?;
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        check_stream(&mut self.write_cancel, cx)?;
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 async fn authenticate_agent(
     handle: &mut client::Handle<Handler>,
@@ -981,14 +1165,17 @@ async fn authenticate_agent(
             })
             .ok_or(ErrorCode::AuthenticationFailed)?;
         let hash = if matches!(selected.algorithm(), keys::Algorithm::Rsa { .. }) {
-            Some(keys::HashAlg::Sha512)
+            Some(rsa_hash(handle.best_supported_rsa_hash().await)?)
         } else {
             None
         };
         handle
             .authenticate_publickey_with(username, selected, hash, &mut agent)
             .await
-            .map_err(|_| ErrorCode::AuthenticationFailed)
+            .map_err(|error| match error {
+                russh::AgentAuthError::Send(_) => ErrorCode::ConnectionLost,
+                russh::AgentAuthError::Key(_) => ErrorCode::AgentUnavailable,
+            })
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1132,7 +1319,7 @@ async fn connect_tcp_happy_eyeballs_inner(
 
     let mut attempts = tokio::task::JoinSet::new();
     let mut next_index = 0usize;
-    let stagger = Duration::from_millis(150);
+    let stagger = Duration::from_millis(100);
 
     loop {
         if next_index < ordered.len() {
@@ -1173,9 +1360,9 @@ fn fast_preferred_algorithms() -> russh::Preferred {
     use std::borrow::Cow;
     russh::Preferred {
         kex: Cow::Borrowed(&[
+            kex::MLKEM768X25519_SHA256,
             kex::CURVE25519,
             kex::CURVE25519_PRE_RFC_8731,
-            kex::MLKEM768X25519_SHA256,
             kex::DH_GEX_SHA256,
             kex::DH_G18_SHA512,
             kex::DH_G17_SHA512,
@@ -1247,6 +1434,136 @@ async fn expect_success(
 #[cfg(test)]
 mod input_lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn preferred_algorithms_keep_hybrid_kex_and_aes_gcm_first() {
+        let preferred = fast_preferred_algorithms();
+        assert_eq!(preferred.kex[0], russh::kex::MLKEM768X25519_SHA256);
+        assert_eq!(preferred.cipher[0], russh::cipher::AES_256_GCM);
+    }
+
+    #[test]
+    fn debug_redacts_remote_content() {
+        assert_eq!(
+            format!("{:?}", SessionEvent::Output(b"secret".to_vec())),
+            "Output(6 bytes)"
+        );
+        let event = SessionEvent::AuthenticationChallenge {
+            id: 1,
+            name: "secret name".into(),
+            instructions: "secret instructions".into(),
+            prompts: vec![AuthenticationPrompt {
+                prompt: "secret question".into(),
+                echo: false,
+            }],
+        };
+        assert!(!format!("{event:#?}").contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn transport_waits_without_a_timer_and_wakes_on_signal_or_drop() {
+        for signal in [false, true] {
+            let (tx, rx) = watch::channel(false);
+            let waiting = wait_transport_end(rx);
+            tokio::pin!(waiting);
+            tokio::select! {
+                biased;
+                _ = &mut waiting => panic!("transport ended early"),
+                _ = tokio::task::yield_now() => {}
+            }
+            if signal {
+                tx.send_replace(true);
+            } else {
+                drop(tx);
+            }
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), waiting)
+                    .await
+                    .unwrap(),
+                ErrorCode::ConnectionLost
+            );
+        }
+        let (tx, rx) = watch::channel(false);
+        tx.send_replace(true);
+        assert_eq!(wait_transport_end(rx).await, ErrorCode::ConnectionLost);
+    }
+
+    #[test]
+    fn rejects_unsafe_agent_paths_before_connecting() {
+        for path in ["/tmp/../agent", "/tmp/a\nb", "/tmp/a\u{202e}b"] {
+            let auth = Authentication::Agent {
+                socket_path: path.into(),
+                fingerprint: format!("SHA256:{}", "a".repeat(43)),
+            };
+            assert_eq!(
+                SshSession::start(
+                    ConnectionOptions::new("localhost".into(), 22, "user".into()),
+                    auth
+                )
+                .err(),
+                Some(ErrorCode::InvalidConfiguration)
+            );
+        }
+    }
+
+    #[test]
+    fn rsa_negotiation_distinguishes_legacy_absent_and_transport_error() {
+        use keys::HashAlg::{Sha256, Sha512};
+        assert_eq!(rsa_hash(Ok(Some(Some(Sha256)))), Ok(Sha256));
+        assert_eq!(
+            rsa_hash(Ok(Some(None))),
+            Err(ErrorCode::UnsupportedPrivateKey)
+        );
+        assert_eq!(rsa_hash(Ok(None)), Ok(Sha512));
+        assert_eq!(
+            rsa_hash(Err(russh::Error::SendError)),
+            Err(ErrorCode::ConnectionLost)
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_queued_decryption() {
+        let slots = Semaphore::new(0);
+        let (tx, mut rx) = watch::channel(false);
+        let wait = decrypt_permit(&slots, &mut rx);
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("unavailable slot"),
+            _ = tokio::task::yield_now() => {}
+        }
+        tx.send_replace(true);
+        assert_eq!(wait.await.unwrap_err(), ErrorCode::NotConnected);
+    }
+
+    #[tokio::test]
+    async fn jump_cancellation_wakes_blocked_reader_and_writer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (stream, _peer) = tokio::io::duplex(1);
+        let (tx, rx) = watch::channel(false);
+        let lease = crate::remote::RemoteChannel {
+            channel: None,
+            permit: None,
+        };
+        let (mut reader, mut writer) = tokio::io::split(JumpStream::new(stream, rx, lease));
+        writer.write_u8(0).await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(reader.read_u8(), writer.write_u8(1), async {
+                tokio::task::yield_now().await;
+                tx.send_replace(true);
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            result.0.unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+        assert_eq!(
+            result.1.unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+    }
 
     #[test]
     fn coalescing_preserves_boundaries_and_both_poll_limits() {

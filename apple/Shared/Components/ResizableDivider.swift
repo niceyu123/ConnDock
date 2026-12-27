@@ -8,16 +8,16 @@
     @Environment(AppPreferences.self) private var preferences
     @Environment(\.colorScheme) private var scheme
     @Binding var dimension: Double
+    @Binding var preview: Double?
     let axis: Axis
     let range: ClosedRange<Double>
     var direction: Double = 1
     let labelKey: String
     var showsLine = true
-    @State private var hovering = false
 
     var body: some View {
       NativeResizeHandle(
-        dimension: $dimension, axis: axis, range: range, direction: direction,
+        dimension: $dimension, preview: $preview, axis: axis, range: range, direction: direction,
         title: preferences.text(labelKey), identifier: labelKey,
         color: showsLine ? NSColor(WorkspacePalette(scheme: scheme).border) : .clear
       )
@@ -25,25 +25,13 @@
         width: axis == .horizontal ? Self.handleThickness : nil,
         height: axis == .vertical ? Self.handleThickness : nil
       )
-      .onHover { isHovering in
-        hovering = isHovering
-        if isHovering {
-          (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push()
-        } else {
-          NSCursor.pop()
-        }
-      }
-      .onDisappear {
-        if hovering {
-          hovering = false
-          NSCursor.pop()
-        }
-      }
+      .onDisappear { preview = nil }
     }
   }
 
   private struct NativeResizeHandle: NSViewRepresentable {
     @Binding var dimension: Double
+    @Binding var preview: Double?
     let axis: Axis
     let range: ClosedRange<Double>
     let direction: Double
@@ -54,19 +42,25 @@
     func makeNSView(context: Context) -> ResizeHandleView { ResizeHandleView() }
 
     func updateNSView(_ view: ResizeHandleView, context: Context) {
-      view.dimension = min(range.upperBound, max(range.lowerBound, dimension))
+      view.dimension = min(range.upperBound, max(range.lowerBound, preview ?? dimension))
+      let axisChanged = view.axis != axis
+      let redraw = axisChanged || view.lineColor != color
       view.axis = axis
       view.range = range
       view.direction = direction
       view.lineColor = color
-      view.onResize = { dimension = $0 }
+      view.onPreview = { preview = $0 }
+      view.onResize = { value in
+        preview = nil
+        if value != dimension { dimension = value }
+      }
       view.setAccessibilityElement(true)
       view.setAccessibilityRole(.splitter)
       view.setAccessibilityLabel(title)
       view.setAccessibilityIdentifier(identifier)
       view.setAccessibilityValue(view.dimension.formatted(.number.precision(.fractionLength(0))))
-      view.needsDisplay = true
-      view.window?.invalidateCursorRects(for: view)
+      if redraw { view.needsDisplay = true }
+      if axisChanged { view.window?.invalidateCursorRects(for: view) }
     }
   }
 
@@ -78,6 +72,7 @@
     var range: ClosedRange<Double> = 0...0
     var direction: Double = 1
     var lineColor: NSColor = .separatorColor
+    var onPreview: ((Double?) -> Void)?
     var onResize: ((Double) -> Void)?
     private var startPoint = NSPoint.zero
     private var startDimension: Double = 0
@@ -101,19 +96,23 @@
     override func mouseDown(with event: NSEvent) {
       startPoint = event.locationInWindow
       startDimension = dimension
-      window?.makeFirstResponder(self)
     }
 
     override func mouseDragged(with event: NSEvent) {
       let point = event.locationInWindow
       let delta = axis == .horizontal ? point.x - startPoint.x : startPoint.y - point.y
-      resize(to: startDimension + delta * direction)
+      dimension = min(range.upperBound, max(range.lowerBound, startDimension + delta * direction))
+      onPreview?(dimension)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+      if dimension != startDimension { onResize?(dimension) } else { onPreview?(nil) }
     }
 
     override func keyDown(with event: NSEvent) {
-      switch event.keyCode {
-      case 123, 125: resize(to: dimension - 20)
-      case 124, 126: resize(to: dimension + 20)
+      switch (axis, event.keyCode) {
+      case (.horizontal, 123), (.vertical, 126): resize(to: dimension - 20 * direction)
+      case (.horizontal, 124), (.vertical, 125): resize(to: dimension + 20 * direction)
       default: super.keyDown(with: event)
       }
     }

@@ -664,9 +664,9 @@ final class PhaseZeroUITests: XCTestCase {
       }
       XCTAssertTrue(trustVisible)
       press(trust)
-      let status = app.staticTexts["connectionStatus"]
+      let status = app.descendants(matching: .any)["connectionStatus"].firstMatch
       let connected = XCTNSPredicateExpectation(
-        predicate: NSPredicate(format: "value == %@", "已连接"), object: status)
+        predicate: NSPredicate(format: "label == %@ OR value == %@", "已连接", "已连接"), object: status)
       let result = XCTWaiter.wait(for: [connected], timeout: 15)
       capture("phase8-agent-authorized")
       if result != .completed {
@@ -749,7 +749,7 @@ final class PhaseZeroUITests: XCTestCase {
         "Trust must match the independently generated OpenSSH host key")
       capture("\(phase)-zh-light-host-trust")
       press(app.buttons["trustHostKey"])
-      XCTAssertTrue(visibleText("已连接").waitForExistence(timeout: 10))
+      XCTAssertTrue(app.buttons["terminalDisconnect"].waitForExistence(timeout: 10))
       sendSSHUICommand(configuration: configuration, scheme: "light", marker: "ui-light-ready")
       if phase == "phase3" { try validateRemoteServicesUI(configuration) }
       capture("\(phase)-zh-light-ssh-ui")
@@ -757,7 +757,7 @@ final class PhaseZeroUITests: XCTestCase {
       choose("languagePicker", "English")
       choose("appearancePicker", "Dark")
       closeSettings(chinese: false)
-      XCTAssertTrue(visibleText("Connected").waitForExistence(timeout: 5))
+      XCTAssertTrue(app.buttons["terminalDisconnect"].waitForExistence(timeout: 5))
       sendSSHUICommand(
         configuration: configuration, scheme: "dark", marker: "ui-dark-ready", usingCommandBar: true
       )
@@ -768,9 +768,9 @@ final class PhaseZeroUITests: XCTestCase {
       command.typeKey(.return, modifierFlags: [])
       let reconnect = app.buttons["terminalReconnect"]
       XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
-      XCTAssertFalse(command.isEnabled)
+      XCTAssertFalse(command.exists)
       press(reconnect)
-      XCTAssertTrue(visibleText("Connected").waitForExistence(timeout: 10))
+      XCTAssertTrue(app.buttons["terminalDisconnect"].waitForExistence(timeout: 10))
       sendSSHUICommand(
         configuration: configuration, scheme: "dark", marker: "ui-reconnected-ready",
         usingCommandBar: true)
@@ -784,7 +784,9 @@ final class PhaseZeroUITests: XCTestCase {
       else {
         throw SSHUIError.invalidConfiguration
       }
+      press(app.buttons["sftp.togglePanel"])
       let divider = app.descendants(matching: .any)["layout.resizeFiles"].firstMatch
+      XCTAssertTrue(divider.waitForExistence(timeout: 5))
       let start = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
       start.click(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -90)))
       let link = app.descendants(matching: .any)["sftp.entry.ConnDock-Test"].firstMatch
@@ -822,6 +824,7 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(app.descendants(matching: .any)["sftp.entry.README.txt"].firstMatch.exists)
       XCTAssertFalse(link.exists)
       press(app.buttons["sftp.filterToggle"])
+      press(app.buttons["layout.toggleRightPanel"])
       let startMonitor = app.buttons["monitor.start"]
       if startMonitor.waitForExistence(timeout: 5) {
         press(startMonitor)
@@ -961,6 +964,7 @@ final class PhaseZeroUITests: XCTestCase {
         "stty -echo; cd '\(directory)'; printf '\\033[32mConnDock \\344\\270\\255\\346\\226\\207 \\360\\237\\231\\202\\033[0m\\n'; pwd; ls -la; touch '\(marker)'"
       if usingCommandBar {
         let command = app.textFields["terminalCommandInput"]
+        if !command.exists { app.typeKey("j", modifierFlags: [.command, .shift]) }
         XCTAssertTrue(command.waitForExistence(timeout: 5))
         press(command)
         command.typeText(input)
@@ -977,12 +981,26 @@ final class PhaseZeroUITests: XCTestCase {
           FileManager.default.fileExists(atPath: markerPath)
         }, object: nil)
       XCTAssertEqual(XCTWaiter.wait(for: [executed], timeout: 10), .completed)
+      if usingCommandBar {
+        let command = app.textFields["terminalCommandInput"]
+        press(command)
+        command.typeKey(.upArrow, modifierFlags: [])
+        XCTAssertTrue((command.value as? String)?.contains(marker) == true)
+        command.typeKey(.downArrow, modifierFlags: [])
+        XCTAssertFalse((command.value as? String)?.contains(marker) == true)
+        press(app.buttons["terminalCommandHistory"])
+        let clear = app.buttons["Clear History"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 3))
+        press(clear)
+        XCTAssertTrue(visibleText("No commands sent in this session").waitForExistence(timeout: 3))
+        app.typeKey(.escape, modifierFlags: [])
+      }
     }
 
     private enum SSHUIError: Error { case invalidConfiguration }
 
     func testEnglishNewConnectionFitsNarrowSidebar() {
-      launch(reset: true)
+      launch(reset: true, placeOnPrimaryDisplay: false)
       openSettings(chinese: true)
       choose("languagePicker", "English")
       closeSettings(chinese: false)
@@ -1029,7 +1047,7 @@ final class PhaseZeroUITests: XCTestCase {
     }
 
     func testLayoutResizeAndVisibilityPersist() {
-      launch(reset: true)
+      launch(reset: true, placeOnPrimaryDisplay: false)
       let divider = app.descendants(matching: .any)["layout.resizeSidebar"].firstMatch
       XCTAssertTrue(divider.waitForExistence(timeout: 5))
       let before = divider.frame.minX
@@ -1039,6 +1057,9 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertGreaterThan(divider.frame.minX, before + 20)
       let sidebarWidth = divider.value as? String
       let inspector = app.descendants(matching: .any)["layout.resizeInspector"].firstMatch
+      XCTAssertFalse(inspector.exists)
+      press(app.buttons["layout.toggleRightPanel"])
+      XCTAssertTrue(inspector.waitForExistence(timeout: 5))
       let inspectorBefore = inspector.frame.minX
       let inspectorStart = inspector.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
       inspectorStart.click(
@@ -1046,6 +1067,9 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertLessThan(inspector.frame.minX, inspectorBefore - 15)
       let inspectorWidth = inspector.value as? String
       let files = app.descendants(matching: .any)["layout.resizeFiles"].firstMatch
+      XCTAssertFalse(files.exists)
+      press(app.buttons["sftp.togglePanel"])
+      XCTAssertTrue(files.waitForExistence(timeout: 5))
       let filesBefore = files.frame.minY
       let filesStart = files.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
       filesStart.click(
@@ -1055,7 +1079,7 @@ final class PhaseZeroUITests: XCTestCase {
       press(app.buttons["sftp.togglePanel"])
       XCTAssertFalse(visibleText("还没有远程文件").exists)
       app.terminate()
-      launch(reset: false)
+      launch(reset: false, placeOnPrimaryDisplay: false)
       XCTAssertFalse(visibleText("还没有远程文件").exists)
       XCTAssertEqual(
         app.descendants(matching: .any)["layout.resizeSidebar"].firstMatch.value as? String,
@@ -1069,7 +1093,8 @@ final class PhaseZeroUITests: XCTestCase {
         filesHeight)
       app.menuBars.menuBarItems["布局"].click()
       app.menuItems["恢复默认布局"].click()
-      XCTAssertTrue(visibleText("还没有远程文件").waitForExistence(timeout: 5))
+      XCTAssertTrue(files.waitForNonExistence(timeout: 5))
+      XCTAssertTrue(inspector.waitForNonExistence(timeout: 5))
     }
   #endif
 }

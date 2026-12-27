@@ -207,7 +207,11 @@ struct FloatingTransferToast: View {
           } else if transfer.status == .failed || transfer.status == .cancelled {
             Button(preferences.text(transfer.canOverwrite ? "sftp.overwriteRetry" : "action.retry"))
             {
-              if transfer.canOverwrite { confirmOverwrite = true } else { model.retry(transfer) }
+              if transfer.canOverwrite {
+                confirmOverwrite = true
+              } else {
+                model.retry(transfer, preferences: preferences)
+              }
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
@@ -423,7 +427,11 @@ private struct TransferRow: View {
             .disabled(transfer.status == .cancelling || transfer.status == .finishing)
         } else if transfer.status == .failed || transfer.status == .cancelled {
           Button(preferences.text(transfer.canOverwrite ? "sftp.overwriteRetry" : "action.retry")) {
-            if transfer.canOverwrite { confirmOverwrite = true } else { model.retry(transfer) }
+            if transfer.canOverwrite {
+              confirmOverwrite = true
+            } else {
+              model.retry(transfer, preferences: preferences)
+            }
           }
           .buttonStyle(.bordered)
           .controlSize(.mini)
@@ -469,13 +477,7 @@ private struct TransferRow: View {
   }
 
   private func etaString(_ seconds: TimeInterval) -> String {
-    let formatter = DateComponentsFormatter()
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.locale = preferences.language.locale
-    formatter.calendar = calendar
-    formatter.allowedUnits = seconds >= 3600 ? [.hour, .minute] : [.minute, .second]
-    formatter.maximumUnitCount = 2
-    formatter.unitsStyle = .abbreviated
-    return formatter.string(from: seconds) ?? ""
+    let style: DurationDisplay = seconds >= 3600 ? .hours : .minutes
+    return style.string(seconds, language: preferences.language) ?? ""
   }
 }

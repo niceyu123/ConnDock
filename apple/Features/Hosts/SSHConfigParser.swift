@@ -62,12 +62,15 @@ enum SSHConfigParser {
   /// Reads only the selected document. No Includes, key paths, tokens, or commands are evaluated.
   static func parse(_ text: String, defaultUsername: String = "") throws -> SSHConfigParseResult {
     guard text.utf8.count <= maximumBytes else { throw ParseError.limit }
+    let source = (text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text)
+      .replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
     guard
-      !text.unicodeScalars.contains(where: {
-        CharacterSet.controlCharacters.contains($0) && ![9, 10, 13].contains($0.value)
+      !source.unicodeScalars.contains(where: {
+        (CharacterSet.controlCharacters.contains($0) && ![9, 10].contains($0.value))
+          || $0.properties.generalCategory == .format || $0 == "\u{2028}" || $0 == "\u{2029}"
       })
     else { throw ParseError.encoding }
-    let source = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
     let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
     guard lines.count <= 8192 else { throw ParseError.limit }
     var blocks = [Block(patterns: nil)]
@@ -177,7 +180,7 @@ enum SSHConfigParser {
   }
 
   private static func validHostname(_ value: String) -> Bool {
-    !value.isEmpty && value.utf8.count <= 253 && !value.hasPrefix("-")
+    HostDraft.validHostname(value) && !value.hasPrefix("-")
       && value.unicodeScalars.allSatisfy {
         CharacterSet.alphanumerics.contains($0) || "-._:".unicodeScalars.contains($0)
       }
@@ -192,23 +195,23 @@ enum SSHConfigParser {
   private static func validPattern(_ value: String) -> Bool {
     let pattern = value.hasPrefix("!") ? String(value.dropFirst()) : value
     return !pattern.isEmpty && pattern.utf8.count <= 253
-      && !pattern.contains(where: { $0.isWhitespace || ",/@%$!#=\\[]".contains($0) })
+      && !pattern.contains(where: { $0.isWhitespace || ",/@%$!=\\[]".contains($0) })
       && !pattern.hasPrefix("-")
   }
 
   /// OpenSSH Host matching is case-insensitive and supports only * and ? globs.
   private static func matches(_ pattern: String, _ alias: String) -> Bool {
-    let pattern = Array(pattern.lowercased().utf8)
-    let value = Array(alias.lowercased().utf8)
+    let pattern = Array(pattern.lowercased().unicodeScalars)
+    let value = Array(alias.lowercased().unicodeScalars)
     var p = 0
     var v = 0
     var star: Int?
     var retry = 0
     while v < value.count {
-      if p < pattern.count && (pattern[p] == 63 || pattern[p] == value[v]) {
+      if p < pattern.count && (pattern[p] == "?" || pattern[p] == value[v]) {
         p += 1
         v += 1
-      } else if p < pattern.count && pattern[p] == 42 {
+      } else if p < pattern.count && pattern[p] == "*" {
         star = p
         p += 1
         retry = v
@@ -220,7 +223,7 @@ enum SSHConfigParser {
         return false
       }
     }
-    while p < pattern.count && pattern[p] == 42 { p += 1 }
+    while p < pattern.count && pattern[p] == "*" { p += 1 }
     return p == pattern.count
   }
 
@@ -268,7 +271,7 @@ enum SSHConfigParser {
       } else if character == "\"" {
         quoted.toggle()
         started = true
-      } else if !quoted && character == "#" {
+      } else if !quoted && !started && character == "#" {
         break
       } else if !quoted && character.isWhitespace {
         if started {

@@ -13,7 +13,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "终端坞"
+            "value" : "ConnDock"
           }
         }
       }
@@ -30,7 +30,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "终端坞"
+            "value" : "ConnDock"
           }
         }
       }
@@ -3909,6 +3909,23 @@
         }
       }
     },
+    "layout.pinCommandBar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Command Input Visible"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "常驻命令输入栏"
+          }
+        }
+      }
+    },
     "layout.reset" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4214,6 +4231,23 @@
         }
       }
     },
+    "mcp.approval.overflow" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some content is outside the view. Scroll to review the full request."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分内容在可视范围外，请滚动核对完整请求。"
+          }
+        }
+      }
+    },
     "mcp.approval.reviewed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4227,6 +4261,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "我已核对目标和完整命令"
+          }
+        }
+      }
+    },
+    "mcp.approval.route" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jump host → Target"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跳板机 → 目标"
+          }
+        }
+      }
+    },
+    "mcp.approval.size" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%ld bytes · %ld lines"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%ld 字节 · %ld 行"
           }
         }
       }
@@ -4282,6 +4350,23 @@
         }
       }
     },
+    "mcp.approval.unusual" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unusual whitespace detected. Check spacing, tabs and line breaks."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发现异常空白，请核对空格、制表符和换行。"
+          }
+        }
+      }
+    },
     "mcp.approval.username" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4316,6 +4401,23 @@
         }
       }
     },
+    "mcp.approval.whitespace" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show whitespace"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示空白字符"
+          }
+        }
+      }
+    },
     "mcp.audit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4339,13 +4441,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Up to 200 records are kept on this Mac; the latest 30 are shown. Commands, paths, output, and credentials are never stored. Only a command SHA-256 is retained."
+            "value" : "Up to 200 records are kept on this Mac; the latest 30 are shown. Commands, paths, output, and credentials are never stored. Only successful commands retain a SHA-256 digest."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本机最多保留 200 条记录，仅显示最近 30 条。不保存命令明文、目录路径、输出或凭据；命令仅保留 SHA-256。"
+            "value" : "本机最多保留 200 条记录，仅显示最近 30 条。不保存命令明文、目录路径、输出或凭据；仅对成功的命令保留 SHA-256 摘要。"
           }
         }
       }
@@ -5489,6 +5591,23 @@
         }
       }
     },
+    "monitor.details" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection Details"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接详情"
+          }
+        }
+      }
+    },
     "monitor.disk" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5655,6 +5774,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "内存"
+          }
+        }
+      }
+    },
+    "monitor.moreMetrics" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More Metrics"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更多指标"
           }
         }
       }
@@ -7355,6 +7491,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "版本"
+          }
+        }
+      }
+    },
+    "settings.saveRemoteFile" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save in Remote File Editor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在远程文件编辑器中保存"
           }
         }
       }
@@ -9065,6 +9218,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在读取远程目录…"
+          }
+        }
+      }
+    },
+    "sftp.moreActions" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More File Actions"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更多文件操作"
           }
         }
       }
@@ -11565,6 +11735,23 @@
         }
       }
     },
+    "storage.error.jumpInUse" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other hosts use this host as a jump host. Change their routes before deleting it or adding another jump."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他主机正在使用此跳板机。请先修改这些主机的连接路由，再删除此主机或为它设置跳板。"
+          }
+        }
+      }
+    },
     "storage.error.notFound" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11905,6 +12092,23 @@
         }
       }
     },
+    "terminal.end.discardDownloads" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close this tab and discard unsaved downloads?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭标签页并丢弃未保存的下载文件？"
+          }
+        }
+      }
+    },
     "terminal.end.disconnect" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11935,6 +12139,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "将断开 SSH 连接，终端输出会保留在该标签页中。"
+          }
+        }
+      }
+    },
+    "terminal.end.unsavedDownloads" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Closing this tab deletes unsaved downloads. To keep them, cancel and save the files in Transfers."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭标签页会删除尚未保存的下载文件。如需保留，请取消并前往“传输任务”保存文件。"
           }
         }
       }
@@ -12139,6 +12360,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重置终端字号"
+          }
+        }
+      }
+    },
+    "terminal.history.clear" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear History"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清空历史"
+          }
+        }
+      }
+    },
+    "terminal.history.empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No commands sent in this session"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前会话尚未发送命令"
+          }
+        }
+      }
+    },
+    "terminal.history.hint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select to edit. History clears on disconnect."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择命令填入输入框，断开连接后清空历史。"
+          }
+        }
+      }
+    },
+    "terminal.history.noMatch" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matching commands"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的命令"
+          }
+        }
+      }
+    },
+    "terminal.history.search" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search command history"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索历史命令"
+          }
+        }
+      }
+    },
+    "terminal.history.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Command History"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "历史命令"
           }
         }
       }

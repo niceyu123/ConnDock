@@ -255,10 +255,11 @@ async fn accept_loop(
         let (tcp, peer) = match accepted {
             Ok(pair) => pair,
             Err(_) => {
-                if *session_cancelled.borrow() || *tunnel_cancelled.borrow() {
-                    break;
+                tokio::select! {
+                    _ = session_cancelled.wait_for(|v| *v) => break,
+                    _ = tunnel_cancelled.wait_for(|v| *v) => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => continue,
                 }
-                continue;
             }
         };
         let Ok(permit) = stream_slots.clone().try_acquire_owned() else {
@@ -271,7 +272,6 @@ async fn accept_loop(
         let stream_state = Arc::clone(&state);
         let stream_tunnel_cancel = tunnel_cancelled.clone();
         tokio::spawn(async move {
-            let _permit = permit;
             stream_state
                 .active_connections
                 .fetch_add(1, Ordering::AcqRel);
@@ -279,94 +279,66 @@ async fn accept_loop(
                 .total_connections
                 .fetch_add(1, Ordering::AcqRel);
             let _guard = ActiveStreamGuard(Arc::clone(&stream_state));
-            match stream_mode {
-                ForwardMode::Local {
-                    remote_host,
-                    remote_port,
-                } => {
-                    forward_stream(
-                        tcp,
-                        peer.port(),
-                        stream_context,
-                        remote_host,
-                        remote_port,
-                        stream_state,
-                        stream_tunnel_cancel,
-                    )
-                    .await;
-                }
-                ForwardMode::Socks5 => {
-                    forward_socks5_stream(
-                        tcp,
-                        peer.port(),
-                        stream_context,
-                        stream_state,
-                        stream_tunnel_cancel,
-                    )
-                    .await;
-                }
+            let mut disconnected = stream_context.cancelled.clone();
+            let mut stopped = stream_tunnel_cancel;
+            tokio::select! {
+                biased;
+                _ = disconnected.wait_for(|v| *v) => {}
+                _ = stopped.wait_for(|v| *v) => {}
+                _ = forward_stream(tcp, peer.port(), stream_context, stream_mode, stream_state, permit) => {}
             }
         });
     }
     state.active.store(false, Ordering::Release);
 }
 
-async fn forward_socks5_stream(
+async fn forward_stream(
     mut tcp: TcpStream,
     peer_port: u16,
     context: RemoteContext,
+    mode: ForwardMode,
     state: Arc<TunnelState>,
-    mut tunnel_cancelled: watch::Receiver<bool>,
+    permit: tokio::sync::OwnedSemaphorePermit,
 ) {
-    let mut session_cancelled = context.cancelled.clone();
-    let target = tokio::select! {
-        biased;
-        _ = session_cancelled.wait_for(|v| *v) => return,
-        _ = tunnel_cancelled.wait_for(|v| *v) => return,
-        result = tokio::time::timeout(REQUEST_TIMEOUT, socks5_handshake(&mut tcp)) => match result {
-            Ok(Ok(target)) => target,
-            _ => return,
-        },
+    let socks = matches!(mode, ForwardMode::Socks5);
+    let (host, port) = match mode {
+        ForwardMode::Local {
+            remote_host,
+            remote_port,
+        } => (remote_host, remote_port),
+        ForwardMode::Socks5 => {
+            match tokio::time::timeout(REQUEST_TIMEOUT, socks5_handshake(&mut tcp)).await {
+                Ok(Ok(target)) => target,
+                _ => return,
+            }
+        }
     };
-    let (remote_host, remote_port) = target;
-    let channel = tokio::select! {
-        biased;
-        _ = session_cancelled.wait_for(|v| *v) => return,
-        _ = tunnel_cancelled.wait_for(|v| *v) => return,
-        result = tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            context.handle.channel_open_direct_tcpip(
-                remote_host,
-                remote_port.into(),
-                "127.0.0.1",
-                peer_port.into(),
-            ),
-        ) => match result {
-            Ok(Ok(channel)) => Some(channel),
-            _ => None,
-        },
-    };
-    let Some(channel) = channel else {
-        let _ = tcp
-            .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-            .await;
+    let Ok(mut lease) = context
+        .open_direct_tcpip(host, port, peer_port, permit)
+        .await
+    else {
+        if socks {
+            let _ = tcp.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+        }
         return;
     };
-    if tcp
-        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-        .await
-        .is_err()
+    if socks
+        && tcp
+            .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+            .await
+            .is_err()
     {
+        // RemoteChannel sends an explicit bounded CLOSE while it owns the channel.
+        drop(lease);
         return;
     }
+    let Some(channel) = lease.channel.take() else {
+        return;
+    };
     let mut local = CountingTcpStream { inner: tcp, state };
     let mut remote = channel.into_stream();
-    tokio::select! {
-        biased;
-        _ = session_cancelled.wait_for(|v| *v) => {}
-        _ = tunnel_cancelled.wait_for(|v| *v) => {}
-        _ = tokio::io::copy_bidirectional(&mut local, &mut remote) => {}
-    }
+    let _ = tokio::io::copy_bidirectional_with_sizes(&mut local, &mut remote, 32 * 1024, 32 * 1024)
+        .await;
 }
 
 async fn socks5_handshake(tcp: &mut TcpStream) -> Result<(String, u16), RemoteError> {
@@ -446,43 +418,6 @@ async fn socks5_handshake(tcp: &mut TcpStream) -> Result<(String, u16), RemoteEr
     let port = u16::from_be_bytes(port_bytes);
     validate_tunnel_target(&host, port)?;
     Ok((host, port))
-}
-
-async fn forward_stream(
-    tcp: TcpStream,
-    peer_port: u16,
-    context: RemoteContext,
-    remote_host: String,
-    remote_port: u16,
-    state: Arc<TunnelState>,
-    mut tunnel_cancelled: watch::Receiver<bool>,
-) {
-    let mut session_cancelled = context.cancelled.clone();
-    let channel = tokio::select! {
-        biased;
-        _ = session_cancelled.wait_for(|v| *v) => return,
-        _ = tunnel_cancelled.wait_for(|v| *v) => return,
-        result = tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            context.handle.channel_open_direct_tcpip(
-                remote_host,
-                remote_port.into(),
-                "127.0.0.1",
-                peer_port.into(),
-            ),
-        ) => match result {
-            Ok(Ok(channel)) => channel,
-            _ => return,
-        },
-    };
-    let mut local = CountingTcpStream { inner: tcp, state };
-    let mut remote = channel.into_stream();
-    tokio::select! {
-        biased;
-        _ = session_cancelled.wait_for(|v| *v) => {}
-        _ = tunnel_cancelled.wait_for(|v| *v) => {}
-        _ = tokio::io::copy_bidirectional(&mut local, &mut remote) => {}
-    }
 }
 
 #[cfg(test)]

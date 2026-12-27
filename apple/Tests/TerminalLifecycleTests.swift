@@ -14,6 +14,103 @@ final class TerminalLifecycleTests: XCTestCase {
         usesPrivateKey: false))
   }
 
+  func testFindCacheWrapsAndInvalidatesOnQueryOutputAndResize() {
+    var cache = TerminalFindCache()
+    var scans = 0
+    func navigate(
+      _ query: String, bytes: Int = 0, columns: UInt32 = 80, rows: UInt32 = 24,
+      forward: Bool = true
+    ) -> Int {
+      cache.navigate(
+        .init(query: query, receivedBytes: bytes, columns: columns, rows: rows),
+        forward: forward
+      ) {
+        scans += 1
+        return (1, 3)
+      }.index
+    }
+    XCTAssertEqual(navigate("a"), 1)
+    XCTAssertEqual(navigate("a", forward: false), 3)
+    XCTAssertEqual(navigate("a"), 1)
+    XCTAssertEqual(navigate("a"), 2)
+    XCTAssertEqual(scans, 1)
+    XCTAssertEqual(navigate("b"), 1)
+    XCTAssertEqual(navigate("b", bytes: 2), 1)
+    XCTAssertEqual(navigate("b", bytes: 2, columns: 90), 1)
+    XCTAssertEqual(navigate("b", bytes: 2, columns: 90, rows: 30), 1)
+    XCTAssertEqual(scans, 5)
+    let many = TerminalFindCache.Key(query: "x", receivedBytes: 10, columns: 80, rows: 24)
+    XCTAssertEqual(cache.navigate(many, forward: true) { (999, 1001) }.index, 999)
+    XCTAssertEqual(
+      cache.navigate(many, forward: true) {
+        XCTFail("A capped count still has known positions")
+        return (0, 0)
+      }.index, 1000)
+  }
+
+  func testOSC7OnlyFollowsTheCurrentServerAndRejectsUnsafePaths() {
+    let terminal = session()
+    terminal.updateRemoteDirectory("file://EXAMPLE.invalid/var/a%20b///")
+    XCTAssertEqual(terminal.remoteDirectory, "/var/a b")
+    terminal.updateRemoteDirectory("file://other.invalid/var/private")
+    XCTAssertNil(terminal.remoteDirectory)
+    for unsafe in [
+      "relative", "file://user@example.invalid/root", "file:///tmp/%00x",
+      "file:///tmp/%0Ax", "https://example.invalid/",
+    ] {
+      terminal.updateRemoteDirectory(unsafe)
+      XCTAssertNil(terminal.remoteDirectory)
+    }
+    terminal.updateRemoteDirectory("file:///")
+    XCTAssertEqual(terminal.remoteDirectory, "/")
+    terminal.updateRemoteDirectory("/tmp/work///")
+    XCTAssertEqual(terminal.remoteDirectory, "/tmp/work")
+  }
+
+  func testWaitingForJumpDoesNotRetainEitherSession() async {
+    var parent: TerminalSession? = session()
+    var child: TerminalSession? = session()
+    weak var observedParent: TerminalSession?
+    weak var observedChild: TerminalSession?
+    observedParent = parent
+    observedChild = child
+    child?.connect(authentication: .keyboardInteractive, trustedFingerprint: nil, jump: parent)
+    await Task.yield()
+    parent = nil
+    child = nil
+    await Task.yield()
+    XCTAssertNil(observedChild)
+    XCTAssertNil(observedParent)
+  }
+
+  func testJumpWakeWithoutTransportCannotLeaveChildConnecting() async throws {
+    let parent = session()
+    let child = session()
+    child.connect(authentication: .keyboardInteractive, trustedFingerprint: nil, jump: parent)
+    parent.consume([.stateChanged(state: .connected)])
+    for _ in 0..<100 where child.isActive { try await Task.sleep(for: .milliseconds(2)) }
+    XCTAssertFalse(child.isActive)
+    XCTAssertEqual(child.localErrorKey, "ssh.error.jumpFailed")
+    XCTAssertNil(child.jumpSession)
+    XCTAssertFalse(parent.isActive)
+  }
+
+  func testInvalidStartReleasesCallbacksAndIgnoresLateEnd() {
+    var invalid = session().target
+    invalid.port = 0
+    let terminal = TerminalSession(id: UUID(), target: invalid)
+    var ended = 0
+    terminal.onEnded = { _ in ended += 1 }
+    terminal.onConnected = { XCTFail("invalid request connected") }
+    terminal.connect(authentication: .keyboardInteractive, trustedFingerprint: nil)
+    terminal.consume([.ended(reason: .user, error: nil, exitStatus: nil)])
+    XCTAssertEqual(terminal.state, .failed)
+    XCTAssertEqual(terminal.failure, .invalidConfiguration)
+    XCTAssertNil(terminal.onConnected)
+    XCTAssertNil(terminal.onEnded)
+    XCTAssertEqual(ended, 1)
+  }
+
   func testClosingSessionRejectsLateConnectedAndOutputEvents() {
     let terminal = session()
     terminal.close()
@@ -86,6 +183,8 @@ final class TerminalLifecycleTests: XCTestCase {
     XCTAssertTrue(active.hasOutput)
     XCTAssertEqual(active.receivedBytes, 3)
     XCTAssertTrue(active.focusSurface === original)
+    XCTAssertTrue(original.view.isAccessibilityEnabled())
+    XCTAssertFalse(original.view.acceptsTerminalInput)
   }
 
   func testRepeatedSessionCloseReleasesSessionAndSurface() {
@@ -127,13 +226,61 @@ final class TerminalLifecycleTests: XCTestCase {
       XCTAssertNil(TerminalInput.command(String(repeating: "中", count: 6000)))
     }
 
+    func testHistoryRestoresDraftAndStopsBrowsingAfterEditing() {
+      let terminal = session()
+      terminal.consume([.stateChanged(state: .connected)])
+      terminal.recordSubmittedCommand("pwd")
+      terminal.recordSubmittedCommand(" ls ")
+      terminal.commandDraft = "unfinished"
+      XCTAssertTrue(terminal.stepCommandHistory(older: true))
+      XCTAssertEqual(terminal.commandDraft, " ls ")
+      XCTAssertTrue(terminal.stepCommandHistory(older: true))
+      XCTAssertEqual(terminal.commandDraft, "pwd")
+      XCTAssertTrue(terminal.stepCommandHistory(older: false))
+      XCTAssertEqual(terminal.commandDraft, " ls ")
+      XCTAssertTrue(terminal.stepCommandHistory(older: false))
+      XCTAssertEqual(terminal.commandDraft, "unfinished")
+      XCTAssertTrue(terminal.stepCommandHistory(older: true))
+      terminal.commandDraft = "edited"
+      XCTAssertFalse(terminal.stepCommandHistory(older: false))
+      XCTAssertEqual(terminal.commandDraft, "edited")
+      terminal.clearCommandHistory()
+      XCTAssertFalse(terminal.stepCommandHistory(older: true))
+      XCTAssertEqual(terminal.commandDraft, "edited")
+    }
+
+    func testCommandHistoryIsBoundedAndIsolatedByConnection() {
+      let terminal = session()
+      let other = session()
+      terminal.consume([.stateChanged(state: .connected)])
+      other.consume([.stateChanged(state: .connected)])
+      for index in 0...100 { terminal.recordSubmittedCommand("echo \(index)") }
+      terminal.recordSubmittedCommand("echo 1")
+      terminal.recordSubmittedCommand("pwd\nls")
+      XCTAssertEqual(terminal.commandHistory.count, 100)
+      XCTAssertEqual(terminal.commandHistory.first, "echo 1")
+      XCTAssertEqual(terminal.commandHistory.last, "echo 2")
+      XCTAssertTrue(other.commandHistory.isEmpty)
+      terminal.disconnect()
+      terminal.recordSubmittedCommand("late")
+      XCTAssertTrue(terminal.commandHistory.isEmpty)
+    }
+
     func testSessionEndDiscardsCommandDraftAndStagedPaste() {
       let terminal = session()
       terminal.consume([.stateChanged(state: .connected)])
       terminal.commandDraft = "pwd"
+      XCTAssertFalse(terminal.showsCommandBar(pinned: false))
+      XCTAssertTrue(terminal.showsCommandBar(pinned: true))
+      terminal.commandBarOverride = false
+      XCTAssertFalse(terminal.showsCommandBar(pinned: true))
+      terminal.recordSubmittedCommand("ls")
+      XCTAssertEqual(terminal.commandHistory, ["ls"])
       terminal.stagedPaste = "pwd"
+      XCTAssertTrue(terminal.showsCommandBar(pinned: false))
       terminal.consume([.ended(reason: .remote, error: nil, exitStatus: 0)])
       XCTAssertTrue(terminal.commandDraft.isEmpty)
+      XCTAssertTrue(terminal.commandHistory.isEmpty)
       XCTAssertNil(terminal.stagedPaste)
     }
 

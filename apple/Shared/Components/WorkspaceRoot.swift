@@ -5,6 +5,8 @@ public struct WorkspaceRoot: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
   @State private var hostEditorDismissed = true
+  @State private var quickConnectDismissed = true
+  @State private var afterQuickConnect: (() -> Void)?
   @State private var groupEditorDismissed = true
   public init() {}
 
@@ -13,7 +15,9 @@ public struct WorkspaceRoot: View {
       var lines = [
         request.endpoint,
         preferences.text(
-          request.closesTab ? "terminal.end.closeDetail" : "terminal.end.disconnectDetail"),
+          !request.unsavedDownloads.isEmpty
+            ? "terminal.end.unsavedDownloads"
+            : (request.closesTab ? "terminal.end.closeDetail" : "terminal.end.disconnectDetail")),
       ]
       if request.transfers > 0 {
         lines.append(
@@ -34,8 +38,10 @@ public struct WorkspaceRoot: View {
         DesktopWorkspace()
           .alert(
             preferences.text(
-              workspace.pendingSessionEnd?.closesTab == true
-                ? "terminal.end.close" : "terminal.end.disconnect"),
+              workspace.pendingSessionEnd?.unsavedDownloads.isEmpty == false
+                ? "terminal.end.discardDownloads"
+                : (workspace.pendingSessionEnd?.closesTab == true
+                  ? "terminal.end.close" : "terminal.end.disconnect")),
             isPresented: Binding(
               get: { workspace.pendingSessionEnd != nil },
               set: { if !$0 { workspace.pendingSessionEnd = nil } }),
@@ -79,9 +85,17 @@ public struct WorkspaceRoot: View {
         testOnly: workspace.editorTestOnly, persistenceAvailable: workspace.library != nil,
         connectionOptions: workspace.reconnectOptions, initialGroupID: workspace.newHostGroupID)
     }
-    .sheet(isPresented: $workspace.showQuickConnect) {
+    .sheet(
+      isPresented: $workspace.showQuickConnect,
+      onDismiss: {
+        quickConnectDismissed = true
+        let action = afterQuickConnect
+        afterQuickConnect = nil
+        action?()
+      }
+    ) {
       #if os(macOS)
-        QuickConnectSheet()
+        QuickConnectSheet(afterDismiss: $afterQuickConnect)
       #endif
     }
     .sheet(
@@ -96,7 +110,7 @@ public struct WorkspaceRoot: View {
     .sheet(
       item: Binding(
         get: {
-          !workspace.showNewHost && !workspace.showGroupEditor && hostEditorDismissed
+          !workspace.presentingEditor && quickConnectDismissed && hostEditorDismissed
             && groupEditorDismissed
             ? workspace.trustPrompt : nil
         },
@@ -105,12 +119,15 @@ public struct WorkspaceRoot: View {
     .sheet(
       item: Binding(
         get: {
-          !workspace.showNewHost && !workspace.showGroupEditor && hostEditorDismissed
+          !workspace.presentingEditor && quickConnectDismissed && hostEditorDismissed
             && groupEditorDismissed
             && workspace.trustPrompt == nil ? workspace.authenticationPrompt : nil
         }, set: { _ in })
     ) { challenge in
       InteractiveAuthenticationSheet(challenge: challenge).id(challenge.id)
+    }
+    .onChange(of: workspace.showQuickConnect) { _, value in
+      if value { quickConnectDismissed = false }
     }
     .onChange(of: workspace.showNewHost) { _, value in if value { hostEditorDismissed = false } }
     .onChange(of: workspace.showGroupEditor) { _, value in if value { groupEditorDismissed = false }
@@ -150,6 +167,10 @@ public struct WorkspaceRoot: View {
 
   struct DesktopWorkspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var activeState
+    @State private var sidebarPreview: Double?
+    @State private var inspectorPreview: Double?
+    @State private var filesPreview: Double?
     @State private var windowSize = CGSize(width: 1360, height: 820)
 
     @Environment(AppPreferences.self) private var preferences
@@ -162,15 +183,14 @@ public struct WorkspaceRoot: View {
       let sideLimit = max(200, min(340, (Double(windowSize.width) - 640) / 2))
       let inspectorLimit = max(240, min(360, (Double(windowSize.width) - 600) / 2))
       let bottomLimit = max(160, min(420, Double(windowSize.height) - 410))
-      let sidebarWidth = min(preferences.sidebarWidth, sideLimit)
-      let leftClusterWidth: CGFloat = preferences.sidebarVisible ? sidebarWidth + 6 : 139
+      let sidebarWidth = min(sidebarPreview ?? preferences.sidebarWidth, sideLimit)
+      let leftClusterWidth: CGFloat = preferences.sidebarVisible ? sidebarWidth + 6 : 136
 
       VStack(spacing: 0) {
         // 1. 顶部全局导航（与红绿灯同行紧邻排列，消除顶部多余空白）
         HStack(spacing: 0) {
           HStack(spacing: 3) {
             Color.clear.frame(width: 78, height: 1)  // Native traffic lights.
-            BrandIcon(size: 20).padding(.trailing, 3)
             Button {
               withAnimation(.easeInOut(duration: 0.2)) {
                 preferences.sidebarVisible.toggle()
@@ -192,6 +212,7 @@ public struct WorkspaceRoot: View {
             )
             .accessibilityIdentifier("toggleSidebar")
 
+            BrandIcon(size: 18)
             Spacer(minLength: 0)
           }
           .frame(width: leftClusterWidth)
@@ -250,7 +271,7 @@ public struct WorkspaceRoot: View {
               .frame(width: sidebarWidth)
               .transition(.move(edge: .leading))
             ResizableDivider(
-              dimension: $preferences.sidebarWidth, axis: .horizontal,
+              dimension: $preferences.sidebarWidth, preview: $sidebarPreview, axis: .horizontal,
               range: 200...sideLimit, labelKey: "layout.resizeSidebar", showsLine: false)
           }
 
@@ -261,7 +282,7 @@ public struct WorkspaceRoot: View {
 
               if preferences.filesVisible {
                 ResizableDivider(
-                  dimension: $preferences.filesHeight, axis: .vertical,
+                  dimension: $preferences.filesHeight, preview: $filesPreview, axis: .vertical,
                   range: 160...bottomLimit, direction: -1,
                   labelKey: "layout.resizeFiles")
               }
@@ -269,7 +290,8 @@ public struct WorkspaceRoot: View {
                 .frame(
                   height: preferences.focusMode
                     ? 0
-                    : (preferences.filesVisible ? min(preferences.filesHeight, bottomLimit) : 34)
+                    : (preferences.filesVisible
+                      ? min(filesPreview ?? preferences.filesHeight, bottomLimit) : 34)
                 )
                 .clipped()
                 .allowsHitTesting(!preferences.focusMode)
@@ -279,20 +301,17 @@ public struct WorkspaceRoot: View {
 
             if preferences.inspectorVisible {
               ResizableDivider(
-                dimension: $preferences.inspectorWidth, axis: .horizontal,
+                dimension: $preferences.inspectorWidth, preview: $inspectorPreview,
+                axis: .horizontal,
                 range: 240...inspectorLimit, direction: -1,
                 labelKey: "layout.resizeInspector")
               MonitorPanel()
-                .frame(width: min(preferences.inspectorWidth, inspectorLimit))
+                .frame(width: min(inspectorPreview ?? preferences.inspectorWidth, inspectorLimit))
                 .transition(.move(edge: .trailing))
             }
           }
           .background(palette.canvas)
-          .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-          .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-              .strokeBorder(palette.border, lineWidth: 0.9)
-          }
+          .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
           .padding(.leading, preferences.sidebarVisible ? 0 : 8)
           .padding(.trailing, 8)
           .padding(.bottom, 8)
@@ -310,12 +329,12 @@ public struct WorkspaceRoot: View {
         $0.size
       } action: { size in
         windowSize = size
-        preferences.compactWorkspace = size.width < 1200
+        let compact = size.width < 1200
+        if preferences.compactWorkspace != compact { preferences.compactWorkspace = compact }
       }
-      .onChange(
-        of: workspace.selectedSession != nil || workspace.selectedSplit != nil, initial: true
-      ) { _, active in
-        preferences.hasWorkspaceSession = active
+      .onChange(of: workspace.selectedSession?.connectionOptions.filesOnly == true, initial: true) {
+        _, filesOnly in
+        preferences.filesOnlySession = filesOnly
       }
       .transaction { transaction in
         if reduceMotion {
@@ -323,7 +342,8 @@ public struct WorkspaceRoot: View {
           transaction.animation = nil
         }
       }
-      .focusedSceneValue(\.sshWorkspaceActive, true)
+      .onChange(of: preferences.commandBarPinned) { _, _ in workspace.resetCommandBarOverrides() }
+      .focusedSceneValue(\.sshWorkspaceActive, activeState == .key && !workspace.hasActiveModal)
     }
   }
 
@@ -348,7 +368,11 @@ public struct WorkspaceRoot: View {
       }
 
       override func mouseDown(with event: NSEvent) {
-        window?.performDrag(with: event)
+        if event.clickCount < 2 {
+          window?.performDrag(with: event)
+        } else {
+          super.mouseDown(with: event)
+        }
       }
     }
   }
@@ -363,95 +387,131 @@ public struct WorkspaceRoot: View {
       self.workspace = workspace
     }
 
+    private var enabled: Bool { workspaceActive == true && workspace.acceptsWorkspaceCommands }
+
     public var body: some Commands {
       CommandGroup(replacing: .newItem) {
-        Button(preferences.text("action.newHost")) { workspace.showNewHost = true }
+        Group {
+          Button(preferences.text("action.newHost")) {
+            guard enabled else { return }
+            workspace.showNewHost = true
+          }
           .keyboardShortcut("n")
-        Button(preferences.text("action.findHost")) {
-          preferences.sidebarVisible = true
-          workspace.searchFocused = true
-        }.keyboardShortcut("k")
-        Button(preferences.text("quickConnect.title")) {
-          workspace.showQuickConnect = true
-        }.keyboardShortcut("p")
-        Button(preferences.text("action.newTerminal")) { workspace.addTerminal() }.keyboardShortcut(
-          "t")
+          Button(preferences.text("action.findHost")) {
+            guard enabled else { return }
+            preferences.sidebarVisible = true
+            workspace.searchFocused = true
+          }.keyboardShortcut("k")
+          Button(preferences.text("quickConnect.title")) {
+            guard enabled else { return }
+            workspace.showQuickConnect = true
+          }.keyboardShortcut("p")
+          Button(preferences.text("action.newTerminal")) {
+            guard enabled else { return }
+            workspace.addTerminal()
+          }.keyboardShortcut(
+            "t")
+        }.disabled(!enabled)
       }
       CommandGroup(replacing: .appSettings) {
         SettingsLink { Text(verbatim: preferences.text("settings.menu")) }.keyboardShortcut(",")
       }
       CommandGroup(after: .newItem) {
-        if workspaceActive == true {
+        if enabled {
           Button(preferences.text("action.closeTab")) {
+            guard enabled else { return }
             workspace.requestSessionEnd(workspace.selection)
           }
           .keyboardShortcut("w")
         }
       }
       CommandGroup(after: .pasteboard) {
-        Button(preferences.text("terminal.find.title")) { workspace.showTerminalFind() }
-          .keyboardShortcut("f")
-          .disabled(workspaceActive != true || !workspace.canFindTerminal)
+        Button(preferences.text("terminal.find.title")) {
+          guard enabled else { return }
+          workspace.showTerminalFind()
+        }
+        .keyboardShortcut("f")
+        .disabled(!enabled || !workspace.canFindTerminal)
       }
       CommandMenu(preferences.text("layout.title")) {
-        Button(preferences.text("terminal.split.horizontal")) {
-          workspace.splitSelected(axis: .horizontal)
-        }.keyboardShortcut("d")
-        Button(preferences.text("terminal.split.vertical")) {
-          workspace.splitSelected(axis: .vertical)
-        }.keyboardShortcut("d", modifiers: [.command, .shift])
-        Button(preferences.text("terminal.split.other")) { workspace.focusOtherPane() }
-          .keyboardShortcut("]", modifiers: [.command, .option])
-          .disabled(workspaceActive != true || workspace.selectedSplit == nil)
-        Button(preferences.text("terminal.split.swap")) { workspace.swapSelectedPanes() }
-          .keyboardShortcut("s", modifiers: [.command, .option])
-          .disabled(workspaceActive != true || workspace.selectedSplit == nil)
-        Menu(preferences.text("terminal.split.title")) {
-          TerminalSplitMenu().environment(preferences).environment(workspace)
-        }
-        Divider()
-        Button(preferences.text(preferences.focusMode ? "layout.exitFocus" : "layout.enterFocus")) {
-          preferences.focusMode.toggle()
-        }.keyboardShortcut("f", modifiers: [.command, .shift])
-        Toggle(preferences.text("layout.sidebar"), isOn: $preferences.sidebarVisible)
-          .keyboardShortcut("b")
-        Toggle(preferences.text("layout.inspector"), isOn: $preferences.inspectorVisible)
-          .keyboardShortcut("i")
-        Toggle(preferences.text("layout.files"), isOn: $preferences.filesVisible).keyboardShortcut(
-          "j")
-        Divider()
-        Button(preferences.text("terminal.tab.previous")) { selectAdjacentTab(offset: -1) }
-          .keyboardShortcut("[", modifiers: [.command, .shift])
-          .disabled(workspace.tabs.count < 2)
-        Button(preferences.text("terminal.tab.next")) { selectAdjacentTab(offset: 1) }
-          .keyboardShortcut("]", modifiers: [.command, .shift])
-          .disabled(workspace.tabs.count < 2)
-        ForEach(1...9, id: \.self) { index in
-          Button {
-            selectTab(number: index)
-          } label: {
-            Text(verbatim: "\(preferences.text("terminal.tab")) \(index)")
+        Group {
+          Button(preferences.text("terminal.split.horizontal")) {
+            guard enabled else { return }
+            workspace.splitSelected(axis: .horizontal)
+          }.keyboardShortcut("d")
+          Button(preferences.text("terminal.split.vertical")) {
+            guard enabled else { return }
+            workspace.splitSelected(axis: .vertical)
+          }.keyboardShortcut("d", modifiers: [.command, .shift])
+          Button(preferences.text("terminal.split.other")) {
+            guard enabled else { return }
+            workspace.focusOtherPane()
           }
-          .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
-          .disabled(workspace.tabs.count < 2 || (index < 9 && index > workspace.tabs.count))
-        }
-        Divider()
-        Button(preferences.text("terminal.font.increase")) { preferences.terminalFontSize += 1 }
-          .keyboardShortcut("=", modifiers: .command)
-          .disabled(preferences.terminalFontSize >= 24)
-        Button(preferences.text("terminal.font.decrease")) { preferences.terminalFontSize -= 1 }
-          .keyboardShortcut("-", modifiers: .command)
-          .disabled(preferences.terminalFontSize <= 10)
-        Button(preferences.text("terminal.font.reset")) { preferences.terminalFontSize = 13 }
-          .keyboardShortcut("0", modifiers: .command)
-          .disabled(preferences.terminalFontSize == 13)
-        Divider()
-        Button(preferences.text("layout.reset")) { preferences.resetLayout() }
+          .keyboardShortcut("]", modifiers: [.command, .option])
+          .disabled(workspace.selectedSplit == nil)
+          Button(preferences.text("terminal.split.swap")) {
+            guard enabled else { return }
+            workspace.swapSelectedPanes()
+          }
+          .keyboardShortcut("s", modifiers: [.command, .option])
+          .disabled(workspace.selectedSplit == nil)
+          Menu(preferences.text("terminal.split.title")) {
+            TerminalSplitMenu().environment(preferences).environment(workspace)
+          }
+          Divider()
+          Button(preferences.text(preferences.focusMode ? "layout.exitFocus" : "layout.enterFocus"))
+          {
+            preferences.focusMode.toggle()
+          }.keyboardShortcut("f", modifiers: [.command, .shift])
+          Toggle(preferences.text("layout.sidebar"), isOn: $preferences.sidebarVisible)
+            .keyboardShortcut("b")
+          Toggle(preferences.text("layout.inspector"), isOn: $preferences.inspectorVisible)
+            .keyboardShortcut("i")
+          Toggle(preferences.text("layout.files"), isOn: $preferences.filesVisible)
+            .keyboardShortcut(
+              "j")
+          Divider()
+          Button(preferences.text("terminal.commandInput.title")) {
+            guard enabled, let session = workspace.commandBarSession else { return }
+            session.commandBarOverride = !session.showsCommandBar(
+              pinned: preferences.commandBarPinned)
+          }
+          .keyboardShortcut("j", modifiers: [.command, .shift])
+          .disabled(workspace.commandBarSession == nil)
+          Button(preferences.text("terminal.tab.previous")) { selectAdjacentTab(offset: -1) }
+            .keyboardShortcut("[", modifiers: [.command, .shift])
+            .disabled(workspace.tabs.count < 2)
+          Button(preferences.text("terminal.tab.next")) { selectAdjacentTab(offset: 1) }
+            .keyboardShortcut("]", modifiers: [.command, .shift])
+            .disabled(workspace.tabs.count < 2)
+          ForEach(1...9, id: \.self) { index in
+            Button {
+              guard enabled else { return }
+              selectTab(number: index)
+            } label: {
+              Text(verbatim: "\(preferences.text("terminal.tab")) \(index)")
+            }
+            .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+            .disabled(workspace.tabs.count < 2 || (index < 9 && index > workspace.tabs.count))
+          }
+          Divider()
+          Button(preferences.text("terminal.font.increase")) { preferences.terminalFontSize += 1 }
+            .keyboardShortcut("=", modifiers: .command)
+            .disabled(preferences.terminalFontSize >= 24)
+          Button(preferences.text("terminal.font.decrease")) { preferences.terminalFontSize -= 1 }
+            .keyboardShortcut("-", modifiers: .command)
+            .disabled(preferences.terminalFontSize <= 10)
+          Button(preferences.text("terminal.font.reset")) { preferences.terminalFontSize = 13 }
+            .keyboardShortcut("0", modifiers: .command)
+            .disabled(preferences.terminalFontSize == 13)
+          Divider()
+          Button(preferences.text("layout.reset")) { preferences.resetLayout() }
+        }.disabled(!enabled)
       }
     }
 
     private func selectAdjacentTab(offset: Int) {
-      guard workspace.tabs.count > 1,
+      guard enabled, workspace.tabs.count > 1,
         let current = workspace.tabs.firstIndex(where: { $0.id == workspace.selection })
       else { return }
       let next = (current + offset + workspace.tabs.count) % workspace.tabs.count

@@ -64,6 +64,8 @@ final class TerminalSurface: NSObject, @preconcurrency TerminalViewDelegate {
       // SwiftTerm's AppKit view is not an AX element by default. Expose the
       // input surface without publishing remote terminal contents as AX values.
       view.setAccessibilityElement(true)
+      // Keep scrollback reachable after the PTY stops accepting input.
+      view.setAccessibilityEnabled(true)
       view.setAccessibilityRole(.textArea)
       view.setAccessibilityIdentifier("sshTerminal")
     #endif
@@ -316,7 +318,7 @@ struct NativeTerminalView {
         view.terminalCaretVisible = isConnected
       }
       view.setAccessibilityLabel(accessibilityText)
-      view.setAccessibilityEnabled(isConnected)
+      view.acceptsTerminalInput = session?.canSendInput == true
     }
   }
 #else

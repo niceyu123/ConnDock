@@ -73,6 +73,9 @@ struct SaveDownloadedFile: View {
 
     static func copy(source: URL, destination: URL, consumeTemporary: Bool = false) async throws {
       try await runCopy {
+        guard source.standardizedFileURL != destination.standardizedFileURL else {
+          throw CocoaError(.fileWriteFileExists)
+        }
         let scoped = destination.startAccessingSecurityScopedResource()
         defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
         let manager = FileManager.default
@@ -89,6 +92,7 @@ struct SaveDownloadedFile: View {
         } else {
           try manager.moveItem(at: copy, to: destination)
         }
+        if consumeTemporary { try? manager.removeItem(at: source) }
       }
     }
 
@@ -119,6 +123,7 @@ struct SaveDownloadedFile: View {
           if manager.fileExists(atPath: target.path) { continue }
           do {
             try manager.moveItem(at: copy, to: target)
+            try? manager.removeItem(at: source)
             return target
           } catch let error as CocoaError where error.code == .fileWriteFileExists {
             continue
@@ -129,11 +134,9 @@ struct SaveDownloadedFile: View {
     }
 
     private static func stage(_ source: URL, at destination: URL, consumeTemporary: Bool) throws {
-      // Only move disposable, closed downloads. Manual Save must keep its source for retries.
-      // A cross-volume rename fails without copying, so the cancellable fallback still applies.
-      if consumeTemporary,
-        renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) == 0
-      {
+      // Stage a copy-on-write clone on APFS. Keep the original until publication
+      // succeeds, including when cancelled between staging and publication.
+      if consumeTemporary, clonefile(source.path, destination.path, 0) == 0 {
         return
       }
       let input = try FileHandle(forReadingFrom: source)

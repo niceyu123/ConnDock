@@ -90,8 +90,17 @@ final class StoredHostGroup {
 
 /// Nonsecret form data. Authentication material has a separate Keychain type.
 struct HostDraft {
+  static func validLabel(_ value: String, limit: Int) -> Bool {
+    value.count <= limit
+      && !value.unicodeScalars.contains {
+        CharacterSet.controlCharacters.contains($0) || $0.properties.isBidiControl
+          || $0 == "\u{2028}" || $0 == "\u{2029}"
+      }
+  }
+
   static func validHostname(_ value: String) -> Bool {
     !value.isEmpty && value.utf8.count <= 253
+      && value.unicodeScalars.count(where: { $0 == ":" }) != 1
       && !value.contains { $0.isWhitespace || $0.isNewline || $0 == "/" || $0 == "@" }
       && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
   }

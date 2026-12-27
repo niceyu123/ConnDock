@@ -68,12 +68,15 @@ pub(crate) fn validate(
                 serde_json::from_value(arguments.clone()).map_err(invalid)?;
             validate_host_id(&args.host_id)?;
             if args.service_name.is_empty()
-                || args.service_name.len() > 255
-                || !args.service_name.as_bytes()[0].is_ascii_alphanumeric()
+                || args.service_name.len() > 128
+                || (!args.service_name.ends_with(".service")
+                    && (args.service_name.contains('.') || args.service_name.len() > 120))
+                || args.service_name.contains("..")
+                || !args.service_name.as_bytes()[0].is_ascii_alphabetic()
                 || !args
                     .service_name
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.@:-".contains(&b))
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b))
             {
                 return Err("INVALID_ARGUMENTS");
             }
@@ -87,7 +90,7 @@ pub(crate) fn validate(
                 || args
                     .path
                     .chars()
-                    .any(|c| c.is_control() || is_bidi_control(c))
+                    .any(|c| c.is_control() || is_hidden_separator_or_bidi(c))
                 || args.path.split('/').any(|p| p == "." || p == "..")
                 || args.path.contains("//")
             {
@@ -101,10 +104,9 @@ pub(crate) fn validate(
             if args.command.is_empty()
                 || args.command.len() > 8192
                 || !(1..=60).contains(&args.timeout)
-                || args
-                    .command
-                    .chars()
-                    .any(|c| (c.is_control() && c != '\n' && c != '\t') || is_bidi_control(c))
+                || args.command.chars().any(|c| {
+                    (c.is_control() && c != '\n' && c != '\t') || is_hidden_separator_or_bidi(c)
+                })
             {
                 return Err("INVALID_ARGUMENTS");
             }
@@ -122,8 +124,8 @@ fn validate_host_id(id: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+fn is_hidden_separator_or_bidi(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 pub(crate) fn tools() -> Vec<Tool> {
@@ -139,7 +141,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             "get_host_info" => "Get non-secret connection information for an authorized host.",
             "get_server_metrics" => "Collect Linux resource metrics through the app's fixed read-only collector.",
             "get_service_status" => {
-                properties.insert("service_name".into(), json!({"type":"string","minLength":1,"maxLength":255,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.@:-]*$","description":"Exact systemd unit name authorized in ConnDock."}));
+                properties.insert("service_name".into(), json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z][A-Za-z0-9_.@-]*$","description":"Exact systemd unit name authorized in ConnDock, up to 128 bytes including .service."}));
                 required.push("service_name");
                 "Query an explicitly authorized systemd service through the fixed status collector."
             }
@@ -220,6 +222,8 @@ mod tests {
             "pwd\u{0}whoami".into(),
             "pwd\rwhoami".into(),
             "pwd\u{1b}[2J".into(),
+            "pwd\u{2028}".into(),
+            "pwd\u{2029}".into(),
             "pwd\u{202e}".into(),
             "pwd\u{2066}".into(),
         ] {
@@ -278,6 +282,24 @@ mod tests {
 
     #[test]
     fn service_and_path_reject_shell_fragments_and_ambiguous_paths() {
+        for name in ["x".repeat(120), format!("{}.service", "x".repeat(120))] {
+            assert!(
+                check(
+                    "get_service_status",
+                    json!({"host_id": HOST, "service_name": name})
+                )
+                .is_ok()
+            );
+        }
+        for name in ["x".repeat(121), format!("{}.service", "x".repeat(121))] {
+            assert_eq!(
+                check(
+                    "get_service_status",
+                    json!({"host_id": HOST, "service_name": name})
+                ),
+                Err("INVALID_ARGUMENTS")
+            );
+        }
         for service in ["sshd; id", "$(whoami)", "-bad", "a\nsshd", "../sshd", ""] {
             assert_eq!(
                 check(

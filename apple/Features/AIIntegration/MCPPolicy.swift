@@ -100,7 +100,8 @@
           command.utf8.count <= 8192,
           !command.unicodeScalars.contains(where: { scalar in
             (CharacterSet.controlCharacters.contains(scalar) && scalar != "\n" && scalar != "\t")
-              || scalar.properties.generalCategory == .format
+              || scalar.properties.generalCategory == .format || scalar == "\u{2028}"
+              || scalar == "\u{2029}"
           })
         else { throw MCPFailure("INVALID_ARGUMENTS") }
         result.command = command
@@ -126,7 +127,8 @@
     }
 
     static func validService(_ name: String) -> Bool {
-      !name.isEmpty && name.utf8.count <= 128 && name.first?.isASCII == true
+      !name.isEmpty && name.utf8.count <= (name.hasSuffix(".service") ? 128 : 120)
+        && name.first?.isASCII == true
         && name.first?.isLetter == true
         && name.utf8.allSatisfy {
           (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0)
@@ -142,18 +144,29 @@
       guard path.hasPrefix("/"), path.utf8.count <= 4096,
         !path.unicodeScalars.contains(where: {
           CharacterSet.controlCharacters.contains($0) || $0.properties.generalCategory == .format
+            || $0 == "\u{2028}" || $0 == "\u{2029}"
         })
       else { return false }
       let parts = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
       guard !parts.contains(".."), !parts.contains("."), !path.contains("//") else { return false }
       let blocked: Set<String> = [
-        ".ssh", ".aws", ".gnupg", ".kube", ".azure", ".credentials", ".env",
+        ".ssh", ".aws", ".gnupg", ".kube", ".azure", ".credentials", ".env", ".docker",
+        ".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "credentials.json",
+        "application_default_credentials.json", "id_rsa", "id_ed25519", "authorized_keys",
       ]
-      guard !parts.contains(where: { blocked.contains($0.lowercased()) }) else { return false }
-      let normalized =
-        path.count > 1 ? path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) : ""
-      return !["proc", "sys", "dev", "etc/ssh"].contains {
-        normalized == $0 || normalized.hasPrefix($0 + "/")
+      var inConfig = false
+      for part in parts {
+        let lower = part.lowercased()
+        guard part.utf8.count <= 1024, !blocked.contains(lower), !lower.hasPrefix(".env."),
+          !(inConfig && lower == "gcloud")
+        else { return false }
+        inConfig = lower == ".config"
+      }
+      return ![
+        "/proc", "/sys", "/dev", "/etc/ssh", "/private/etc/ssh", "/etc/ssl/private",
+        "/private/etc/ssl/private",
+      ].contains {
+        path == $0 || path.hasPrefix($0 + "/")
       }
     }
     static func allows(_ path: String, roots: [String]) -> Bool {
@@ -180,17 +193,32 @@
     var roots: [String] = []
     var services: [String] = []
     @MainActor init(
-      host: StoredHost, tools: Set<MCPTool> = [], roots: [String] = [], services: [String] = []
+      host: StoredHost, library: HostLibrary? = nil, tools: Set<MCPTool> = [], roots: [String] = [],
+      services: [String] = []
     ) {
-      identity = Self.identity(host)
+      identity = Self.identity(host, library: library)
       self.tools = tools
       self.roots = roots
       self.services = services
     }
-    @MainActor static func identity(_ host: StoredHost) -> String {
-      let fields = [
-        host.hostname.lowercased(), String(host.port), host.username, host.authMethodRaw,
-      ]
+    @MainActor static func identity(_ host: StoredHost, library: HostLibrary? = nil) -> String {
+      func endpoint(_ row: StoredHost) -> [String] {
+        let options = library?.connectionOptions(for: row.id) ?? HostConnectionOptions()
+        return [
+          row.id.uuidString, row.hostname.lowercased(), String(row.port), row.username,
+          row.authMethodRaw,
+          options.jumpHostID?.uuidString ?? "", String(options.bastionMode),
+          String(options.allowInteractive),
+          String(options.filesOnly), String(options.environmentBadge == .production),
+          options.agentFingerprint ?? "",
+        ]
+      }
+      var fields = endpoint(host)
+      if let library, let jumpID = library.connectionOptions(for: host.id).jumpHostID,
+        let jump = library.host(jumpID)
+      {
+        fields += endpoint(jump)
+      }
       let data = (try? JSONEncoder().encode(fields)) ?? Data()
       return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
@@ -199,9 +227,9 @@
   struct MCPPolicy: Codable {
     var enabled = false
     var grants: [String: MCPHostGrant] = [:]
-    @MainActor func allows(_ tool: MCPTool, host: StoredHost) -> Bool {
+    @MainActor func allows(_ tool: MCPTool, host: StoredHost, library: HostLibrary? = nil) -> Bool {
       guard enabled, host.deletedAt == nil, let grant = grants[host.id.uuidString],
-        grant.identity == MCPHostGrant.identity(host), !grant.tools.isEmpty
+        grant.identity == MCPHostGrant.identity(host, library: library), !grant.tools.isEmpty
       else { return false }
       return tool == .listHosts || grant.tools.contains(tool)
     }

@@ -7,12 +7,31 @@ private actor TestCredentialStorage: CredentialStorage {
   var items: [String: SavedCredential] = [:]
   var rejectWrites = false
   var rejectDeletes = false
-  func store(_ value: SavedCredential, reference: String) throws {
-    if rejectWrites { throw CredentialStorageError.unavailable }
+  private var pauseWrite = false
+  private var paused: CheckedContinuation<Void, Never>?
+  func suspendNextWrite() { pauseWrite = true }
+  func resume() {
+    paused?.resume()
+    paused = nil
+  }
+  func waitUntilPaused() async throws {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while paused == nil {
+      guard ContinuousClock.now < deadline else { throw CredentialStorageError.unavailable }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+  }
+  func store(_ value: SavedCredential, reference: String) async throws {
     items[reference] = value
+    if pauseWrite {
+      pauseWrite = false
+      await withCheckedContinuation { paused = $0 }
+    }
+    if rejectWrites { throw CredentialStorageError.unavailable }
   }
   func load(reference: String) -> SavedCredential? { items[reference] }
-  func delete(reference: String) throws {
+  func delete(reference: String) async throws {
+    if reference == "paused" { await withCheckedContinuation { paused = $0 } }
     if rejectDeletes { throw CredentialStorageError.unavailable }
     items.removeValue(forKey: reference)
   }
@@ -100,6 +119,8 @@ final class HostPersistenceTests: XCTestCase {
       XCTFail("A failed Keychain write must fail the save")
     } catch {}
     XCTAssertTrue(store.hosts.isEmpty)
+    let itemsAfterFailure = await vault.items.count
+    XCTAssertEqual(itemsAfterFailure, 0)
     let saved = try await store.saveHost(draft)
     let stale = HostDraft(host: saved)
     try store.toggleFavorite(saved.id)
@@ -122,6 +143,11 @@ final class HostPersistenceTests: XCTestCase {
     XCTAssertEqual(store.matching(favoritesOnly: true).count, 1)
     try store.markConnected(saved.id)
     XCTAssertEqual(store.matching(recentOnly: true).count, 1)
+    let other = try await store.saveHost(
+      HostDraft(displayName: "中文 SERVER", hostname: "other.invalid", username: "tester"))
+    XCTAssertTrue(store.duplicateTitles.contains(saved.title.lowercased()))
+    try await store.deleteHost(other.id)
+    XCTAssertTrue(store.duplicateTitles.isEmpty)
     try await store.deleteHost(saved.id)
     XCTAssertTrue(store.hosts.isEmpty)
   }
@@ -152,6 +178,91 @@ final class HostPersistenceTests: XCTestCase {
       try store.renameGroup(group.id, name: "Stale", expectedRevision: originalRevision))
     XCTAssertThrowsError(try store.createGroup(name: "renamed"))
     XCTAssertEqual(store.groups.first?.name, "Renamed")
+  }
+
+  func testCancelledSaveRetiresNewKeyAndFlushesDeferredConnections() async throws {
+    let (defaults, domain) = try isolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let vault = TestCredentialStorage()
+    let store = try HostLibrary(memoryOnly: true, vault: vault, cleanupDefaults: defaults)
+    let host = try await store.saveHost(
+      HostDraft(displayName: "before", hostname: "a.invalid", username: "u"),
+      credential: .password(UUID().uuidString), rememberCredential: true)
+    let original = host.credentialRef
+    XCTAssertTrue(NewHostSheet.defaultRememberCredential(for: host))
+    await vault.suspendNextWrite()
+    let saving = Task {
+      var draft = HostDraft(host: host)
+      draft.displayName = "after"
+      _ = try await store.saveHost(
+        draft, credential: .password(UUID().uuidString), rememberCredential: true)
+    }
+    try await vault.waitUntilPaused()
+    try store.markConnected(host.id)
+    let latest = Date()
+    try store.markConnected(host.id)
+    XCTAssertNil(host.lastConnectedAt)
+    saving.cancel()
+    await vault.resume()
+    do {
+      try await saving.value
+      XCTFail("Cancelled save")
+    } catch is CancellationError {}
+    XCTAssertGreaterThanOrEqual(try XCTUnwrap(host.lastConnectedAt), latest)
+    XCTAssertFalse(store.context.hasChanges)
+    XCTAssertEqual(host.displayName, "before")
+    XCTAssertEqual(host.credentialRef, original)
+    let count = await vault.items.count
+    XCTAssertEqual(count, 1)
+  }
+
+  func testHostAndBackupRejectInvalidLabelsAndEmbeddedPorts() async throws {
+    let store = try HostLibrary(memoryOnly: true)
+    _ = try await store.saveHost(
+      HostDraft(displayName: "valid", hostname: "a.invalid", username: "u"))
+    let original = try await ConfigurationSnapshot.capture(from: store)
+    let password = UUID().uuidString
+    let encrypted = try ConfigurationArchiveCryptor.sealSnapshot(original, password: password)
+    var snapshot = try ConfigurationArchiveCryptor.openSnapshot(encrypted, password: password)
+    for text in ["A\tB", "A\u{202e}B", "A\u{2029}B"] {
+      XCTAssertThrowsError(try store.createGroup(name: text))
+      do {
+        _ = try await store.saveHost(
+          HostDraft(displayName: text, hostname: "a.invalid", username: "u"))
+        XCTFail("Invalid name")
+      } catch HostLibraryError.invalidHost {}
+      snapshot.hosts[0].configuration.displayName = text
+      XCTAssertThrowsError(try snapshot.validate())
+    }
+    snapshot.hosts[0].configuration.displayName = "ok"
+    snapshot.hosts[0].configuration.hostname = "example.invalid:2222"
+    XCTAssertThrowsError(try snapshot.validate())
+    XCTAssertFalse(HostDraft.validHostname("example.invalid:2222"))
+    XCTAssertTrue(HostDraft.validHostname("2001:db8::1"))
+  }
+
+  func testRetireMergesConcurrentFailuresAndDropsReferencedPendingItems() async throws {
+    let (defaults, domain) = try isolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let vault = TestCredentialStorage()
+    let store = try HostLibrary(memoryOnly: true, vault: vault, cleanupDefaults: defaults)
+    let row = try await store.saveHost(
+      HostDraft(displayName: "A", hostname: "a.invalid", username: "u"),
+      credential: .password(UUID().uuidString), rememberCredential: true)
+    let key = "credentials.pendingDeletion.v1"
+    let first = Task { await store.retire("paused") }
+    try await vault.waitUntilPaused()
+    await vault.setRejectDeletes(true)
+    await store.retire("failed")
+    await vault.setRejectDeletes(false)
+    await vault.resume()
+    await first.value
+    XCTAssertEqual(defaults.stringArray(forKey: key), ["failed"])
+    defaults.set(["failed", try XCTUnwrap(row.credentialRef)], forKey: key)
+    await store.retryCredentialCleanup()
+    XCTAssertFalse(store.cleanupPending)
+    let saved = try await store.credential(for: row)
+    XCTAssertNotNil(saved)
   }
 
   func testMoveHostBetweenGroupsAndUngrouped() async throws {

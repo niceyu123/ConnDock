@@ -4,8 +4,408 @@ import XCTest
 
 @testable import ConnDockKit
 
+private final class TestRemoteFile: RemoteFile, @unchecked Sendable {
+  override func size() -> UInt64? { 0 }
+  override func readChunk() async throws -> Data { Data() }
+  override func writeChunk(bytes: Data) async throws {}
+  override func finish() async throws {}
+  override func cancel() {}
+}
+
+private final class TestDirectory: RemoteFiles, @unchecked Sendable {
+  private let lock = NSLock()
+  private var closed = false
+  var wasClosed: Bool { lock.withLock { closed } }
+  private var pending: CheckedContinuation<Void, Never>?
+  var isWaiting: Bool { lock.withLock { pending != nil } }
+
+  func releaseListing() {
+    lock.withLock {
+      pending?.resume()
+      pending = nil
+    }
+  }
+
+  override func close() { lock.withLock { closed = true } }
+  override func remove(path: String) async throws {}
+  override func rename(source: String, destination: String) async throws {}
+  override func listDirectory(path: String) async throws -> RemoteDirectoryListing {
+    if path == "/large" {
+      let rows = (1...512).map {
+        RemoteFileEntry(
+          name: "file\($0)", kind: .regular, size: UInt64($0), modifiedSeconds: nil,
+          permissions: nil, uid: nil, gid: nil, ownerName: nil, groupName: nil)
+      }
+      return RemoteDirectoryListing(path: path, entries: rows)
+    }
+    if path == "/delayed" {
+      await withCheckedContinuation { continuation in
+        lock.withLock { pending = continuation }
+      }
+      throw RemoteFailure.Failure(code: .connectionLost)
+    }
+    return RemoteDirectoryListing(path: path, entries: [])
+  }
+
+  override func openReaderCancellable(path: String, operation: RemoteOperation) async throws
+    -> RemoteFile
+  {
+    TestRemoteFile(noHandle: .init())
+  }
+
+  override func openWriterCancellable(
+    path: String, size: UInt64, overwrite: Bool, operation: RemoteOperation
+  ) async throws -> RemoteFile {
+    if overwrite { throw RemoteFailure.Failure(code: .commitUnknown) }
+    return TestRemoteFile(noHandle: .init())
+  }
+}
+
+private final class TestTunnel: LocalTunnel, @unchecked Sendable {
+  private let lock = NSLock()
+  private var active = true
+  override func boundPort() -> UInt16 { 1080 }
+  override func stop() { lock.withLock { active = false } }
+  override func stats() -> TunnelStats {
+    TunnelStats(
+      activeConnections: 0, totalConnections: 0, bytesSent: 0, bytesReceived: 0,
+      isActive: lock.withLock { active })
+  }
+}
+
+private final class TestMonitor: RemoteMonitor, @unchecked Sendable {
+  override func stop() {}
+  override func sample() async throws -> ServerMetrics {
+    ServerMetrics(
+      logicalCpus: 1, loadAverage: [], swapTotal: nil, swapUsed: nil, mounts: [],
+      interfaces: [], system: "test", uptimeSeconds: 1, cpuPercent: nil,
+      memoryTotal: 10, memoryUsed: 4, diskTotal: 0, diskUsed: 0, diskPercent: 0,
+      receiveBytesPerSecond: nil, transmitBytesPerSecond: nil)
+  }
+}
+
+private final class TestServiceConnection: SshConnection, @unchecked Sendable {
+  private let lock = NSLock()
+  private var opened: [TestDirectory] = []
+  var clients: [TestDirectory] { lock.withLock { opened } }
+  let tunnel = TestTunnel(noHandle: .init())
+
+  override func openFilesCancellable(operation: RemoteOperation) async throws -> RemoteFiles {
+    let client = TestDirectory(noHandle: .init())
+    lock.withLock { opened.append(client) }
+    await Task.yield()
+    return client
+  }
+
+  override func startLinuxMonitor() throws -> RemoteMonitor { TestMonitor(noHandle: .init()) }
+
+  override func startSocks5Forward(localPort: UInt16) async throws -> LocalTunnel {
+    try await Task.sleep(for: .milliseconds(30))
+    return tunnel
+  }
+}
+
 @MainActor
 final class RemoteServicesTests: XCTestCase {
+  private func waitFor(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+    while !condition() {
+      guard ContinuousClock.now < deadline else { throw CocoaError(.userCancelled) }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+  }
+
+  private func entry(_ name: String, kind: RemoteEntryKind) -> RemoteFileEntry {
+    RemoteFileEntry(
+      name: name, kind: kind, size: nil, modifiedSeconds: nil, permissions: nil,
+      uid: nil, gid: nil, ownerName: nil, groupName: nil)
+  }
+
+  func testSharedTreeOpeningAndLateCancelledFailureRespectReplacement() async throws {
+    let connection = TestServiceConnection(noHandle: .init())
+    let files = RemoteFilesModel(connection: connection)
+    files.setConnected(true)
+    files.loadSubdirectories(of: "/delayed")
+    files.loadSubdirectories(of: "/second")
+    try await waitFor {
+      files.loadedTreePaths.contains("/second") && connection.clients.first?.isWaiting == true
+    }
+    XCTAssertEqual(connection.clients.count, 1)
+    let old = try XCTUnwrap(connection.clients.first)
+    defer { old.releaseListing() }
+    files.pauseBrowser()
+    files.resumeBrowser()
+    files.loadSubdirectories(of: "/new")
+    try await waitFor { files.loadedTreePaths.contains("/new") }
+    let replacement = try XCTUnwrap(connection.clients.last)
+    XCTAssertFalse(old === replacement)
+    XCTAssertTrue(old.wasClosed)
+    old.releaseListing()
+    await Task.yield()
+    files.loadSubdirectories(of: "/after")
+    try await waitFor { files.loadedTreePaths.contains("/after") }
+    XCTAssertEqual(connection.clients.count, 2)
+    XCTAssertFalse(replacement.wasClosed)
+  }
+
+  func testTreeInvalidationUsesDirectoryBoundariesAndPreservesExpandedAncestors() async throws {
+    let files = RemoteFilesModel(connection: TestServiceConnection(noHandle: .init()))
+    files.setConnected(true)
+    files.browse("/")
+    try await waitFor { !files.isLoading }
+    files.expandedTreePaths = ["/keep/child"]
+    for path in ["/keep", "/keep/child"] + (0...130).map({ "/dir\($0)" }) {
+      files.loadSubdirectories(of: path)
+    }
+    try await waitFor { files.loadingTreePaths.isEmpty }
+    XCTAssertTrue(files.loadedTreePaths.contains("/keep"))
+    XCTAssertTrue(files.loadedTreePaths.contains("/keep/child"))
+    files.expandedTreePaths = ["/a/b", "/ab", "/other/d"]
+    for path in ["/a", "/a/b", "/ab", "/other/d"] { files.loadSubdirectories(of: path) }
+    try await waitFor { files.loadingTreePaths.isEmpty }
+    await files.rename(entry("a", kind: .directory), to: "renamed")
+    try await waitFor { !files.isLoading }
+    XCTAssertNil(files.subdirectoriesByPath["/a/b"])
+    XCTAssertFalse(files.loadedTreePaths.contains("/a"))
+    XCTAssertTrue(files.loadedTreePaths.contains("/ab"))
+    await files.remove(entry("other", kind: .directory))
+    try await waitFor { !files.isLoading }
+    XCTAssertFalse(files.loadedTreePaths.contains("/other/d"))
+    XCTAssertNil(files.subdirectoriesByPath["/other"])
+  }
+
+  func testRefreshAgeAndEditorBoundaries() {
+    let now = ContinuousClock.now
+    XCTAssertFalse(RemoteFilesModel.isStale(now.advanced(by: .seconds(-29)), now: now))
+    XCTAssertTrue(RemoteFilesModel.isStale(now.advanced(by: .seconds(-30)), now: now))
+    let length = ("A🙂" as NSString).length
+    XCTAssertEqual(
+      NativeCodeTextView.clampedSelection(NSRange(location: 1, length: Int.max), length: length),
+      NSRange(location: 1, length: 2))
+    XCTAssertEqual(
+      NativeCodeTextView.clampedSelection(NSRange(location: NSNotFound, length: 10), length: 0),
+      NSRange(location: 0, length: 0))
+    XCTAssertTrue(
+      RemoteEditRequest(
+        entry: entry("link", kind: .symlink), remotePath: "/link", previewOnly: false
+      )
+      .previewOnly)
+  }
+
+  func testWriteQueueSerializesExactBytesAndReleasesCancelledWaiters() async throws {
+    let queue = RemoteWriteQueue()
+    let key = RemoteWriteQueue.Key(server: nil, path: "/é")
+    let distinct = RemoteWriteQueue.Key(server: nil, path: "/e\u{301}")
+    try await queue.acquire(key)
+    try await queue.acquire(distinct)
+    queue.release(distinct)
+    let blocked = Task { try await queue.acquire(key) }
+    await Task.yield()
+    blocked.cancel()
+    do {
+      try await blocked.value
+      XCTFail("Cancelled write must not acquire the path")
+    } catch is CancellationError {}
+    var acquired = false
+    let next = Task {
+      try await queue.acquire(key)
+      acquired = true
+      queue.release(key)
+    }
+    await Task.yield()
+    XCTAssertFalse(acquired)
+    queue.release(key)
+    try await next.value
+    XCTAssertTrue(acquired)
+  }
+
+  func testPauseRetainsDelayedUploadRefreshAndSamePathWritersQueue() async throws {
+    let files = RemoteFilesModel(connection: TestServiceConnection(noHandle: .init()))
+    files.setConnected(true)
+    files.browse("/")
+    try await waitFor { !files.isLoading }
+    let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data().write(to: source)
+    defer { try? FileManager.default.removeItem(at: source) }
+    let key = RemoteWriteQueue.Key(server: nil, path: RemoteNameID("/" + source.lastPathComponent))
+    try await RemoteWriteQueue.shared.acquire(key)
+    defer { RemoteWriteQueue.shared.release(key) }
+    files.upload(source)
+    files.upload(source)
+    XCTAssertEqual(files.transfers.map(\.status), [.running, .queued])
+    let other = source.appendingPathExtension("other")
+    try Data().write(to: other)
+    defer { try? FileManager.default.removeItem(at: other) }
+    files.upload(other)
+    try await waitFor { files.transfers.last?.status == .completed }
+    let revision = files.directoryRevision
+    files.pauseBrowser()
+    files.resumeBrowser()
+    XCTAssertGreaterThan(files.directoryRevision, revision)
+    for transfer in files.transfers { files.cancel(transfer) }
+    try await waitFor { files.transfers.allSatisfy { $0.task == nil } }
+  }
+
+  func testDownloadRetryRefreshesDirectoryGrantAfterReconnect() async throws {
+    let files = RemoteFilesModel(connection: TestServiceConnection(noHandle: .init()))
+    files.setConnected(true)
+    let old = DownloadDirectoryLease(url: FileManager.default.temporaryDirectory, scoped: false)
+    files.download(entry("retry", kind: .regular), toDirectory: old)
+    let transfer = try XCTUnwrap(files.transfers.first)
+    files.setConnected(false)
+    try await waitFor { transfer.task == nil }
+    XCTAssertNil(transfer.downloadDirectoryLease)
+    files.setConnected(true)
+    let domain = "ConnDock.Retry." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    files.retry(transfer, preferences: AppPreferences(defaults: defaults))
+    XCTAssertNotNil(transfer.downloadDirectoryLease)
+    XCTAssertFalse(transfer.downloadDirectoryLease === old)
+    files.cancel(transfer)
+    try await waitFor { transfer.task == nil }
+  }
+
+  func testCommitUnknownRetryRequiresNewOverwriteApproval() async throws {
+    let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data().write(to: source)
+    defer { try? FileManager.default.removeItem(at: source) }
+    let files = RemoteFilesModel(connection: TestServiceConnection(noHandle: .init()))
+    files.setConnected(true)
+    files.upload(source, overwrite: true)
+    let transfer = try XCTUnwrap(files.transfers.first)
+    try await waitFor { transfer.task == nil }
+    XCTAssertEqual(transfer.errorKey, "remote.error.commitUnknown")
+    files.retry(transfer)
+    XCTAssertFalse(transfer.overwrite)
+    try await waitFor { transfer.task == nil }
+    XCTAssertEqual(transfer.status, .completed)
+  }
+
+  func testFailedLocalExportPreservesCompletedDownloadForManualSave() async throws {
+    let files = RemoteFilesModel(connection: TestServiceConnection(noHandle: .init()))
+    files.setConnected(true)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data().write(to: folder)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    files.download(entry("copy", kind: .regular), to: folder.appendingPathComponent("copy"))
+    let transfer = try XCTUnwrap(files.transfers.first)
+    try await waitFor { transfer.task == nil }
+    XCTAssertTrue(transfer.needsExport)
+    XCTAssertEqual(transfer.errorKey, "sftp.error.export")
+    XCTAssertTrue(files.unsavedDownloadIDs.contains(transfer.id))
+    files.endSession(userInitiated: false)
+    files.clearFinishedTransfers()
+    XCTAssertEqual(files.transfers.count, 1)
+    let cache = try XCTUnwrap(transfer.downloadedURL)
+    XCTAssertEqual(try Data(contentsOf: cache), Data())
+    try await FileExportIO.copy(source: cache, destination: folder)
+    transfer.didExport(to: folder)
+    XCTAssertFalse(transfer.needsExport)
+    XCTAssertNil(transfer.errorKey)
+    try await waitFor { !FileManager.default.fileExists(atPath: cache.path) }
+  }
+
+  func testTransferCacheSkipsActiveAndUnrelatedDirectories() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    let unrelated = root.appendingPathComponent("keep")
+    let orphan = root.appendingPathComponent(UUID().uuidString)
+    try manager.createDirectory(at: unrelated, withIntermediateDirectories: true)
+    try manager.createDirectory(at: orphan, withIntermediateDirectories: true)
+    let first = try TransferCache.prepare(root)
+    defer { try? first.close() }
+    XCTAssertFalse(manager.fileExists(atPath: orphan.path))
+    XCTAssertTrue(manager.fileExists(atPath: unrelated.path))
+    try manager.createDirectory(at: orphan, withIntermediateDirectories: true)
+    let second = try TransferCache.prepare(root)
+    defer { try? second.close() }
+    XCTAssertTrue(manager.fileExists(atPath: orphan.path))
+  }
+
+  func testTunnelStartCancellationPortConflictAndHiddenLiveness() async throws {
+    let connection = TestServiceConnection(noHandle: .init())
+    let model = TunnelSessionModel(connection: connection)
+    let server = RemoteServerIdentity(
+      ConnectionTarget(
+        displayName: "", host: "example.invalid", port: 22, username: "test",
+        usesPrivateKey: false))
+    let rule = TunnelRule(id: UUID(), server: server, name: "", mode: .socks5, localPort: 1080)
+    let other = TunnelRule(id: UUID(), server: server, name: "", mode: .socks5, localPort: 1080)
+    model.setConnected(true)
+    let first = Task { await model.start(rule) }
+    try await waitFor { model.startingIDs.contains(rule.id) }
+    await model.start(other)
+    XCTAssertEqual(model.ruleErrors[other.id], "tunnels.error.portInUse")
+    model.stop(rule.id)
+    await first.value
+    XCTAssertFalse(model.isInUse(rule.id))
+    XCTAssertNil(model.ruleErrors[rule.id])
+    await model.start(rule)
+    XCTAssertEqual(model.activeCount, 1)
+    connection.tunnel.stop()
+    try await waitFor { model.activeCount == 0 }
+    XCTAssertEqual(model.ruleErrors[rule.id], "tunnels.error.stopped")
+  }
+
+  func testIntervalChangeWakesLongSleep() async throws {
+    let model = ServerMonitorModel(connection: TestServiceConnection(noHandle: .init()))
+    model.intervalSeconds = 60
+    model.setConnected(true)
+    model.setVisible(true)
+    model.start()
+    defer { model.setConnected(false) }
+    try await waitFor { model.history.count == 1 }
+    model.intervalSeconds = 30
+    try await waitFor { model.history.count == 2 }
+    XCTAssertTrue(model.isCollecting)
+  }
+
+  func testFollowTerminalKeepsOnlyLatestPendingDirectoryUntilReady() {
+    var follow = TerminalDirectoryFollow()
+    follow.update("/first", enabled: true, bastionMode: false)
+    XCTAssertNil(follow.takeDestination(current: "/", ready: false))
+    follow.update("/latest///", enabled: true, bastionMode: false)
+    XCTAssertEqual(follow.takeDestination(current: "/", ready: true), "/latest")
+    XCTAssertNil(follow.takeDestination(current: "/", ready: true))
+    follow.update("/latest", enabled: true, bastionMode: false)
+    XCTAssertNil(follow.takeDestination(current: "/latest/", ready: true))
+    follow.update("/private", enabled: true, bastionMode: true)
+    XCTAssertNil(follow.takeDestination(current: "/", ready: true))
+    follow.update("/private", enabled: false, bastionMode: false)
+    XCTAssertNil(follow.takeDestination(current: "/", ready: true))
+  }
+
+  func testLargeDirectoryKeepsRowsDuringFilterAndStateAcrossPanelChanges() async throws {
+    let model = RemoteFilesModel(connection: TestServiceConnection(noHandle: .init()))
+    model.setConnected(true)
+    defer { model.setConnected(false) }
+    model.browse("/large")
+    try await waitFor { !model.isLoading }
+    model.listingSort = .size
+    model.listingAscending = false
+    model.fileFilter = "file512"
+    model.expandedTreePaths = ["/large"]
+    let request = ListingRequest(
+      revision: model.listingRevision, sort: .size, ascending: false,
+      filter: RemoteFileFilter(query: model.fileFilter, hideDotFiles: false))
+    XCTAssertTrue(model.needsListing(request))
+    XCTAssertEqual(model.listing(request)?.rows.count, 512)
+    await model.prepareListing(request)
+    XCTAssertFalse(model.needsListing(request))
+    XCTAssertEqual(model.listing(request)?.rows.first?.name, "file512")
+    model.pauseBrowser()
+    model.resumeBrowser()
+    XCTAssertEqual(model.fileFilter, "file512")
+    XCTAssertEqual(model.listingSort, .size)
+    XCTAssertFalse(model.listingAscending)
+    XCTAssertEqual(model.expandedTreePaths, ["/large"])
+    model.browse("/elsewhere")
+    try await waitFor { !model.isLoading }
+    XCTAssertTrue(model.fileFilter.isEmpty)
+  }
+
   func testMonitorChartWindowTracksSampleChangesAndMissingRates() {
     let cache = MonitorChartCache()
     func sample(_ cpu: Double?, _ rx: Double?, _ tx: Double?) -> MonitorPoint {
@@ -284,5 +684,37 @@ final class RemoteServicesTests: XCTestCase {
     reopened.resetLayout()
     XCTAssertTrue(reopened.sftpTreeVisible)
     XCTAssertEqual(reopened.sftpTreeWidth, 196)
+  }
+
+  func testPrepareBrowseResultPrecomputesSortedListingAndFoldersForNavigation() async {
+    var rows = (1...600).reversed().map {
+      RemoteFileEntry(
+        name: "file\($0).txt", kind: .regular, size: UInt64($0),
+        modifiedSeconds: nil, permissions: nil, uid: nil, gid: nil, ownerName: nil, groupName: nil)
+    }
+    rows.append(
+      RemoteFileEntry(
+        name: "zeta", kind: .directory, size: nil,
+        modifiedSeconds: nil, permissions: nil, uid: nil, gid: nil, ownerName: nil, groupName: nil))
+    rows.append(
+      RemoteFileEntry(
+        name: "alpha", kind: .directory, size: nil,
+        modifiedSeconds: nil, permissions: nil, uid: nil, gid: nil, ownerName: nil, groupName: nil))
+
+    let prepared = await RemoteFilesModel.prepareBrowseResult(
+      rows, replacing: nil, sort: .name, ascending: true,
+      filter: RemoteFileFilter(query: "", hideDotFiles: false), needsFolders: true)
+    XCTAssertTrue(prepared.changed)
+    XCTAssertEqual(prepared.folders, ["alpha", "zeta"])
+    XCTAssertEqual(prepared.ready?.listing.rows.count, 602)
+    XCTAssertEqual(prepared.ready?.listing.rows.prefix(2).map(\.name), ["alpha", "zeta"])
+    XCTAssertEqual(prepared.ready?.listing.position(of: "file10.txt"), 11)
+
+    let unchanged = await RemoteFilesModel.prepareBrowseResult(
+      rows, replacing: rows, sort: .name, ascending: true,
+      filter: RemoteFileFilter(query: "", hideDotFiles: false), needsFolders: false)
+    XCTAssertFalse(unchanged.changed)
+    XCTAssertNil(unchanged.ready)
+    XCTAssertNil(unchanged.folders)
   }
 }

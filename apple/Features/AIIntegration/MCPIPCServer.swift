@@ -21,6 +21,20 @@
       guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &dynamic) == errSecSuccess,
         let dynamic
       else { throw MCPFailure("PEER_NOT_TRUSTED") }
+      var running: SecStaticCode?
+      var information: CFDictionary?
+      guard SecCodeCopyStaticCode(dynamic, [], &running) == errSecSuccess, let running,
+        SecCodeCopySigningInformation(
+          running, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+        let information = information as? [String: Any],
+        let path = information[kSecCodeInfoMainExecutable as String] as? URL,
+        path.resolvingSymlinksInPath() == expectedExecutable.resolvingSymlinksInPath()
+      else { throw MCPFailure("PEER_NOT_TRUSTED") }
+      var pid: pid_t = 0
+      size = socklen_t(MemoryLayout<pid_t>.size)
+      guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0 else {
+        throw MCPFailure("PEER_NOT_TRUSTED")
+      }
       // The helper requirement comes from the sealed running App, never from
       // an unchecked executable that another same-user process replaced.
       var own: SecCode?
@@ -50,20 +64,6 @@
         SecCodeCheckValidity(dynamic, SecCSFlags(rawValue: kSecCSStrictValidate), requirement)
           == errSecSuccess
       else { throw MCPFailure("PEER_NOT_TRUSTED") }
-      var running: SecStaticCode?
-      var information: CFDictionary?
-      guard SecCodeCopyStaticCode(dynamic, [], &running) == errSecSuccess, let running,
-        SecCodeCopySigningInformation(
-          running, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
-        let information = information as? [String: Any],
-        let path = information[kSecCodeInfoMainExecutable as String] as? URL,
-        path.resolvingSymlinksInPath() == expectedExecutable.resolvingSymlinksInPath()
-      else { throw MCPFailure("PEER_NOT_TRUSTED") }
-      var pid: pid_t = 0
-      size = socklen_t(MemoryLayout<pid_t>.size)
-      guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0 else {
-        throw MCPFailure("PEER_NOT_TRUSTED")
-      }
       return MCPSource(pid: pid)
     }
   }
@@ -83,6 +83,7 @@
         _ = Darwin.shutdown(fd, SHUT_RDWR)
       }
     }
+    var isCancelled: Bool { lock.withLock { cancelled } }
     deinit { Darwin.close(fd) }
   }
 
@@ -103,7 +104,7 @@
         return folder.appendingPathComponent("mcp/ipc.sock")
       }
       return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(
-        "tmp/conndock-mcp/ipc.sock")
+        "tmp/mcp/ipc.sock")
     }
     func start(handler: @escaping Handler) throws {
       let executable = Bundle.main.bundleURL.appendingPathComponent(
@@ -122,6 +123,14 @@
     private let helper: URL
     private let handler: MCPIPCServer.Handler
     private let queue = DispatchQueue(label: "ConnDock.MCP.IPC")
+    // Bound workers across listener restarts. No worker waits for user approval.
+    private static let workers: OperationQueue = {
+      let workers = OperationQueue()
+      workers.name = "ConnDock.MCP.Workers"
+      workers.maxConcurrentOperationCount = 4
+      workers.qualityOfService = .userInitiated
+      return workers
+    }()
     private var source: DispatchSourceRead?
     private let lock = NSLock()
     private var stopped = false
@@ -136,23 +145,25 @@
         at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       var attributes = stat()
       guard lstat(folder.path, &attributes) == 0, attributes.st_uid == getuid(),
-        attributes.st_mode & S_IFMT == S_IFDIR, attributes.st_mode & 0o777 == 0o700
+        attributes.st_mode & S_IFMT == S_IFDIR, attributes.st_mode & 0o7777 == 0o700
       else { throw MCPFailure("IPC_UNAVAILABLE") }
+      var address = try Self.address(path)
       if lstat(path, &attributes) == 0 {
         guard attributes.st_uid == getuid(), attributes.st_mode & S_IFMT == S_IFSOCK else {
           throw MCPFailure("IPC_UNAVAILABLE")
         }
         // Only one App instance owns this endpoint; never unlink a live owner.
         let check = socket(AF_UNIX, SOCK_STREAM, 0)
-        if check >= 0 {
-          var address = try Self.address(path)
+        guard check >= 0 else { throw MCPFailure("IPC_UNAVAILABLE") }
+        do {
           let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
               connect(check, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
           }
+          let failure = errno
           Darwin.close(check)
-          guard connected != 0, errno == ECONNREFUSED || errno == ENOENT else {
+          guard connected != 0, failure == ECONNREFUSED || failure == ENOENT else {
             throw MCPFailure("IPC_UNAVAILABLE")
           }
         }
@@ -163,7 +174,6 @@
       lease = MCPSocketLease(fd)
       _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
       _ = fcntl(fd, F_SETFL, O_NONBLOCK)
-      var address = try Self.address(path)
       let bound = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
           bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
@@ -174,6 +184,7 @@
       }
       let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
       self.source = source
+      source.setCancelHandler { [lease] in withExtendedLifetime(lease) {} }
       source.setEventHandler { [weak self] in self?.acceptClients() }
       source.resume()
     }
@@ -190,7 +201,7 @@
       source?.cancel()
       lease.cancel()
       for client in current { client.cancel() }
-      _ = unlink(path)
+      if source != nil { _ = unlink(path) }
     }
     private static func address(_ path: String) throws -> sockaddr_un {
       var address = sockaddr_un()
@@ -219,11 +230,15 @@
         }
         clients[id] = client
         lock.unlock()
-        Task.detached { [self, client] in
-          defer { self.removeClient(id) }
+        Self.workers.addOperation { [self] in
+          let peer: MCPSource
+          do { peer = try MCPPeerVerifier.verify(fd, expectedExecutable: helper) } catch {
+            client.cancel()
+            removeClient(id)
+            return
+          }
           do {
-            let peer = try MCPPeerVerifier.verify(fd, expectedExecutable: helper)
-            let bytes = try Self.readFrame(fd)
+            let bytes = try MCPFrame.readFrame(fd)
             let request = try JSONDecoder().decode(MCPValue.self, from: bytes)
             guard case .object(let fields) = request,
               Set(fields.keys) == ["version", "id", "tool", "arguments"],
@@ -231,64 +246,109 @@
               UUID(uuidString: requestID) != nil, let tool = fields["tool"]?.text,
               case .object(let arguments) = fields["arguments"]
             else { throw MCPFailure("INVALID_ARGUMENTS") }
-            let task = Task { @MainActor in await handler(tool, arguments, peer) }
-            let disconnect = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            disconnect.setEventHandler {
-              var byte: UInt8 = 0
-              let count = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
-              if count >= 0 || (errno != EAGAIN && errno != EINTR) {
-                task.cancel()
-                client.cancel()
-              }
+            Task { @MainActor [self] in
+              serve(id, client: client, tool: tool, arguments: arguments, peer: peer)
             }
-            disconnect.resume()
-            let response = await task.value
-            disconnect.cancel()
-            try Self.writeFrame(fd, try JSONEncoder().encode(response))
           } catch {
-            if let data = try? JSONEncoder().encode(
-              MCPResponse.failure((error as? MCPFailure)?.code ?? "IPC_UNAVAILABLE"))
-            {
-              try? Self.writeFrame(fd, data)
-            }
+            finish(
+              id, client: client,
+              response: .failure((error as? MCPFailure)?.code ?? "INVALID_ARGUMENTS"))
           }
-          client.cancel()
         }
       }
     }
+
+    // Install both source handlers before the main-actor request can finish and cancel it.
+    @MainActor private func serve(
+      _ id: UUID, client: MCPSocketLease, tool: String,
+      arguments: [String: MCPValue], peer: MCPSource
+    ) {
+      let disconnect = DispatchSource.makeReadSource(fileDescriptor: client.fd, queue: queue)
+      disconnect.setCancelHandler { [client] in withExtendedLifetime(client) {} }
+      let task = Task { @MainActor [self] in
+        let response: MCPResponse
+        if client.isCancelled || Task.isCancelled {
+          response = .failure("CANCELLED")
+        } else {
+          response = await handler(tool, arguments, peer)
+        }
+        disconnect.cancel()
+        Self.workers.addOperation { [self] in finish(id, client: client, response: response) }
+      }
+      disconnect.setEventHandler {
+        var byte: UInt8 = 0
+        let count = recv(client.fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+        if count >= 0 || (errno != EAGAIN && errno != EINTR) {
+          task.cancel()
+          client.cancel()
+          disconnect.cancel()
+        }
+      }
+      disconnect.resume()
+    }
+
+    private func finish(_ id: UUID, client: MCPSocketLease, response: MCPResponse) {
+      defer {
+        client.cancel()
+        removeClient(id)
+      }
+      guard let data = try? JSONEncoder().encode(response) else { return }
+      try? MCPFrame.writeFrame(client.fd, data)
+    }
+
     private func removeClient(_ id: UUID) {
       lock.lock()
       defer { lock.unlock() }
       clients.removeValue(forKey: id)
     }
-    static func readFrame(_ fd: Int32) throws -> Data {
-      var timeout = timeval(tv_sec: 5, tv_usec: 0)
-      _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+  }
+
+  enum MCPFrame {
+    static func readFrame(_ fd: Int32, deadline: ContinuousClock.Instant = .now + .seconds(5))
+      throws -> Data
+    {
       var header = [UInt8](repeating: 0, count: 4)
-      try header.withUnsafeMutableBytes { try read(fd, into: $0) }
+      try header.withUnsafeMutableBytes { try read(fd, into: $0, deadline: deadline) }
       let size = header.reduce(0) { ($0 << 8) | Int($1) }
       guard size > 0, size <= 65536 else { throw MCPFailure("INVALID_ARGUMENTS") }
       var bytes = Data(count: size)
-      try bytes.withUnsafeMutableBytes { try read(fd, into: $0) }
+      try bytes.withUnsafeMutableBytes { try read(fd, into: $0, deadline: deadline) }
       return bytes
     }
-    private static func read(_ fd: Int32, into bytes: UnsafeMutableRawBufferPointer) throws {
+    private static func setTimeout(_ fd: Int32, option: Int32, deadline: ContinuousClock.Instant)
+      throws
+    {
+      let remaining = ContinuousClock.now.duration(to: deadline)
+      guard remaining > .zero else { throw MCPFailure("TIMEOUT") }
+      let parts = remaining.components
+      var timeout = timeval(
+        tv_sec: Int(parts.seconds), tv_usec: Int32(parts.attoseconds / 1_000_000_000_000))
+      if timeout.tv_sec == 0 && timeout.tv_usec == 0 { timeout.tv_usec = 1 }
+      guard setsockopt(fd, SOL_SOCKET, option, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
+      else { throw MCPFailure("IPC_UNAVAILABLE") }
+    }
+    private static func read(
+      _ fd: Int32, into bytes: UnsafeMutableRawBufferPointer, deadline: ContinuousClock.Instant
+    ) throws {
       var offset = 0
-      let deadline = Date().addingTimeInterval(5)
       while offset < bytes.count {
-        guard Date() < deadline else { throw MCPFailure("TIMEOUT") }
+        try setTimeout(fd, option: SO_RCVTIMEO, deadline: deadline)
         let count = recv(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, 0)
         if count < 0 && errno == EINTR { continue }
+        if count < 0 && errno == EAGAIN { throw MCPFailure("TIMEOUT") }
         guard count > 0 else { throw MCPFailure("IPC_UNAVAILABLE") }
         offset += count
       }
     }
-    static func writeFrame(_ fd: Int32, _ data: Data) throws {
+    static func writeFrame(
+      _ fd: Int32, _ data: Data, deadline: ContinuousClock.Instant = .now + .seconds(5)
+    ) throws {
       guard !data.isEmpty, data.count <= 1_048_576 else { throw MCPFailure("OUTPUT_LIMIT") }
-      var timeout = timeval(tv_sec: 5, tv_usec: 0)
-      _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
       var noSignal: Int32 = 1
-      _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+      guard
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+          == 0
+      else { throw MCPFailure("IPC_UNAVAILABLE") }
       let size = UInt32(data.count)
       var frame = Data([
         UInt8(size >> 24), UInt8((size >> 16) & 255), UInt8((size >> 8) & 255), UInt8(size & 255),
@@ -296,11 +356,11 @@
       frame.append(data)
       try frame.withUnsafeBytes { bytes in
         var offset = 0
-        let deadline = Date().addingTimeInterval(5)
         while offset < bytes.count {
-          guard Date() < deadline else { throw MCPFailure("TIMEOUT") }
+          try setTimeout(fd, option: SO_SNDTIMEO, deadline: deadline)
           let count = send(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, 0)
           if count < 0 && errno == EINTR { continue }
+          if count < 0 && errno == EAGAIN { throw MCPFailure("TIMEOUT") }
           guard count > 0 else { throw MCPFailure("IPC_UNAVAILABLE") }
           offset += count
         }

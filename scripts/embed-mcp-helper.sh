@@ -27,7 +27,12 @@ HELPER_IDENTIFIER="${PRODUCT_BUNDLE_IDENTIFIER}.mcp"
 if [[ "${CODE_SIGNING_ALLOWED:-YES}" == YES ]]; then
     IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
     [[ -n "$IDENTITY" ]] || IDENTITY=-
-    ARGS=(--force --sign "$IDENTITY" --timestamp=none)
+    ARGS=(--force --sign "$IDENTITY")
+    if [[ "$IDENTITY" == - ]]; then
+        ARGS+=(--timestamp=none)
+    else
+        ARGS+=(--timestamp)
+    fi
     if [[ "${CONFIGURATION:-}" != Local ]]; then
         ARGS+=(--options runtime --entitlements "$ROOT/apple/Apps/macOS/MCPHelper.entitlements")
     fi

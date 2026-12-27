@@ -293,7 +293,8 @@ struct TunnelsPanel: View {
 
       if starting {
         ProgressView().controlSize(.small).frame(width: 24, height: 24)
-      } else if active != nil {
+      }
+      if starting || active != nil {
         IconButton(key: "tunnels.stop", symbol: "stop.fill") {
           model.stop(rule.id)
         }
@@ -307,7 +308,7 @@ struct TunnelsPanel: View {
             guard let session = workspace.selectedSession, session.tunnels === model,
               preferences.tunnelRules.items(for: session.target).contains(rule)
             else { return }
-            await model.start(rule)
+            await model.start(rule, workspace: workspace)
           }
         }
         .foregroundStyle(model.isConnected ? palette.accentText : .secondary)

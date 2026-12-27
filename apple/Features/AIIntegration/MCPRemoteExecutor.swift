@@ -17,7 +17,7 @@
       guard !options.allowInteractive && invocation.host.authMethod.needsCredential else {
         throw MCPFailure("INTERACTIVE_AUTH_REQUIRED")
       }
-      var jumpConnection: SshConnection?
+      defer { control.close() }
       if let jumpID = options.jumpHostID {
         guard let jump = invocation.library.host(jumpID), jumpID != invocation.host.id,
           invocation.library.connectionOptions(for: jumpID).jumpHostID == nil,
@@ -27,50 +27,26 @@
           throw MCPFailure("JUMP_UNAVAILABLE")
         }
         let jumpTarget = jump.target
-        let jumpRevision = jump.syncRevision
-        guard let fp = try trustStore.fingerprint(host: jumpTarget.host, port: jumpTarget.port),
-          let credential = try await invocation.library.credential(
-            for: jump, allowsUserInteraction: false)
-        else {
-          throw MCPFailure("JUMP_UNAVAILABLE")
-        }
+        let (fp, credential) = try await credentials(
+          for: jump, target: jumpTarget, library: invocation.library)
         try control.check()
-        guard invocation.library.host(jumpID)?.syncRevision == jumpRevision else {
+        guard invocation.library.host(jumpID)?.target.hasSameIdentity(as: jumpTarget) == true else {
           throw MCPFailure("JUMP_UNAVAILABLE")
         }
-        let parent = try connectAdvanced(
-          request: ConnectionRequest(
-            host: jumpTarget.host, port: jumpTarget.port, username: jumpTarget.username,
-            trustedFingerprint: fp, columns: 80, rows: 24, timeoutSeconds: 20),
-          authentication: credential.request,
-          transportOnly: true, allowInteractive: false, jump: nil)
-        control.connection = parent
-        do { try await waitForTransport(parent, control: control) } catch {
-          parent.disconnect()
-          throw error
-        }
-        jumpConnection = parent
+        let parent: SshConnection
+        do {
+          parent = try connectAdvanced(
+            request: ConnectionRequest(
+              host: jumpTarget.host, port: jumpTarget.port, username: jumpTarget.username,
+              trustedFingerprint: fp, columns: 80, rows: 24, timeoutSeconds: 20),
+            authentication: credential.request,
+            transportOnly: true, allowInteractive: false, jump: nil)
+        } catch { throw MCPFailure("CONNECTION_FAILED") }
+        control.jumpConnection = parent
+        try await waitForTransport(parent, control: control)
       }
-      defer { jumpConnection?.disconnect() }
-      let fingerprint: String
-      do {
-        guard let saved = try trustStore.fingerprint(host: target.host, port: target.port) else {
-          throw MCPFailure("HOST_TRUST_REQUIRED")
-        }
-        fingerprint = saved
-      } catch let error as MCPFailure { throw error } catch {
-        throw MCPFailure("HOST_TRUST_FAILED")
-      }
-      let credential: SavedCredential
-      do {
-        guard
-          let saved = try await invocation.library.credential(
-            for: invocation.host, allowsUserInteraction: false)
-        else {
-          throw MCPFailure("CREDENTIAL_UNAVAILABLE")
-        }
-        credential = saved
-      } catch { throw MCPFailure("CREDENTIAL_UNAVAILABLE") }
+      let (fingerprint, credential) = try await credentials(
+        for: invocation.host, target: target, library: invocation.library)
       try control.check()
       let connection: SshConnection
       do {
@@ -79,18 +55,27 @@
             host: target.host, port: target.port, username: target.username,
             trustedFingerprint: fingerprint, columns: 80, rows: 24, timeoutSeconds: 20),
           authentication: credential.request, transportOnly: true, allowInteractive: false,
-          jump: jumpConnection)
+          jump: control.jumpConnection)
       } catch { throw MCPFailure("CONNECTION_FAILED") }
       control.connection = connection
-      defer {
-        connection.disconnect()
-        control.connection = nil
-      }
       try await waitForTransport(connection, control: control)
       try control.check()
       do {
         return try await executeTool(invocation, connection: connection, control: control)
       }
+    }
+
+    private func credentials(for host: StoredHost, target: ConnectionTarget, library: HostLibrary)
+      async throws -> (String, SavedCredential)
+    {
+      let fingerprint: String?
+      do {
+        fingerprint = try trustStore.fingerprint(host: target.host, port: target.port)
+      } catch { throw MCPFailure("HOST_TRUST_FAILED") }
+      guard let fingerprint else { throw MCPFailure("HOST_TRUST_REQUIRED") }
+      guard let credential = try? await library.credential(for: host, allowsUserInteraction: false)
+      else { throw MCPFailure("CREDENTIAL_UNAVAILABLE") }
+      return (fingerprint, credential)
     }
 
     private func waitForTransport(_ connection: SshConnection, control: MCPExecutionControl)
@@ -194,6 +179,7 @@
         case .cancelled: throw MCPFailure("CANCELLED")
         case .timeout: throw MCPFailure("TIMEOUT")
         case .permissionDenied: throw MCPFailure("PERMISSION_DENIED")
+        case .invalidServiceName, .invalidCommand: throw MCPFailure("INVALID_ARGUMENTS")
         case .invalidPath: throw MCPFailure("PATH_NOT_AUTHORIZED")
         case .unsupported: throw MCPFailure("UNSUPPORTED")
         case .directoryTooLarge, .outputLimit: throw MCPFailure("OUTPUT_LIMIT")

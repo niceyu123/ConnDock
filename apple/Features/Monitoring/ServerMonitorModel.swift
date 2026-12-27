@@ -12,7 +12,12 @@ struct MonitorPoint: Identifiable {
 final class ServerMonitorModel {
   private(set) var latest: ServerMetrics?
   private(set) var history: [MonitorPoint] = []
-  var intervalSeconds = 5
+  var intervalSeconds = 5 {
+    didSet {
+      if oldValue != intervalSeconds { delay?.cancel() }
+    }
+  }
+  @ObservationIgnored private var delay: Task<Void, Never>?
   private(set) var isPaused = true
   private(set) var isCollecting = false
   private(set) var sampledAt: Date?
@@ -32,6 +37,7 @@ final class ServerMonitorModel {
   }
 
   deinit {
+    delay?.cancel()
     collector?.stop()
     task?.cancel()
   }
@@ -80,6 +86,8 @@ final class ServerMonitorModel {
   }
   private func stopTask() {
     generation += 1
+    delay?.cancel()
+    delay = nil
     collector?.stop()
     collector = nil
     task?.cancel()
@@ -108,7 +116,14 @@ final class ServerMonitorModel {
                   + elapsed.components.attoseconds / 1_000_000_000_000_000))
             guard !Task.isCancelled, self?.generation == revision else { return }
             self?.accept(metrics, durationMs: ms)
-            try await Task.sleep(for: .seconds(self?.intervalSeconds ?? 5))
+            // Changing the interval wakes only the delay. Keep the collector's
+            // previous counters and never overlap two samples.
+            let seconds = self?.intervalSeconds ?? 5
+            let delay = Task<Void, Never> { try? await Task.sleep(for: .seconds(seconds)) }
+            self?.delay = delay
+            await delay.value
+            guard self?.generation == revision else { return }
+            self?.delay = nil
           }
         } catch {
           if !Task.isCancelled, self?.generation == revision {

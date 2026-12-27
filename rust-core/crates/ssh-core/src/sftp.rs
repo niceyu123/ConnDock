@@ -1,6 +1,6 @@
 use crate::RemoteError;
-use crate::remote::{REQUEST_TIMEOUT, RemoteContext, checked, on_runtime};
-use russh_sftp::client::{Config, RawSftpSession, error::Error as SftpError};
+use crate::remote::{AbortOnDrop, REQUEST_TIMEOUT, RemoteContext, checked, on_runtime};
+use russh_sftp::client::{Config, RawSftpSession, error::Error as SftpError, rawsession::Limits};
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, Packet, StatusCode};
 use std::collections::VecDeque;
 use std::sync::{
@@ -14,6 +14,41 @@ pub const TRANSFER_CHUNK_BYTES: usize = 256 * 1024;
 const DEFAULT_SFTP_PACKET_BYTES: usize = 64 * 1024;
 const PIPELINE_WINDOW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PIPELINE_REQUESTS: usize = 16;
+const LOCAL_MAX_PACKET_LEN: u32 = 256 * 1024;
+
+fn read_payload_size(read_len: Option<u64>, packet_len: Option<u64>) -> usize {
+    // DATA contains type, request id and string length. Only the server's
+    // whole-packet limit also counts the four-byte length prefix.
+    let unlimited_if_zero = |limit: Option<u64>| limit.filter(|n| *n != 0).unwrap_or(u64::MAX);
+    (TRANSFER_CHUNK_BYTES as u64)
+        .min(u64::from(LOCAL_MAX_PACKET_LEN.saturating_sub(9)))
+        .min(unlimited_if_zero(read_len))
+        .min(unlimited_if_zero(packet_len).saturating_sub(13)) as usize
+}
+
+fn transfer_sizes(
+    limits: Option<Limits>,
+    handle_len: usize,
+) -> Result<(usize, usize), RemoteError> {
+    let Some(limits) = limits else {
+        return Ok((DEFAULT_SFTP_PACKET_BYTES, DEFAULT_SFTP_PACKET_BYTES));
+    };
+    let read_size = read_payload_size(limits.read_len, limits.packet_len);
+    if read_size == 0 {
+        return Err(RemoteError::Unsupported);
+    }
+    // SSH_FXP_WRITE: length, type, id, handle string, offset, data length.
+    let overhead = 4 + 1 + 4 + 4 + handle_len as u64 + 8 + 4;
+    let write_size = (TRANSFER_CHUNK_BYTES as u64)
+        .min(limits.write_len.unwrap_or(u64::MAX))
+        .min(
+            limits
+                .packet_len
+                .unwrap_or(u64::MAX)
+                .saturating_sub(overhead),
+        ) as usize;
+    Ok((read_size, write_size))
+}
 
 fn pipeline_depth(chunk_size: usize) -> usize {
     (PIPELINE_WINDOW_BYTES / chunk_size.max(1)).clamp(4, MAX_PIPELINE_REQUESTS)
@@ -214,13 +249,22 @@ struct ClientInner {
     cancelled: watch::Sender<bool>,
     posix_rename: bool,
     read_size: usize,
-    write_size: usize,
-    _permit: OwnedSemaphorePermit,
+    limits: Option<Limits>,
+    permit: std::sync::Mutex<Option<OwnedSemaphorePermit>>,
+}
+impl ClientInner {
+    fn close(&self) {
+        self.cancelled.send_replace(true);
+        let mut permit = self.permit.lock().unwrap_or_else(|err| err.into_inner());
+        if permit.is_some() {
+            let _ = self.raw.close_session();
+            permit.take();
+        }
+    }
 }
 impl Drop for ClientInner {
     fn drop(&mut self) {
-        self.cancelled.send_replace(true);
-        let _ = self.raw.close_session();
+        self.close();
     }
 }
 
@@ -266,7 +310,7 @@ impl Drop for CloseBrowserOnAbort {
 impl crate::SshSession {
     pub async fn open_sftp(&self) -> Result<SftpClient, RemoteError> {
         let context = self.remote_context()?;
-        on_runtime(async move { SftpClient::open(context).await }).await
+        on_runtime(async move { SftpClient::open_with_limits(context, false).await }).await
     }
     pub async fn open_sftp_cancellable(
         &self,
@@ -274,13 +318,16 @@ impl crate::SshSession {
     ) -> Result<SftpClient, RemoteError> {
         let context = self.remote_context()?;
         cancellation
-            .run(async move { SftpClient::open(context).await })
+            .run(async move { SftpClient::open_with_limits(context, false).await })
             .await
     }
 }
 
 impl SftpClient {
-    async fn open(context: RemoteContext) -> Result<Self, RemoteError> {
+    async fn open_with_limits(
+        context: RemoteContext,
+        fetch_limits: bool,
+    ) -> Result<Self, RemoteError> {
         let (cancelled, local) = watch::channel(false);
         let mut lease = checked(
             context.cancelled.clone(),
@@ -311,7 +358,7 @@ impl SftpClient {
         let mut raw = RawSftpSession::new_with_config(
             stream,
             Config {
-                max_packet_len: 256 * 1024,
+                max_packet_len: LOCAL_MAX_PACKET_LEN,
                 max_concurrent_reads: MAX_PIPELINE_REQUESTS,
                 max_concurrent_writes: MAX_PIPELINE_REQUESTS,
                 request_timeout_secs: 30,
@@ -329,33 +376,27 @@ impl SftpClient {
             .extensions
             .get("posix-rename@openssh.com")
             .is_some_and(|v| v == "1");
-        let mut read_size = DEFAULT_SFTP_PACKET_BYTES;
-        let mut write_size = DEFAULT_SFTP_PACKET_BYTES;
-        if version
-            .extensions
-            .get("limits@openssh.com")
-            .is_some_and(|v| v == "1")
+        let limits = if fetch_limits
+            && version
+                .extensions
+                .get("limits@openssh.com")
+                .is_some_and(|v| v == "1")
         {
-            let limits = checked(context.cancelled.clone(), local.clone(), async {
-                raw.limits().await.map_err(mapped)
+            match checked(context.cancelled.clone(), local.clone(), async {
+                raw.limits().await.map(Limits::from).map_err(mapped)
             })
-            .await?;
-            let limits = russh_sftp::client::rawsession::Limits::from(limits);
-            read_size = TRANSFER_CHUNK_BYTES;
-            write_size = TRANSFER_CHUNK_BYTES;
-            if let Some(size) = limits.read_len {
-                read_size = read_size.min(size as usize);
+            .await
+            {
+                Ok(limits) => Some(limits),
+                Err(RemoteError::Unsupported) => None,
+                Err(error) => return Err(error),
             }
-            if let Some(size) = limits.write_len {
-                write_size = write_size.min(size as usize);
-            }
-            if let Some(size) = limits.packet_len {
-                write_size = write_size.min(size.saturating_sub(4096) as usize);
-            }
+        } else {
+            None
+        };
+        let (read_size, _) = transfer_sizes(limits, 0)?;
+        if let Some(limits) = limits {
             raw.set_limits(limits);
-        }
-        if read_size == 0 || write_size == 0 {
-            return Err(RemoteError::Unsupported);
         }
         let inner = Arc::new(ClientInner {
             raw: Arc::new(raw),
@@ -363,15 +404,15 @@ impl SftpClient {
             cancelled,
             posix_rename,
             read_size,
-            write_size,
-            _permit: lease.permit.take().ok_or(RemoteError::RemoteFailure)?,
+            limits,
+            permit: std::sync::Mutex::new(lease.permit.take()),
         });
         let weak = Arc::downgrade(&inner);
         let mut connection_end = context.cancelled;
         let mut local_end = local;
         crate::session::runtime().map_err(|_| RemoteError::RemoteFailure)?.spawn(async move {
             tokio::select! { _ = connection_end.wait_for(|v| *v) => {}, _ = local_end.wait_for(|v| *v) => {} }
-            if let Some(client) = weak.upgrade() { let _ = client.raw.close_session(); }
+            if let Some(client) = weak.upgrade() { client.close(); }
         });
         Ok(Self(inner))
     }
@@ -389,8 +430,7 @@ impl SftpClient {
     }
 
     pub fn close(&self) {
-        self.0.cancelled.send_replace(true);
-        let _ = self.0.raw.close_session();
+        self.0.close();
     }
 
     /// MCP browsing uses an explicit path whitelist and a separate cancellation
@@ -489,7 +529,7 @@ impl SftpClient {
         let result = async {
             let raw = &client.0.raw;
             let names = client.request(raw.realpath(requested_path.clone())).await?;
-            if authorization.is_some() && names.files.len() != 1 {
+            if names.files.len() != 1 {
                 return Err(RemoteError::MalformedData);
             }
             let path = names
@@ -694,7 +734,7 @@ impl SftpClient {
         validate_remote_path(&path)?;
         let context = self.0.context.clone();
         on_runtime(async move {
-            let client = Self::open(context).await?;
+            let client = Self::open_with_limits(context, true).await?;
             let handle = client
                 .request(
                     client
@@ -724,7 +764,10 @@ impl SftpClient {
         validate_remote_path(&path)?;
         let context = self.0.context.clone();
         on_runtime(async move {
-            let client = Self::open(context).await?;
+            let client = Self::open_with_limits(context, true).await?;
+            if transfer_sizes(client.0.limits, 0)?.1 == 0 {
+                return Err(RemoteError::Unsupported);
+            }
             let preserved = match client.request(client.0.raw.lstat(path.clone())).await {
                 Ok(attrs) => {
                     if !overwrite {
@@ -801,6 +844,7 @@ struct TransferState {
     read_chunk_size: usize,
     read_eof_issued: bool,
     in_flight_reads: VecDeque<PendingRead>,
+    write_tail: Vec<u8>,
     in_flight_writes: VecDeque<tokio::task::JoinHandle<Result<(), RemoteError>>>,
 }
 
@@ -812,14 +856,53 @@ impl TransferState {
             read_chunk_size: read_chunk_size.max(1),
             read_eof_issued: false,
             in_flight_reads: VecDeque::new(),
+            write_tail: Vec::new(),
             in_flight_writes: VecDeque::new(),
         }
+    }
+
+    fn reset_after_short_read(&mut self, next: u64, received: usize) {
+        self.abort_reads();
+        self.next_read_offset = next;
+        self.read_eof_issued = false;
+        self.read_chunk_size = self.read_chunk_size.min(received.max(16 * 1024));
     }
 
     fn abort_reads(&mut self) {
         while let Some(pending) = self.in_flight_reads.pop_front() {
             pending.task.abort();
         }
+    }
+
+    // Keep a short non-final remainder for the next call instead of sending
+    // an extra tiny WRITE per 256 KiB input. offset counts accepted bytes.
+    fn write_payloads(
+        &mut self,
+        mut bytes: Vec<u8>,
+        size: usize,
+        last: bool,
+    ) -> impl Iterator<Item = Vec<u8>> + use<> {
+        if !self.write_tail.is_empty() {
+            let mut combined = std::mem::take(&mut self.write_tail);
+            combined.extend_from_slice(&bytes);
+            bytes = combined;
+        }
+        let remainder = bytes.len() % size;
+        if !last && bytes.len() > size && remainder != 0 {
+            self.write_tail = bytes.split_off(bytes.len() - remainder);
+        }
+        let mut offset = 0;
+        std::iter::from_fn(move || {
+            if offset == bytes.len() {
+                return None;
+            }
+            if bytes.len() <= size {
+                return Some(std::mem::take(&mut bytes));
+            }
+            let start = offset;
+            offset = (offset + size).min(bytes.len());
+            Some(bytes[start..offset].to_vec())
+        })
     }
 
     fn abort_writes(&mut self) {
@@ -852,7 +935,7 @@ impl Drop for FileInner {
         }
         let state = self.state.clone();
         let client = self.client.clone();
-        let handle = (!self.closed.swap(true, Ordering::AcqRel)).then(|| self.handle.clone());
+        let handle = (!self.closed.load(Ordering::Acquire)).then(|| self.handle.clone());
         let temporary = if self.committed.load(Ordering::Acquire) {
             None
         } else {
@@ -881,7 +964,29 @@ impl Drop for FileInner {
 }
 #[derive(Clone)]
 pub struct SftpFile(Arc<FileInner>);
+// Keep this guard on the caller side of on_runtime: the caller can disappear
+// even after the worker advanced the offset but before it received the result.
+struct CancelIncomplete<'a>(Option<&'a SftpFile>);
+impl Drop for CancelIncomplete<'_> {
+    fn drop(&mut self) {
+        if let Some(file) = self.0 {
+            file.cancel();
+        }
+    }
+}
 impl SftpFile {
+    async fn run_transfer<T: Send + 'static>(
+        &self,
+        operation: impl Future<Output = Result<T, RemoteError>> + Send + 'static,
+    ) -> Result<T, RemoteError> {
+        let mut guard = CancelIncomplete(Some(self));
+        let result = on_runtime(operation).await;
+        if result.is_ok() {
+            guard.0 = None;
+        }
+        result
+    }
+
     fn new(
         client: SftpClient,
         handle: String,
@@ -995,12 +1100,13 @@ impl SftpFile {
         &self,
         task: tokio::task::JoinHandle<Result<T, RemoteError>>,
     ) -> Result<T, RemoteError> {
-        let abort_handle = task.abort_handle();
-        let waited = checked(
+        let mut task = AbortOnDrop(task);
+        let mut guard = CancelIncomplete(Some(self));
+        let result = checked(
             self.0.client.0.context.cancelled.clone(),
             self.0.cancelled.subscribe(),
             async {
-                task.await.unwrap_or_else(|_| {
+                (&mut task.0).await.unwrap_or_else(|_| {
                     if *self.0.cancelled.borrow() {
                         Err(RemoteError::Cancelled)
                     } else {
@@ -1010,14 +1116,14 @@ impl SftpFile {
             },
         )
         .await;
-        if waited.is_err() {
-            abort_handle.abort();
+        if result.is_ok() {
+            guard.0 = None;
         }
-        waited
+        result
     }
     pub async fn read_chunk(&self) -> Result<Vec<u8>, RemoteError> {
         let file = self.clone();
-        on_runtime(async move {
+        self.run_transfer(async move {
             let mut state = file.0.state.lock().await;
             if file.0.closed.load(Ordering::Acquire) || file.0.temporary.is_some() {
                 return Err(RemoteError::InvalidTransfer);
@@ -1053,10 +1159,7 @@ impl SftpFile {
             {
                 // Server returned a smaller chunk than requested; reset speculative
                 // offsets and adapt pipeline chunk size to match the server reply.
-                state.abort_reads();
-                state.next_read_offset = next;
-                state.read_eof_issued = false;
-                state.read_chunk_size = result.len().min(state.read_chunk_size).max(1);
+                state.reset_after_short_read(next, result.len());
             } else if file.0.size.is_none() {
                 state.next_read_offset = next;
                 if result.is_empty() {
@@ -1076,7 +1179,7 @@ impl SftpFile {
             return Err(RemoteError::InvalidTransfer);
         }
         let file = self.clone();
-        on_runtime(async move {
+        self.run_transfer(async move {
             let mut state = file.0.state.lock().await;
             if file.0.closed.load(Ordering::Acquire) || file.0.temporary.is_none() {
                 return Err(RemoteError::InvalidTransfer);
@@ -1098,9 +1201,14 @@ impl SftpFile {
                     return Err(error);
                 }
             }
-            let write_size = file.0.client.0.write_size.max(1);
+            let (_, write_size) = transfer_sizes(file.0.client.0.limits, file.0.handle.len())?;
+            if write_size == 0 {
+                return Err(RemoteError::Unsupported);
+            }
             let depth = pipeline_depth(write_size);
-            for chunk in bytes.chunks(write_size) {
+            let mut offset = state.offset - state.write_tail.len() as u64;
+            let last = file.0.size.is_none_or(|size| next == size);
+            for payload in state.write_payloads(bytes, write_size, last) {
                 while state.in_flight_writes.len() >= depth {
                     let oldest = state.in_flight_writes.pop_front().unwrap();
                     if let Err(error) = file.await_task(oldest).await {
@@ -1113,8 +1221,8 @@ impl SftpFile {
                 let handle = file.0.handle.clone();
                 let session_cancelled = file.0.client.0.context.cancelled.clone();
                 let local_cancelled = file.0.cancelled.subscribe();
-                let chunk_offset = state.offset;
-                let payload = chunk.to_vec();
+                let chunk_offset = offset;
+                offset += payload.len() as u64;
                 let task = tokio::spawn(async move {
                     checked(session_cancelled, local_cancelled, async {
                         raw.write(handle, chunk_offset, payload)
@@ -1125,17 +1233,19 @@ impl SftpFile {
                     .await
                 });
                 state.in_flight_writes.push_back(task);
-                state.offset += chunk.len() as u64;
             }
+            state.offset = next;
             Ok(())
         })
         .await
     }
     pub async fn finish(&self) -> Result<(), RemoteError> {
         let file = self.clone();
-        on_runtime(async move {
+        self.run_transfer(async move {
             let mut state = file.0.state.lock().await;
+            file.check_not_cancelled()?;
             if file.0.closed.load(Ordering::Acquire)
+                || !state.write_tail.is_empty()
                 || file.0.size.is_some_and(|size| state.offset != size)
             {
                 state.abort_reads();
@@ -1159,14 +1269,21 @@ impl SftpFile {
                 )
                 .await?;
             }
-            file.0.closed.store(true, Ordering::Release);
             file.request(file.0.client.0.raw.close(file.0.handle.clone()))
                 .await?;
+            file.0.closed.store(true, Ordering::Release);
             if let Some(temporary) = &file.0.temporary {
-                if *file.0.cancelled.borrow() {
-                    return Err(RemoteError::Cancelled);
+                file.check_not_cancelled()?;
+                if !file.0.overwrite {
+                    let mut cancelled = file.0.cancelled.subscribe();
+                    tokio::select! {
+                        biased;
+                        _ = cancelled.wait_for(|v| *v) => return Err(RemoteError::Cancelled),
+                        result = file.0.client.ensure_absent(&file.0.destination) => result?,
+                    }
                 }
                 file.0.committing.store(true, Ordering::Release);
+                file.check_not_cancelled()?;
                 let commit = async {
                     if file.0.overwrite {
                         let mut data = Vec::new();
@@ -1191,7 +1308,6 @@ impl SftpFile {
                             _ => return Err(RemoteError::MalformedData),
                         }
                     } else {
-                        file.0.client.ensure_absent(&file.0.destination).await?;
                         file.commit_request(
                             file.0
                                 .client
@@ -1251,6 +1367,14 @@ mod tests {
             "/home/u/.aws/keys",
             "/home/u/.env",
             "/home/u/.env.production",
+            "/home/u/.config/GCloud",
+            "/home/u/.Docker",
+            "/home/u/credentials.json",
+            "/etc/ssl/private",
+            "/private/etc/ssl/private",
+            "/home/u/ID_RSA",
+            "/home/u/authorized_keys",
+            "/home/u/\u{2028}",
             "/proc/1",
             "/sys",
             "/dev/fd",
@@ -1356,6 +1480,139 @@ mod tests {
             advance_offset(0, TRANSFER_CHUNK_BYTES + 1),
             Err(RemoteError::InvalidTransfer)
         );
+    }
+
+    #[test]
+    fn data_payload_respects_length_field_and_whole_packet_limits() {
+        for size in [0, 262135, 262136, 262144] {
+            assert_eq!(read_payload_size(Some(size), Some(0)), 262135);
+        }
+        assert_eq!(read_payload_size(None, None), 262135);
+        assert_eq!(read_payload_size(Some(1024), Some(4096)), 1024);
+        assert_eq!(read_payload_size(Some(0), Some(262144)), 262131);
+        assert_eq!(read_payload_size(Some(262144), Some(4096)), 4083);
+        assert_eq!(read_payload_size(None, Some(12)), 0);
+    }
+
+    #[test]
+    fn writes_move_single_payload_and_coalesce_packet_overflow() {
+        let mut state = TransferState::new(1);
+        let bytes = vec![1; TRANSFER_CHUNK_BYTES];
+        let original = bytes.as_ptr();
+        let payload = state
+            .write_payloads(bytes, TRANSFER_CHUNK_BYTES, false)
+            .next()
+            .unwrap();
+        assert_eq!(payload.as_ptr(), original);
+        let limits = Limits {
+            packet_len: Some(262144),
+            ..Default::default()
+        };
+        let (_, size) = transfer_sizes(Some(limits), 4).unwrap();
+        assert_eq!(size, 262144 - 29);
+        let first = state
+            .write_payloads(vec![1; 262144], size, false)
+            .collect::<Vec<_>>();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].len(), size);
+        let rest = state
+            .write_payloads(vec![2; 12], size, true)
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(rest, [vec![1; 29], vec![2; 12]].concat());
+        assert!(state.write_tail.is_empty());
+    }
+
+    #[test]
+    fn write_boundaries_preserve_every_byte_across_variable_input_sizes() {
+        let expected: Vec<u8> = (0..=255).cycle().take(4099).collect();
+        for size in [1, 73, 255, 256, 257, 4096] {
+            let mut state = TransferState::new(1);
+            let mut received = Vec::new();
+            for chunk in expected.chunks(256) {
+                let last = received.len() + state.write_tail.len() + chunk.len() == expected.len();
+                for payload in state.write_payloads(chunk.to_vec(), size, last) {
+                    assert!(!payload.is_empty() && payload.len() <= size);
+                    received.extend(payload);
+                }
+                assert!(state.write_tail.len() < size);
+            }
+            assert_eq!(received, expected);
+            assert!(state.write_tail.is_empty());
+        }
+    }
+
+    #[test]
+    fn defaults_and_small_packet_servers_have_independent_read_and_write_limits() {
+        assert_eq!(transfer_sizes(None, 4), Ok((65536, 65536)));
+        let limits = Limits {
+            packet_len: Some(4096),
+            ..Default::default()
+        };
+        assert_eq!(transfer_sizes(Some(limits), 4), Ok((4083, 4067)));
+        let tiny = Limits {
+            packet_len: Some(13),
+            ..Default::default()
+        };
+        assert_eq!(transfer_sizes(Some(tiny), 4), Err(RemoteError::Unsupported));
+    }
+
+    #[tokio::test]
+    async fn maximum_data_response_fits_the_raw_decoder() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (stream, mut server) = tokio::io::duplex(4096);
+        let raw = RawSftpSession::new_with_config(
+            stream,
+            Config {
+                max_packet_len: LOCAL_MAX_PACKET_LEN,
+                ..Default::default()
+            },
+        );
+        let payload = read_payload_size(Some(262144), None) as u32;
+        let reply = async {
+            let mut init = [0; 9];
+            server.read_exact(&mut init).await.unwrap();
+            assert_eq!(init, [0, 0, 0, 5, 1, 0, 0, 0, 3]); // INIT
+            server
+                .write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3])
+                .await
+                .unwrap(); // VERSION
+            let length = server.read_u32().await.unwrap();
+            let mut request = vec![0; length as usize];
+            server.read_exact(&mut request).await.unwrap();
+            assert_eq!(request[0], 5); // SSH_FXP_READ
+            server.write_u32(payload + 9).await.unwrap();
+            server.write_u8(103).await.unwrap(); // SSH_FXP_DATA
+            server.write_all(&request[1..5]).await.unwrap();
+            server.write_u32(payload).await.unwrap();
+            server.write_all(&vec![0; payload as usize]).await.unwrap();
+        };
+        let (data, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                async {
+                    raw.init().await.unwrap();
+                    raw.read("h", 0, payload).await
+                },
+                reply
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(data.unwrap().data.len(), payload as usize);
+        raw.close_session().unwrap();
+    }
+
+    #[test]
+    fn short_read_rewinds_prefetch_without_exceeding_negotiated_limit() {
+        for (initial, expected) in [(262135, 16384), (4096, 4096)] {
+            let mut state = TransferState::new(initial);
+            state.next_read_offset = 90000;
+            state.read_eof_issued = true;
+            state.reset_after_short_read(7, 7);
+            assert_eq!(state.next_read_offset, 7);
+            assert!(!state.read_eof_issued);
+            assert_eq!(state.read_chunk_size, expected);
+        }
     }
 
     #[test]

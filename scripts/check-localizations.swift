@@ -19,7 +19,7 @@ for (key, entry) in strings {
 let pattern =
   #"(?:Copy\(|\.text\(|key: |labelKey: |title: |detail: )"([a-zA-Z][a-zA-Z0-9]*\.[a-zA-Z0-9.]+)""#
 let expression = try NSRegularExpression(pattern: pattern)
-for directory in ["apple/Shared", "apple/Features"] {
+for directory in ["apple/Shared", "apple/Features", "apple/Apps/macOS"] {
   let files = FileManager.default.enumerator(
     at: root.appendingPathComponent(directory), includingPropertiesForKeys: nil)!
   for case let url as URL in files where url.pathExtension == "swift" {

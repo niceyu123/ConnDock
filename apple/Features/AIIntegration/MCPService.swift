@@ -10,6 +10,7 @@
   struct MCPApproval: Identifiable {
     let id: UUID
     let target: ConnectionTarget
+    let jump: ConnectionTarget?
     let command: String
     let timeout: UInt32
     let source: MCPSource
@@ -19,7 +20,7 @@
   struct MCPAuditEntry: Codable, Identifiable {
     let id: UUID
     let time: Date
-    let tool: MCPTool
+    let tool: MCPTool?
     let hostID: UUID?
     let result: String
     let durationMilliseconds: Int
@@ -30,6 +31,7 @@
   final class MCPExecutionControl {
     let operation = RemoteOperation()
     private(set) var failure: MCPFailure?
+    var jumpConnection: SshConnection?
     var connection: SshConnection?
     var checkAuthorization: (() throws -> Void)?
     func check() throws {
@@ -40,13 +42,14 @@
     func cancel(_ code: String = "CANCELLED") {
       guard failure == nil else { return }
       failure = MCPFailure(code)
-      operation.cancel()
-      connection?.disconnect()
+      close()
     }
     func close() {
       operation.cancel()
       connection?.disconnect()
       connection = nil
+      jumpConnection?.disconnect()
+      jumpConnection = nil
     }
   }
 
@@ -71,10 +74,13 @@
     private(set) var failure: MCPFailure?
     private(set) var testResult: MCPFailure?
     private(set) var testing = false
-    private(set) var locked = false
+    enum LockReason: Hashable { case session, protectedData, sleep }
+    private var lockReasons: Set<LockReason> = []
+    var locked: Bool { !lockReasons.isEmpty }
+    private var stopped = false
     var isEnabled: Bool { policy.enabled }
     var activeRequestCount: Int { controls.count }
-    @ObservationIgnored private let library: HostLibrary
+    @ObservationIgnored let library: HostLibrary
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let executor: any MCPExecuting
     @ObservationIgnored private let listens: Bool
@@ -83,14 +89,19 @@
     @ObservationIgnored private var decisions: [UUID: CheckedContinuation<Void, any Error>] = [:]
     @ObservationIgnored private var ipc: MCPIPCServer?
     @ObservationIgnored private var approvalPresenter: MCPApprovalPresenter?
-    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    @ObservationIgnored private var testTask: Task<Void, Never>?
+    @ObservationIgnored private var testProcess: Process?
+    @ObservationIgnored private let now: () -> Date
     private static let policyKey = "mcp.policy.v1"
     private static let auditKey = "mcp.audit.v1"
 
     init(
       library: HostLibrary, defaults: UserDefaults = .standard,
-      executor: (any MCPExecuting)? = nil, listens: Bool = true
+      executor: (any MCPExecuting)? = nil, listens: Bool = true,
+      now: @escaping () -> Date = Date.init
     ) {
+      self.now = now
       self.library = library
       self.defaults = defaults
       self.executor = executor ?? MCPRemoteExecutor()
@@ -103,9 +114,32 @@
         (defaults.data(forKey: Self.auditKey).flatMap {
           try? JSONDecoder().decode([MCPAuditEntry].self, from: $0)
         } ?? []).prefix(200))
+      library.onHostConfigurationChanged = { [weak self] in self?.discardStaleGrants() }
+      discardStaleGrants()
       if listens {
         observeSession()
         if policy.enabled { startListener() }
+      }
+    }
+
+    isolated deinit { shutdown() }
+
+    private func discardStaleGrants() {
+      let valid = policy.grants.filter { key, grant in
+        guard let id = UUID(uuidString: key), let host = library.host(id), host.deletedAt == nil
+        else {
+          return false
+        }
+        return grant.identity == MCPHostGrant.identity(host, library: library)
+      }
+      if valid.count != policy.grants.count {
+        policy.grants = valid
+        persistPolicy()
+        for (id, control) in controls {
+          do { try control.checkAuthorization?() } catch {
+            cancel(id, code: (error as? MCPFailure)?.code ?? "AUTHORIZATION_CHANGED")
+          }
+        }
       }
     }
 
@@ -128,6 +162,8 @@
     }
 
     func setEnabled(_ enabled: Bool) {
+      guard !stopped else { return }
+      if !enabled { cancelTest() }
       invalidate(enabled ? "AUTHORIZATION_CHANGED" : "MCP_DISABLED")
       policy.enabled = enabled
       persistPolicy()
@@ -146,11 +182,19 @@
       policy.grants.removeAll()
       persistPolicy()
     }
-    func setLocked(_ value: Bool) {
-      locked = value
-      if value { invalidate("APP_LOCKED") }
+    func setLocked(_ value: Bool, reason: LockReason = .session) {
+      if value {
+        if lockReasons.insert(reason).inserted { invalidate("APP_LOCKED") }
+      } else {
+        lockReasons.remove(reason)
+      }
     }
     func shutdown() {
+      guard !stopped else { return }
+      stopped = true
+      for (center, token) in observers { center.removeObserver(token) }
+      observers.removeAll()
+      cancelTest()
       invalidate("APP_UNAVAILABLE")
       ipc?.stop()
       ipc = nil
@@ -162,11 +206,14 @@
 
     func resolveApproval(_ id: UUID, allow: Bool) {
       guard let decision = decisions.removeValue(forKey: id) else { return }
+      let approval = approvals.first { $0.id == id }
       approvals.removeAll { $0.id == id }
-      if allow {
+      if !allow {
+        decision.resume(throwing: MCPFailure("APPROVAL_DENIED"))
+      } else if let approval, now() < approval.expiresAt {
         decision.resume()
       } else {
-        decision.resume(throwing: MCPFailure("APPROVAL_DENIED"))
+        decision.resume(throwing: MCPFailure("APPROVAL_TIMEOUT"))
       }
       approvalPresenter?.update()
     }
@@ -215,6 +262,7 @@
       var request: MCPRequest?
       var result: MCPResponse
       do {
+        guard !stopped else { throw MCPFailure("APP_UNAVAILABLE") }
         guard policy.enabled else { throw MCPFailure("MCP_DISABLED") }
         guard !locked, !listens || NSApplication.shared.isProtectedDataAvailable else {
           throw MCPFailure("APP_LOCKED")
@@ -225,11 +273,9 @@
         let token = generation
         let host = try authorizedHost(parsed)
         let target = host?.target
-        let revision = host?.syncRevision
         let reference = host?.credentialRef
         let jumpID = host.flatMap { library.connectionOptions(for: $0.id).jumpHostID }
         let jump = jumpID.flatMap { library.host($0) }
-        let jumpRevision = jump?.syncRevision
         let jumpReference = jump?.credentialRef
         let control = MCPExecutionControl()
         controls[id] = control
@@ -245,15 +291,15 @@
           }
           guard self.generation == token else { throw MCPFailure("AUTHORIZATION_CHANGED") }
           if let host, let target {
-            guard self.library.host(host.id) != nil, host.syncRevision == revision,
-              host.credentialRef == reference, host.target.hasSameIdentity(as: target),
-              self.policy.allows(parsed.tool, host: host)
-            else { throw MCPFailure("HOST_NOT_AUTHORIZED") }
             if let jumpID {
-              guard let jump, self.library.host(jumpID) != nil, jump.syncRevision == jumpRevision,
-                jump.credentialRef == jumpReference, self.policy.allows(parsed.tool, host: jump)
+              guard let jump, self.library.host(jumpID) != nil, jump.credentialRef == jumpReference,
+                self.policy.allows(parsed.tool, host: jump, library: self.library)
               else { throw MCPFailure("JUMP_NOT_AUTHORIZED") }
             }
+            guard self.library.host(host.id) != nil, host.credentialRef == reference,
+              host.target.hasSameIdentity(as: target),
+              self.policy.allows(parsed.tool, host: host, library: self.library)
+            else { throw MCPFailure("HOST_NOT_AUTHORIZED") }
           }
         }
         let monitor = Task { [weak self] in
@@ -282,26 +328,30 @@
       } catch let error as MCPFailure { result = .failure(error.code) } catch is CancellationError {
         result = .failure("CANCELLED")
       } catch { result = .failure("REMOTE_FAILURE") }
-      if let request {
-        let hash = request.command.map {
-          SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
-        }
-        audit.insert(
-          MCPAuditEntry(
-            id: id, time: started, tool: request.tool, hostID: request.hostID,
-            result: result.error?.code ?? "OK",
-            durationMilliseconds: Int(Date().timeIntervalSince(started) * 1000), commandHash: hash),
-          at: 0)
-        audit = Array(audit.prefix(200))
-        defaults.set(try? JSONEncoder().encode(audit), forKey: Self.auditKey)
+      // Never persist unrecognized tool strings or arguments supplied by the peer.
+      let hostID = arguments["host_id"]?.text.flatMap {
+        $0.utf8.count == 36 ? UUID(uuidString: $0) : nil
       }
+      let hash =
+        result.ok
+        ? request?.command.map {
+          SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
+        } : nil
+      audit.insert(
+        MCPAuditEntry(
+          id: id, time: started, tool: MCPTool(rawValue: name), hostID: hostID,
+          result: result.error?.code ?? "OK",
+          durationMilliseconds: Int(Date().timeIntervalSince(started) * 1000), commandHash: hash),
+        at: 0)
+      audit = Array(audit.prefix(200))
+      defaults.set(try? JSONEncoder().encode(audit), forKey: Self.auditKey)
       return result
     }
 
     private func authorizedHost(_ request: MCPRequest) throws -> StoredHost? {
       if request.tool == .listHosts { return nil }
       guard let id = request.hostID, let host = library.host(id),
-        policy.allows(request.tool, host: host)
+        policy.allows(request.tool, host: host, library: library)
       else {
         throw MCPFailure("HOST_NOT_AUTHORIZED")
       }
@@ -329,7 +379,7 @@
       if request.tool == .listHosts {
         return .object([
           "hosts": .array(
-            library.hosts.filter { policy.allows(.listHosts, host: $0) }.map {
+            library.hosts.filter { policy.allows(.listHosts, host: $0, library: library) }.map {
               .object([
                 "host_id": .string($0.id.uuidString), "name": .string($0.title),
                 "group": $0.groupID.flatMap { id in library.groups.first { $0.id == id }?.name }
@@ -353,8 +403,11 @@
       if request.tool == .sshExec {
         guard !listens || approvalPresenter != nil else { throw MCPFailure("UI_UNAVAILABLE") }
         let approval = MCPApproval(
-          id: id, target: target, command: request.command ?? "", timeout: request.timeout,
-          source: source, expiresAt: Date().addingTimeInterval(60))
+          id: id, target: target,
+          jump: library.connectionOptions(for: host.id).jumpHostID.flatMap {
+            library.host($0)?.target
+          }, command: request.command ?? "", timeout: request.timeout,
+          source: source, expiresAt: now().addingTimeInterval(60))
         let deadline = Task { [weak self] in
           do { try await Task.sleep(for: .seconds(60)) } catch { return }
           self?.cancel(id, code: "APPROVAL_TIMEOUT")
@@ -373,58 +426,78 @@
     }
 
     func testConnection() {
-      guard !testing else { return }
-      testing = true
+      guard !testing, !stopped else { return }
+      guard isEnabled else {
+        testResult = MCPFailure("MCP_DISABLED")
+        return
+      }
       testResult = nil
-      Task {
-        defer { testing = false }
-        do {
-          guard isEnabled else { throw MCPFailure("MCP_DISABLED") }
-          let process = Process()
-          process.executableURL = helperURL
-          process.arguments = ["--socket", socketURL.path, "--check"]
-          process.standardOutput = FileHandle.nullDevice
-          process.standardError = FileHandle.nullDevice
-          try process.run()
-          let deadline = Date().addingTimeInterval(8)
-          while process.isRunning && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(50))
+      let process = Process()
+      process.executableURL = helperURL
+      process.arguments = ["--socket", socketURL.path, "--check"]
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      do { try process.run() } catch {
+        testResult = MCPFailure("IPC_UNAVAILABLE")
+        return
+      }
+      testing = true
+      testProcess = process
+      testTask = Task { [weak self] in
+        let deadline = ContinuousClock.now + .seconds(8)
+        while process.isRunning && ContinuousClock.now < deadline && !Task.isCancelled {
+          try? await Task.sleep(for: .milliseconds(50))
+        }
+        let timedOut = process.isRunning && !Task.isCancelled
+        if timedOut { process.terminate() }
+        // Reap even on cancellation. Never wait for a subprocess on the main actor.
+        await withCheckedContinuation { done in
+          DispatchQueue.global(qos: .utility).async {
+            process.waitUntilExit()
+            done.resume()
           }
-          if process.isRunning {
-            process.terminate()
-            throw MCPFailure("TIMEOUT")
-          }
-          guard process.terminationStatus == 0 else { throw MCPFailure("IPC_UNAVAILABLE") }
-          testResult = MCPFailure("TEST_OK")
-        } catch { testResult = (error as? MCPFailure) ?? MCPFailure("IPC_UNAVAILABLE") }
+        }
+        guard let self, !Task.isCancelled, self.testProcess === process else { return }
+        self.testResult = MCPFailure(
+          timedOut ? "TIMEOUT" : process.terminationStatus == 0 ? "TEST_OK" : "IPC_UNAVAILABLE")
+        self.testProcess = nil
+        self.testTask = nil
+        self.testing = false
       }
     }
 
+    private func cancelTest() {
+      testTask?.cancel()
+      if let testProcess, testProcess.isRunning { testProcess.terminate() }
+      testProcess = nil
+      testTask = nil
+      testing = false
+      testResult = nil
+    }
+
     private func observeSession() {
+      func observe(
+        _ center: NotificationCenter, _ name: Notification.Name,
+        _ action: @escaping @MainActor @Sendable (MCPService) -> Void
+      ) {
+        let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { if let self { action(self) } }
+        }
+        observers.append((center, token))
+      }
       let center = NSWorkspace.shared.notificationCenter
-      observers.append(
-        center.addObserver(
-          forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in Task { @MainActor in self?.setLocked(true) } })
-      observers.append(
-        center.addObserver(
-          forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in Task { @MainActor in self?.setLocked(false) } })
-      observers.append(
-        NotificationCenter.default.addObserver(
-          forName: .NSApplicationProtectedDataWillBecomeUnavailable, object: nil,
-          queue: .main
-        ) { [weak self] _ in Task { @MainActor in self?.setLocked(true) } })
-      observers.append(
-        NotificationCenter.default.addObserver(
-          forName: .NSApplicationProtectedDataDidBecomeAvailable, object: nil,
-          queue: .main
-        ) { [weak self] _ in Task { @MainActor in self?.setLocked(false) } })
-      observers.append(
-        NotificationCenter.default.addObserver(
-          forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-        ) { [weak self] _ in Task { @MainActor in self?.shutdown() } })
-      locked = !NSApplication.shared.isProtectedDataAvailable
+      observe(center, NSWorkspace.sessionDidResignActiveNotification) { $0.setLocked(true) }
+      observe(center, NSWorkspace.sessionDidBecomeActiveNotification) { $0.setLocked(false) }
+      observe(center, NSWorkspace.willSleepNotification) { $0.setLocked(true, reason: .sleep) }
+      observe(center, NSWorkspace.didWakeNotification) { $0.setLocked(false, reason: .sleep) }
+      observe(.default, .NSApplicationProtectedDataWillBecomeUnavailable) {
+        $0.setLocked(true, reason: .protectedData)
+      }
+      observe(.default, .NSApplicationProtectedDataDidBecomeAvailable) {
+        $0.setLocked(false, reason: .protectedData)
+      }
+      observe(.default, NSApplication.willTerminateNotification) { $0.shutdown() }
+      setLocked(!NSApplication.shared.isProtectedDataAvailable, reason: .protectedData)
     }
   }
 #endif

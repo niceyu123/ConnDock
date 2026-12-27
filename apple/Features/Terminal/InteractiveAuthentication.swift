@@ -17,6 +17,8 @@ struct InteractiveAuthenticationSheet: View {
   @Environment(WorkspaceState.self) private var workspace
   let challenge: InteractiveChallenge
   var onSubmit: (([String]?) -> Void)? = nil
+  @FocusState private var focusedPrompt: Int?
+  @State private var submitted = false
   @State private var responses: [String] = []
 
   var body: some View {
@@ -43,9 +45,17 @@ struct InteractiveAuthenticationSheet: View {
                 .accessibilityHidden(true)
               if prompt.echo {
                 TextField(text: binding) { Text(verbatim: prompt.prompt) }.autocorrectionDisabled()
-                  .labelsHidden()
+                  .labelsHidden().focused($focusedPrompt, equals: index)
               } else {
                 SecureField(text: binding) { Text(verbatim: prompt.prompt) }.labelsHidden()
+                  .focused($focusedPrompt, equals: index)
+              }
+            }
+            .onSubmit {
+              if index + 1 < responses.count {
+                focusedPrompt = index + 1
+              } else {
+                submit(responses)
               }
             }
           }
@@ -55,16 +65,22 @@ struct InteractiveAuthenticationSheet: View {
       .navigationTitle(preferences.text("ssh.interactive.title"))
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(preferences.text("action.cancel")) { submit(nil) }
+          Button(preferences.text("action.cancel")) { submit(nil) }.keyboardShortcut(.cancelAction)
         }
         ToolbarItem(placement: .confirmationAction) {
           Button(preferences.text("ssh.interactive.respond")) { submit(responses) }
+            .keyboardShortcut(.defaultAction)
             .disabled(responses.count != challenge.prompts.count)
             .accessibilityIdentifier("authenticationRespond")
         }
       }
     }
-    .onAppear { responses = Array(repeating: "", count: challenge.prompts.count) }
+    .task(id: challenge.id) {
+      responses = Array(repeating: "", count: challenge.prompts.count)
+      submitted = false
+      await Task.yield()
+      if !Task.isCancelled, !responses.isEmpty { focusedPrompt = 0 }
+    }
     .onDisappear { responses.removeAll() }
     .interactiveDismissDisabled()
     #if os(macOS)
@@ -72,6 +88,8 @@ struct InteractiveAuthenticationSheet: View {
     #endif
   }
   private func submit(_ answers: [String]?) {
+    guard !submitted else { return }
+    submitted = true
     if let onSubmit {
       onSubmit(answers)
     } else {

@@ -14,8 +14,15 @@ import SwiftTerm
 
     init(view: NSView) {
       self.view = view
+    }
+
+    func observe(_ window: NSWindow?) {
+      NotificationCenter.default.removeObserver(self)
+      wasFocused = false
+      guard let window else { return }
       NotificationCenter.default.addObserver(
-        self, selector: #selector(updated(_:)), name: NSWindow.didUpdateNotification, object: nil)
+        self, selector: #selector(updated(_:)), name: NSWindow.didUpdateNotification, object: window
+      )
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
@@ -34,6 +41,7 @@ import SwiftTerm
     var appliedTerminalScheme: ColorScheme?
     var appliedTerminalPreset: TerminalColorPreset?
     var terminalCaretVisible = false
+    var acceptsTerminalInput = false
     var copyOnSelectEnabled = false
     var onFocus: (() -> Void)?
     var onWindowAttachment: (() -> Void)?
@@ -44,7 +52,7 @@ import SwiftTerm
     var onReconnect: (() -> Void)?
 
     override func paste(_ sender: Any) {
-      guard isAccessibilityEnabled(), let value = NSPasteboard.general.string(forType: .string),
+      guard acceptsTerminalInput, let value = NSPasteboard.general.string(forType: .string),
         !value.isEmpty
       else { return }
       onFocus?()
@@ -59,8 +67,12 @@ import SwiftTerm
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
-      _ = focusObserver
-      if window != nil { onWindowAttachment?() }
+      focusObserver.observe(window)
+      if window != nil {
+        let attach = onWindowAttachment
+        onWindowAttachment = nil
+        attach?()
+      }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -92,7 +104,7 @@ import SwiftTerm
         title: text("terminal.commandInput.paste"), action: #selector(contextPaste),
         keyEquivalent: "")
       pasteItem.target = self
-      pasteItem.isEnabled = isAccessibilityEnabled()
+      pasteItem.isEnabled = acceptsTerminalInput
       menu.addItem(pasteItem)
 
       let selectAllItem = NSMenuItem(
@@ -112,7 +124,7 @@ import SwiftTerm
       let clearItem = NSMenuItem(
         title: text("terminal.context.clear"), action: #selector(contextClear), keyEquivalent: "")
       clearItem.target = self
-      clearItem.isEnabled = isAccessibilityEnabled()
+      clearItem.isEnabled = acceptsTerminalInput
       menu.addItem(clearItem)
 
       menu.addItem(.separator())
@@ -149,7 +161,7 @@ import SwiftTerm
     }
 
     @objc private func contextPaste() {
-      if isAccessibilityEnabled() { paste(self) }
+      if acceptsTerminalInput { paste(self) }
     }
 
     @objc private func contextSelectAll() {
@@ -161,7 +173,7 @@ import SwiftTerm
     }
 
     @objc private func contextClear() {
-      onRequestClear?()
+      if acceptsTerminalInput { onRequestClear?() }
     }
   }
 

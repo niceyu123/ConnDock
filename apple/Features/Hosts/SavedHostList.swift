@@ -146,9 +146,6 @@ struct SavedHostList: View {
                       workspace.favoritesExpanded = allCollapsed
                     }
                     .disabled(groups.isEmpty && favorites.isEmpty)
-                    IconButton(key: "group.new", symbol: "plus", macSize: 24) {
-                      workspace.requestGroupEditor()
-                    }
                   }
                   .font(.system(size: 11, weight: .medium))
                   .buttonStyle(SidebarButtonStyle())
@@ -416,6 +413,14 @@ struct SavedHostList: View {
     groupName: String? = nil
   ) -> some View {
     let isConnected = connected ?? workspace.isConnected(host)
+    let endpoint = "\(host.username)@\(host.hostname):\(host.port)"
+    #if os(macOS)
+      let showEndpoint =
+        !preferences.compactHostRows
+        || workspace.library?.duplicateTitles.contains(host.title.lowercased()) == true
+    #else
+      let showEndpoint = true
+    #endif
     return Button {
       workspace.selectedHostID = host.id
       #if os(iOS)
@@ -457,14 +462,15 @@ struct SavedHostList: View {
               }
             #endif
           }
-          Text(verbatim: "\(host.username)@\(host.hostname):\(host.port)")
-            #if os(macOS)
-              .font(.system(size: 11, design: .monospaced))
-            #else
-              .font(.caption)
-            #endif
-            .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            .help(Text(verbatim: "\(host.username)@\(host.hostname):\(host.port)"))
+          if showEndpoint {
+            Text(verbatim: endpoint)
+              #if os(macOS)
+                .font(.system(size: 11, design: .monospaced))
+              #else
+                .font(.caption)
+              #endif
+              .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+          }
           #if os(macOS)
             if workspace.hostFilter == .recent, let date = host.lastConnectedAt {
               Label {
@@ -547,6 +553,8 @@ struct SavedHostList: View {
     .disabled(workspace.openingHostID != nil || workspace.library?.isBusy == true)
     .accessibilityIdentifier("\(identifier).\(host.id.uuidString)")
     #if os(macOS)
+      .help(Text(verbatim: "\(host.title)\n\(endpoint)"))
+      .accessibilityHint(Text(verbatim: endpoint))
       .simultaneousGesture(
         TapGesture(count: 2).onEnded { Task { await workspace.connectSavedHost(host.id) } })
     #endif

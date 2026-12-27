@@ -30,7 +30,7 @@ pub(crate) fn has_hidden_control(value: &str, allow_command_whitespace: bool) ->
     value.chars().any(|character| {
         (character.is_control()
             && !(allow_command_whitespace && matches!(character, '\n' | '\t')))
-            || matches!(character, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || matches!(character, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     })
 }
 
@@ -180,7 +180,8 @@ async fn execute(context: RemoteContext, command: String) -> Result<CommandOutpu
 fn normalize_service_name(name: &str) -> Result<String, RemoteError> {
     if name.is_empty()
         || name.len() > 128
-        || name.starts_with(['-', '.'])
+        || !name.as_bytes()[0].is_ascii_alphabetic()
+        || name.contains("..")
         || !name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-.@".contains(&byte))
@@ -271,6 +272,8 @@ mod tests {
             "a\0b",
             "a\rb",
             "a\u{1b}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
             "a\u{202e}b",
             "a\u{2067}b",
             &"x".repeat(8193),
@@ -393,6 +396,8 @@ mod tests {
 
     #[test]
     fn systemd_names_cannot_be_shell_fragments_or_other_unit_types() {
+        assert!(normalize_service_name(&"x".repeat(120)).is_ok());
+        assert!(normalize_service_name(&"x".repeat(121)).is_err());
         assert_eq!(normalize_service_name("sshd"), Ok("sshd.service".into()));
         assert_eq!(
             normalize_service_name("postgresql@16-main.service"),

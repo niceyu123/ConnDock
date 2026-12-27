@@ -41,6 +41,8 @@ xcodegen generate --spec apple/project.yml
 COMMON=(-project apple/ConnDock.xcodeproj -configuration Local ENABLE_TESTABILITY=YES ARCHS=arm64 -skipPackagePluginValidation -disableAutomaticPackageResolution -collect-test-diagnostics never)
 MAC_DESTINATION="${MAC_DESTINATION:-platform=macOS,arch=arm64}"
 
+# Old test plug-ins and frameworks can invalidate the next app signature.
+rm -rf -- "$MAC_BUILD_DIR/Build/Products/Local/ConnDock.app"
 xcodebuild "${COMMON[@]}" -scheme ConnDock-macOS -destination "$MAC_DESTINATION" \
     -derivedDataPath "$MAC_BUILD_DIR" build > build/macos-build.log 2>&1
 xcrun swift scripts/check-apple-architectures.swift \

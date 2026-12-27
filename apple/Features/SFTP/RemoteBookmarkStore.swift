@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-struct RemoteServerIdentity: Codable, Equatable {
+struct RemoteServerIdentity: Codable, Hashable {
   let host: String
   let port: UInt16
   let username: String

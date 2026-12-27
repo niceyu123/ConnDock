@@ -225,6 +225,60 @@ final class AdvancedConnectionTests: XCTestCase {
     } catch {}
   }
 
+  func testReferencedJumpCannotBecomeIndirectOrBeDeleted() async throws {
+    let store = try HostLibrary(memoryOnly: true)
+    let first = try await store.saveHost(
+      HostDraft(displayName: "A", hostname: "a.invalid", username: "u"))
+    var draft = HostDraft(displayName: "B", hostname: "b.invalid", username: "u")
+    draft.connectionOptions = HostConnectionOptions(jumpHostID: first.id)
+    let second = try await store.saveHost(draft)
+    let third = try await store.saveHost(
+      HostDraft(displayName: "C", hostname: "c.invalid", username: "u"))
+    var edit = HostDraft(host: first)
+    edit.connectionOptions = HostConnectionOptions(jumpHostID: third.id)
+    do {
+      _ = try await store.saveHost(edit)
+      XCTFail("Reverse chain")
+    } catch HostLibraryError.jumpInUse {}
+    do {
+      try await store.deleteHost(first.id)
+      XCTFail("Jump in use")
+    } catch HostLibraryError.jumpInUse {}
+    XCTAssertEqual(store.connectionOptions(for: second.id).jumpHostID, first.id)
+    try await store.deleteHost(second.id)
+    XCTAssertNil(store.connectionProfiles[second.id])
+    XCTAssertTrue(try store.context.fetch(FetchDescriptor<StoredHostConnectionOptions>()).isEmpty)
+    try await store.deleteHost(first.id)
+  }
+
+  func testAgentPreferencesAndRememberChoiceFollowHostLifecycle() async throws {
+    let domain = "ConnDock.AgentTests.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let store = try HostLibrary(memoryOnly: true, cleanupDefaults: defaults)
+    let row = try await store.saveHost(
+      HostDraft(displayName: "", hostname: "a.invalid", username: "u", authMethod: .agent))
+    let id = row.id
+    func seed() {
+      store.storeAgentAuthorization(Data([1]), for: id)
+      store.setAgentSocket("/tmp/example", for: id)
+    }
+    func assertRemoved() {
+      XCTAssertNil(defaults.object(forKey: "ssh.agent.directory.\(id.uuidString)"))
+      XCTAssertNil(defaults.object(forKey: "ssh.agent.socket.\(id.uuidString)"))
+    }
+    seed()
+    var edited = HostDraft(host: row)
+    edited.authMethod = .password
+    _ = try await store.saveHost(edited)
+    assertRemoved()
+    XCTAssertTrue(NewHostSheet.defaultRememberCredential(for: nil))
+    XCTAssertFalse(NewHostSheet.defaultRememberCredential(for: row))
+    seed()
+    try await store.deleteHost(id)
+    assertRemoved()
+  }
+
   func testHostConnectionOptionsBackwardCompatibleDecodingAndBastionFields() throws {
     let legacyJSON = Data(#"{"filesOnly":true,"allowInteractive":true}"#.utf8)
     let legacy = try JSONDecoder().decode(HostConnectionOptions.self, from: legacyJSON)
@@ -247,6 +301,16 @@ final class AdvancedConnectionTests: XCTestCase {
     XCTAssertEqual(basic.host, "10.0.0.5")
     XCTAssertEqual(basic.port, 22)
     XCTAssertFalse(basic.isJumpServerFormat)
+
+    let email = try XCTUnwrap(QuickConnectSpec.parse("alice@corp.com@10.0.0.5"))
+    XCTAssertEqual(email.username, "alice@corp.com")
+    XCTAssertFalse(email.isJumpServerFormat)
+    XCTAssertFalse(email.suggestedOptions.bastionMode)
+    XCTAssertFalse(email.suggestedOptions.allowInteractive)
+    for username in ["alice@@server", "@root@server", "alice@root@", "a@b@c@d"] {
+      XCTAssertFalse(
+        QuickConnectSpec(username: username, host: "jump", port: 22).isJumpServerFormat)
+    }
 
     let withFlag = try XCTUnwrap(QuickConnectSpec.parse("ssh -p 2222 ops@prod.example.com"))
     XCTAssertEqual(withFlag.username, "ops")

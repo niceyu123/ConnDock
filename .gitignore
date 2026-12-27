@@ -5,6 +5,7 @@ build/
 target/
 DerivedData/
 *.log
+*.profraw
 *.xcuserstate
 xcuserdata/
 apple/Packages/SSHCoreBridge/Artifacts/

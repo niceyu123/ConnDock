@@ -25,6 +25,39 @@ final class FileUploadSource: Sendable {
   }
 }
 
+// One sweep per process. The retained shared lock protects this process's
+// downloads from another app instance starting with the same cache container.
+enum TransferCache {
+  static let startup = Task.detached(priority: .utility) {
+    let caches = try FileManager.default.url(
+      for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    let root = caches.appendingPathComponent("ConnDockTransfers", isDirectory: true)
+    return (root: root, lease: try prepare(root))
+  }
+
+  static func prepare(_ root: URL) throws -> FileHandle {
+    let manager = FileManager.default
+    try manager.createDirectory(
+      at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let descriptor = Darwin.open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard descriptor >= 0 else { throw CocoaError(.fileReadNoPermission) }
+    let lease = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+      let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+      let entries = try? manager.contentsOfDirectory(
+        at: root, includingPropertiesForKeys: Array(keys))
+      for url in entries ?? [] where UUID(uuidString: url.lastPathComponent) != nil {
+        guard let values = try? url.resourceValues(forKeys: keys),
+          values.isDirectory == true, values.isSymbolicLink == false
+        else { continue }
+        try? manager.removeItem(at: url)
+      }
+    }
+    guard flock(descriptor, LOCK_SH) == 0 else { throw CocoaError(.fileReadUnknown) }
+    return lease
+  }
+}
+
 /// File I/O runs outside the main actor. Only one bounded block crosses this actor
 /// and UniFFI at a time; Rust never receives a local path or sandbox bookmark.
 actor TransferDiskFile {
@@ -50,15 +83,14 @@ actor TransferDiskFile {
     return UInt64(size)
   }
 
-  func openDownload(name: String) throws -> URL {
+  func openDownload(name: String) async throws -> URL {
     guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
       throw CocoaError(.fileWriteInvalidFileName)
     }
     let manager = FileManager.default
-    let caches = try manager.url(
-      for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-    let directory = caches.appendingPathComponent(
-      "ConnDockTransfers/\(UUID().uuidString)", isDirectory: true)
+    let root = try await TransferCache.startup.value.root
+    try Task.checkCancellation()
+    let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try manager.createDirectory(
       at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     downloadDirectory = directory

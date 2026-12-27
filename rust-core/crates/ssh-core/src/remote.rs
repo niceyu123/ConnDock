@@ -108,24 +108,71 @@ impl crate::SshSession {
 
 impl RemoteContext {
     pub async fn open_channel(&self) -> Result<RemoteChannel, RemoteError> {
-        let (mut reply, receiver) = tokio::sync::oneshot::channel();
-        let context = self.clone();
-        crate::session::runtime().map_err(|_|RemoteError::RemoteFailure)?.spawn(async move {
-            let permit = tokio::select! {
-                _ = reply.closed() => return,
-                permit = context.slots.clone().acquire_owned() => match permit { Ok(value) => value, Err(_) => return },
-            };
-            // Never abandon the channel-confirmation receiver on caller cancel:
-            // if the caller left, deliver-to-closed drops the lease and sends CLOSE.
-            // A peer that never confirms is disconnected at the bounded deadline.
-            let result = match tokio::time::timeout(REQUEST_TIMEOUT,context.handle.channel_open_session()).await {
-                Ok(Ok(channel)) => Ok(RemoteChannel { channel: Some(channel), permit: Some(permit) }),
-                Ok(Err(_)) => Err(RemoteError::ConnectionLost),
-                Err(_) => { context.disconnect.send_replace(true); Err(RemoteError::Timeout) },
-            };
-            drop(reply.send(result));
-        });
+        let permit = self
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| RemoteError::ConnectionLost)?;
+        let handle = self.handle.clone();
+        self.confirm_channel(permit, async move { handle.channel_open_session().await })
+            .await
+    }
+
+    pub async fn open_direct_tcpip(
+        &self,
+        host: String,
+        port: u16,
+        origin_port: u16,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<RemoteChannel, RemoteError> {
+        let handle = self.handle.clone();
+        self.confirm_channel(permit, async move {
+            handle
+                .channel_open_direct_tcpip(host, port.into(), "127.0.0.1", origin_port.into())
+                .await
+        })
+        .await
+    }
+
+    async fn confirm_channel(
+        &self,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        open: impl Future<Output = Result<russh::Channel<russh::client::Msg>, russh::Error>>
+        + Send
+        + 'static,
+    ) -> Result<RemoteChannel, RemoteError> {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let disconnect = self.disconnect.clone();
+        // Never abandon confirmation once sent. A late reply drops the lease
+        // and sends CLOSE, retaining the slot until cleanup finishes.
+        crate::session::runtime()
+            .map_err(|_| RemoteError::RemoteFailure)?
+            .spawn(async move {
+                if reply.is_closed() || *disconnect.borrow() {
+                    return;
+                }
+                let result = match tokio::time::timeout(REQUEST_TIMEOUT, open).await {
+                    Ok(Ok(channel)) => Ok(RemoteChannel {
+                        channel: Some(channel),
+                        permit: Some(permit),
+                    }),
+                    Ok(Err(_)) => Err(RemoteError::ConnectionLost),
+                    Err(_) => {
+                        disconnect.send_replace(true);
+                        Err(RemoteError::Timeout)
+                    }
+                };
+                drop(reply.send(result));
+            });
         receiver.await.map_err(|_| RemoteError::ConnectionLost)?
+    }
+}
+
+pub(crate) struct AbortOnDrop<T>(pub tokio::task::JoinHandle<T>);
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -134,12 +181,6 @@ impl RemoteContext {
 pub(crate) async fn on_runtime<T: Send + 'static>(
     future: impl Future<Output = Result<T, RemoteError>> + Send + 'static,
 ) -> Result<T, RemoteError> {
-    struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
-    impl<T> Drop for AbortOnDrop<T> {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
     let runtime = crate::session::runtime().map_err(|_| RemoteError::RemoteFailure)?;
     let mut job = AbortOnDrop(runtime.spawn(future));
     (&mut job.0).await.map_err(|_| RemoteError::Cancelled)?
@@ -161,6 +202,23 @@ pub(crate) async fn checked<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn dropping_dequeued_job_aborts_it() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+        let guard = AbortOnDrop(tokio::spawn(async move {
+            std::future::pending::<()>().await;
+            drop(sender);
+        }));
+        tokio::task::yield_now().await;
+        drop(guard);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), receiver)
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn explicit_cancellation_releases_a_pending_bridge_operation() {
         let operation = RemoteCancellation::default();

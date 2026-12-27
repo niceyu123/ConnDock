@@ -15,6 +15,11 @@ struct ConnectionTarget: Equatable, Sendable {
   }
 
   var title: String { displayName.isEmpty ? host : displayName }
+  var compactEndpoint: String {
+    let address = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+    return "\(username)@\(address)" + (port == 22 ? "" : ":\(port)")
+  }
+
   func hasSameIdentity(as other: Self) -> Bool {
     host.lowercased() == other.host.lowercased() && port == other.port
       && username == other.username
@@ -45,6 +50,7 @@ final class TerminalSession {
     didSet {
       #if os(macOS)
         if state != .connected {
+          clearCommandHistory()
           cancelProbe()
           pasteReview = nil
           stagedPaste = nil
@@ -85,22 +91,70 @@ final class TerminalSession {
   @ObservationIgnored var onOutput: (() -> Void)?
   #if os(macOS)
     var pasteReview: TerminalPasteReview?
-    var stagedPaste: String?
+    var commandBarOverride: Bool?
+    func showsCommandBar(pinned: Bool) -> Bool { commandBarOverride ?? pinned }
+    var stagedPaste: String? {
+      didSet {
+        if stagedPaste != nil { commandBarOverride = true }
+      }
+    }
     @ObservationIgnored var onPasteLimit: (() -> Void)?
   #endif
+  @ObservationIgnored private var feedBuffer: [UInt8] = []
   @ObservationIgnored private(set) var receivedBytes = 0
   private(set) var hasOutput = false
   private(set) var columns: UInt32 = 80
   private(set) var rows: UInt32 = 24
+  @ObservationIgnored private var resizePending = false
   private(set) var remoteTitle: String?
   private(set) var remoteDirectory: String?
-  var commandDraft = ""
+  var commandDraft = "" {
+    didSet {
+      #if os(macOS)
+        historyCursor = nil
+      #endif
+    }
+  }
+
+  #if os(macOS)
+    private(set) var commandHistory: [String] = []
+    @ObservationIgnored private var historyCursor: (index: Int, draft: String)?
+
+    func recordSubmittedCommand(_ text: String) {
+      guard canSendInput, TerminalInput.command(text) != nil else { return }
+      historyCursor = nil
+      // Preserve whitespace and distinct byte spellings of remote paths.
+      commandHistory.removeAll { $0.utf8.elementsEqual(text.utf8) }
+      commandHistory.insert(text, at: 0)
+      if commandHistory.count > 100 { commandHistory.removeLast() }
+    }
+
+    func clearCommandHistory() {
+      historyCursor = nil
+      commandHistory.removeAll()
+    }
+
+    func stepCommandHistory(older: Bool) -> Bool {
+      guard canSendInput, !commandHistory.isEmpty else { return false }
+      guard older || historyCursor != nil else { return false }
+      let draft = historyCursor?.draft ?? commandDraft
+      let index = (historyCursor?.index ?? -1) + (older ? 1 : -1)
+      if index < 0 {
+        commandDraft = draft
+      } else if index < commandHistory.count {
+        commandDraft = commandHistory[index]
+        historyCursor = (index, draft)
+      }
+      return true
+    }
+  #endif
   var localErrorKey: String?
   var onHostKey: ((HostKeyChallenge) -> Void)?
   var onEnded: ((UUID) -> Void)?
   var onConnected: (() -> Void)?
   var onFocus: (() -> Void)?
   var onAuthentication: ((UUID) -> Void)?
+  @ObservationIgnored private var jumpStateWatchers: [UUID: () -> Void] = [:]
   private(set) var testSucceeded = false
   private(set) var files: RemoteFilesModel?
   private(set) var monitor: ServerMonitorModel?
@@ -151,6 +205,10 @@ final class TerminalSession {
   }
 
   var isConnected: Bool { state == .connected && !isSuspended && !isCheckingConnection }
+  var shouldDeferInitialSFTP: Bool {
+    guard !connectionOptions.filesOnly, !hasOutput, let connectedAt else { return false }
+    return Date().timeIntervalSince(connectedAt) < 0.08
+  }
   var canSendInput: Bool {
     #if os(macOS)
       if sleeping { return false }
@@ -178,28 +236,51 @@ final class TerminalSession {
     }
   }
 
+  private var canAwaitTransport: Bool {
+    state == .connecting || state == .verifyingHostKey || state == .authenticating
+  }
+
+  private func notifyJumpStateWatchers() {
+    let watchers = Array(jumpStateWatchers.values)
+    jumpStateWatchers.removeAll()
+    for notify in watchers { notify() }
+  }
+
   func connect(
     authentication: AuthenticationRequest, trustedFingerprint: String?, jump: TerminalSession? = nil
   ) {
     startedAt = .now
     jumpSession = jump
     if let jump {
-      startup = Task { [weak self] in
-        while !Task.isCancelled, self?.receivedEnd == false {
-          if let transport = jump.authenticatedConnection {
-            self?.startConnection(
-              authentication: authentication, trustedFingerprint: trustedFingerprint,
-              jump: transport)
-            self?.startup = nil
-            return
-          }
-          if !jump.isActive {
-            self?.localErrorKey = "ssh.error.jumpFailed"
-            self?.close()
-            return
-          }
-          do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+      if let transport = jump.authenticatedConnection {
+        startConnection(
+          authentication: authentication, trustedFingerprint: trustedFingerprint, jump: transport)
+        return
+      }
+      guard jump.canAwaitTransport else {
+        localErrorKey = "ssh.error.jumpFailed"
+        close()
+        return
+      }
+      let waiterID = UUID()
+      let (signal, continuation) = AsyncStream<Void>.makeStream()
+      jump.jumpStateWatchers[waiterID] = { continuation.finish() }
+      startup = Task { [weak self, weak jump] in
+        defer {
+          jump?.jumpStateWatchers.removeValue(forKey: waiterID)
+          self?.startup = nil
         }
+        // next() also completes on cancellation, even if the jump was deallocated.
+        var iterator = signal.makeAsyncIterator()
+        _ = await iterator.next()
+        guard !Task.isCancelled, let self, !self.receivedEnd else { return }
+        guard let transport = jump?.authenticatedConnection else {
+          self.localErrorKey = "ssh.error.jumpFailed"
+          self.close()
+          return
+        }
+        self.startConnection(
+          authentication: authentication, trustedFingerprint: trustedFingerprint, jump: transport)
       }
     } else {
       startConnection(
@@ -219,16 +300,17 @@ final class TerminalSession {
         allowInteractive: connectionOptions.allowInteractive
           || target.resolvedAuthenticationMethod == .keyboardInteractive, jump: jump)
       self.connection = connection
+      resizePending = false
       if !isConnectionTest {
-        files = RemoteFilesModel(connection: connection)
+        files = RemoteFilesModel(connection: connection, target: target)
         monitor = ServerMonitorModel(connection: connection)
         tunnels = TunnelSessionModel(connection: connection)
       }
       startPolling(connection)
     } catch {
+      endReason = .failure
+      finishSession(userInitiated: false)
       fail(error)
-      jumpSession?.close()
-      jumpSession = nil
     }
   }
 
@@ -287,19 +369,34 @@ final class TerminalSession {
   }
 
   func updateRemoteDirectory(_ raw: String?) {
-    guard let raw, !raw.isEmpty else { return }
-    let resolved: String
+    let resolved = Self.terminalDirectory(raw, host: target.host)
+    if remoteDirectory.map({ RemoteNameID($0) }) != resolved.map({ RemoteNameID($0) }) {
+      remoteDirectory = resolved
+    }
+  }
+
+  static func terminalDirectory(_ raw: String?, host: String) -> String? {
+    guard let raw, raw.utf8.count <= 16_384 else { return nil }
+    let path: String
     if raw.hasPrefix("/") {
-      resolved = raw
-    } else if let url = URL(string: raw), url.scheme?.lowercased() == "file" {
-      resolved = url.path
+      path = raw
     } else {
-      return
+      guard let url = URLComponents(string: raw), url.scheme?.lowercased() == "file",
+        url.user == nil, url.password == nil, url.port == nil,
+        url.query == nil, url.fragment == nil
+      else { return nil }
+      // OSC 7 may refer to a nested SSH session. Never follow another authority.
+      if let authority = url.host, !authority.isEmpty {
+        let expected = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        guard authority.caseInsensitiveCompare(expected) == .orderedSame else { return nil }
+      }
+      guard let decoded = url.percentEncodedPath.removingPercentEncoding else { return nil }
+      path = decoded
     }
-    guard resolved.hasPrefix("/"), !resolved.contains("\0"), resolved.utf8.count <= 4096 else {
-      return
-    }
-    if remoteDirectory != resolved { remoteDirectory = resolved }
+    guard path.hasPrefix("/"), path.utf8.count <= 4096,
+      !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    else { return nil }
+    return RemoteFilesModel.normalizeTreePath(path)
   }
 
   private static func elapsedMilliseconds(from start: ContinuousClock.Instant) -> Int {
@@ -415,6 +512,8 @@ final class TerminalSession {
         connection.setInputSuspended(suspended: false)
         self?.isSuspended = false
         self?.isCheckingConnection = false
+        self?.sendPendingResize()
+        guard self?.state == .connected else { return }
         self?.recoveryOperation = nil
         self?.recovery = nil
         self?.files?.setConnected(true)
@@ -457,8 +556,10 @@ final class TerminalSession {
           instructions: instructions, prompts: prompts)
         onAuthentication?(id)
       case .stateChanged(let state):
-        if self.state != .disconnecting { self.state = state }
+        if self.state != .disconnecting && failure == nil { self.state = state }
         if state == .connected && self.state == .connected {
+          sendPendingResize()
+          guard self.state == .connected else { continue }
           if connectedAt == nil { connectedAt = Date() }
           if let startedAt, connectMilliseconds == nil {
             connectMilliseconds = Self.elapsedMilliseconds(from: startedAt)
@@ -467,6 +568,7 @@ final class TerminalSession {
           monitor?.setConnected(true)
           tunnels?.setConnected(true)
           testSucceeded = isConnectionTest
+          notifyJumpStateWatchers()
           onConnected?()
           onConnected = nil
           if isConnectionTest { disconnect() }
@@ -482,19 +584,14 @@ final class TerminalSession {
         receivedBytes += data.count
         if !hasOutput { hasOutput = true }
         if !hasUnreadOutput { onOutput?() }
-        surface.view.feed(byteArray: Array(data)[...])
+        feedBuffer.append(contentsOf: data)
+        surface.view.feed(byteArray: feedBuffer[...])
+        feedBuffer.removeAll(keepingCapacity: true)
       case .ended(let reason, let error, let status):
-        agentAccess = nil
-        authenticationChallenge = nil
-        jumpSession?.close()
-        jumpSession = nil
-        cancelRecovery()
-        isSuspended = false
-        receivedEnd = true
-        endReason = reason
-        failure = error
+        failure = error ?? failure
+        endReason = failure == nil ? reason : .failure
         exitStatus = status
-        state = error == nil ? .disconnected : .failed
+        state = failure == nil ? .disconnected : .failed
         finishSession(userInitiated: false)
       }
     }
@@ -599,6 +696,15 @@ final class TerminalSession {
     guard self.columns != columns || self.rows != rows else { return }
     self.columns = columns
     self.rows = rows
+    resizePending = true
+    sendPendingResize()
+  }
+
+  private func sendPendingResize() {
+    guard resizePending, state == .connected, !isSuspended, !connectionOptions.filesOnly else {
+      return
+    }
+    resizePending = false
     do { try connection?.resize(columns: columns, rows: rows) } catch {
       fail(error)
       connection?.disconnect()
@@ -606,10 +712,10 @@ final class TerminalSession {
   }
 
   func disconnect() {
+    guard isActive, state != .disconnecting else { return }
     #if os(macOS)
       cancelReconnect()
     #endif
-    guard isActive else { return }
     commandDraft = ""
     if connection == nil {
       close()
@@ -622,6 +728,7 @@ final class TerminalSession {
     isSuspended = false
     if let connection { startPolling(connection) }
     state = .disconnecting
+    notifyJumpStateWatchers()
     files?.setConnected(false, userInitiated: true)
     monitor?.setConnected(false)
     tunnels?.setConnected(false)
@@ -638,6 +745,14 @@ final class TerminalSession {
       pasteReview = nil
       stagedPaste = nil
     #endif
+    connection?.disconnect()
+    polling?.cancel()
+    finishSession(userInitiated: true)
+    state = .disconnected
+  }
+
+  // Keep scrollback and pending local exports available on a disconnected tab.
+  private func finishSession(userInitiated: Bool) {
     agentAccess = nil
     authenticationChallenge = nil
     startup?.cancel()
@@ -647,14 +762,6 @@ final class TerminalSession {
     cancelRecovery()
     isSuspended = false
     receivedEnd = true
-    connection?.disconnect()
-    polling?.cancel()
-    finishSession(userInitiated: true)
-    state = .disconnected
-  }
-
-  // Keep scrollback and pending local exports available on a disconnected tab.
-  private func finishSession(userInitiated: Bool) {
     if !hasOutput && !isConnectionTest { terminalSurface = nil }
     files?.endSession(userInitiated: userInitiated)
     monitor?.setConnected(false)
@@ -669,7 +776,12 @@ final class TerminalSession {
     onHostKey = nil
     onAuthentication = nil
     onOutput = nil
+    // Disconnected panes still display scrollback. WorkspaceState ignores focus from closed tabs.
+    #if os(macOS)
+      onPasteLimit = nil
+    #endif
     onConnected = nil
+    notifyJumpStateWatchers()
     let ended = onEnded
     onEnded = nil
     ended?(id)

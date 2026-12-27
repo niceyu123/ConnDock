@@ -30,6 +30,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
     case .appearance:
       [
         "settings.mode", "layout.title", "layout.sidebar", "layout.inspector", "layout.files",
+        "layout.pinCommandBar",
         "layout.reset", "hosts.compactRows", "sftp.showTree", "settings.panelSizes",
         "settings.treeWidth",
       ] + AppAppearance.allCases.map(\.titleKey)
@@ -38,7 +39,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
         "settings.terminalFont", "settings.terminalFontSize", "settings.terminalColors",
         "settings.terminalPalette", "settings.copyOnSelect",
       ] + TerminalColorPreset.allCases.map(\.titleKey)
-    case .shortcuts: ["settings.focusMode", "terminal.find.title", "terminal.tab.list"]
+    case .shortcuts: SettingsScreen.shortcuts.flatMap { [$0.title] + $0.items.map { $0.key } }
     case .security:
       [
         "settings.credentials", "settings.recording", "privacy.title", "privacy.telemetry",
@@ -294,7 +295,7 @@ public struct SettingsScreen: View {
               .accessibilityIdentifier("settings.resetDownloadFolder")
             }
             Button(preferences.text("settings.chooseFolder")) {
-              chooseDownloadFolder()
+              Task { await chooseDownloadFolder() }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -354,6 +355,7 @@ public struct SettingsScreen: View {
           Toggle(preferences.text("layout.sidebar"), isOn: $preferences.sidebarVisible)
           Toggle(preferences.text("layout.inspector"), isOn: $preferences.inspectorVisible)
           Toggle(preferences.text("layout.files"), isOn: $preferences.filesVisible)
+          Toggle(preferences.text("layout.pinCommandBar"), isOn: $preferences.commandBarPinned)
           Toggle(preferences.text("sftp.showTree"), isOn: $preferences.sftpTreeVisible)
           Toggle(preferences.text("hosts.compactRows"), isOn: $preferences.compactHostRows)
           DisclosureGroup(preferences.text("settings.panelSizes"), isExpanded: $showSizes) {
@@ -508,63 +510,76 @@ public struct SettingsScreen: View {
       }
     }
   }
-  private static let shortcuts: [(title: String, items: [(key: String, keys: String)])] = [
-    (
-      "settings.general",
-      [
-        ("action.newHost", "⌘N"),
-        ("action.findHost", "⌘K"),
-        ("quickConnect.title", "⌘P"),
-        ("settings.title", "⌘,"),
-      ]
-    ),
-    (
-      "settings.terminal",
-      [
-        ("action.newTerminal", "⌘T"),
-        ("action.closeTab", "⌘W"),
-        ("terminal.tab.list", "⇧⌘T"),
-        ("terminal.tab.previous", "⇧⌘["),
-        ("terminal.tab.next", "⇧⌘]"),
-        ("settings.firstTabs", "⌘1 – ⌘8"),
-        ("settings.lastTab", "⌘9"),
-        ("terminal.split.horizontal", "⌘D"),
-        ("terminal.split.vertical", "⇧⌘D"),
-        ("terminal.split.other", "⌥⌘]"),
-        ("terminal.split.swap", "⌥⌘S"),
-        ("terminal.find.title", "⌘F"),
-        ("terminal.font.increase", "⌘="),
-        ("terminal.font.decrease", "⌘−"),
-        ("terminal.font.reset", "⌘0"),
-      ]
-    ),
-    (
-      "layout.title",
-      [
-        ("settings.focusMode", "⇧⌘F"),
-        ("layout.sidebar", "⌘B"),
-        ("layout.inspector", "⌘I"),
-        ("layout.files", "⌘J"),
-      ]
-    ),
-    (
-      "sftp.files",
-      [
-        ("sftp.editPath", "⌘L"),
-        ("sftp.selectEntry", "↑ ↓"),
-        ("sftp.batch.extend", "⇧↑ ⇧↓"),
-        ("sftp.batch.selectAll", "⌘A"),
-        ("sftp.batch.copyPaths", "⌥⌘C"),
-        ("sftp.preview.selection", "␣"),
-        ("sftp.info", "⌥⌘I"),
-        ("sftp.rename", "F2"),
-        ("sftp.batch.delete", "⌘⌫"),
-        ("sftp.batch.clear", "Esc"),
-        ("sftp.openEntry", "↩"),
-        ("sftp.exitFilter", "Esc"),
-      ]
-    ),
-  ]
+  nonisolated fileprivate static let shortcuts:
+    [(title: String, items: [(key: String, keys: String)])] = [
+      (
+        "settings.general",
+        [
+          ("action.newHost", "⌘N"),
+          ("action.findHost", "⌘K"),
+          ("quickConnect.title", "⌘P"),
+          ("settings.title", "⌘,"),
+        ]
+      ),
+      (
+        "settings.terminal",
+        [
+          ("action.newTerminal", "⌘T"),
+          ("action.closeTab", "⌘W"),
+          ("terminal.tab.list", "⇧⌘T"),
+          ("terminal.tab.previous", "⇧⌘["),
+          ("terminal.tab.next", "⇧⌘]"),
+          ("settings.firstTabs", "⌘1 – ⌘8"),
+          ("settings.lastTab", "⌘9"),
+          ("terminal.split.horizontal", "⌘D"),
+          ("terminal.split.vertical", "⇧⌘D"),
+          ("terminal.split.other", "⌥⌘]"),
+          ("terminal.split.swap", "⌥⌘S"),
+          ("terminal.find.title", "⌘F"),
+          ("terminal.font.increase", "⌘="),
+          ("terminal.font.decrease", "⌘−"),
+          ("terminal.font.reset", "⌘0"),
+        ]
+      ),
+      (
+        "layout.title",
+        [
+          ("settings.focusMode", "⇧⌘F"),
+          ("layout.sidebar", "⌘B"),
+          ("layout.inspector", "⌘I"),
+          ("layout.files", "⌘J"),
+          ("terminal.commandInput.title", "⇧⌘J"),
+        ]
+      ),
+      (
+        "sftp.files",
+        [
+          ("sftp.editPath", "⌘L"),
+          ("settings.saveRemoteFile", "⌘S"),
+          ("sftp.selectEntry", "↑ ↓"),
+          ("sftp.batch.extend", "⇧↑ ⇧↓"),
+          ("sftp.batch.selectAll", "⌘A"),
+          ("sftp.batch.copyPaths", "⌥⌘C"),
+          ("sftp.preview.selection", "␣"),
+          ("sftp.info", "⌥⌘I"),
+          ("sftp.rename", "F2"),
+          ("sftp.batch.delete", "⌘⌫"),
+          ("sftp.batch.clear", "Esc"),
+          ("sftp.openEntry", "↩"),
+          ("sftp.exitFilter", "Esc"),
+        ]
+      ),
+    ]
+
+  nonisolated static func shortcutAliases(_ keys: String) -> String {
+    keys.replacingOccurrences(of: "⌘", with: "cmd ")
+      .replacingOccurrences(of: "⇧", with: "shift ")
+      .replacingOccurrences(of: "⌥", with: "option ")
+      .replacingOccurrences(of: "−", with: "-")
+      .replacingOccurrences(of: "␣", with: "space")
+      .replacingOccurrences(of: "↩", with: "enter")
+      .replacingOccurrences(of: "⌫", with: "delete")
+  }
 
   @ViewBuilder private var shortcutSections: some View {
     let terms = shortcutQuery.replacingOccurrences(of: "+", with: " ").split(
@@ -575,9 +590,7 @@ public struct SettingsScreen: View {
         title: group.title,
         items: group.items.filter { item in
           guard !terms.isEmpty else { return true }
-          let aliases = item.keys.replacingOccurrences(of: "⌘", with: "cmd ")
-            .replacingOccurrences(of: "⇧", with: "shift ")
-            .replacingOccurrences(of: "⌥", with: "option ")
+          let aliases = Self.shortcutAliases(item.keys)
           let text = [
             preferences.text(group.title), preferences.text(item.key), item.keys, aliases,
           ]
@@ -707,13 +720,13 @@ public struct SettingsScreen: View {
       }.padding(9).background(colors.shell)
     }
 
-    private func chooseDownloadFolder() {
+    private func chooseDownloadFolder() async {
       let panel = NSOpenPanel()
       panel.canChooseDirectories = true
       panel.canChooseFiles = false
       panel.canCreateDirectories = true
       panel.allowsMultipleSelection = false
-      if panel.runModal() == .OK, let url = panel.url {
+      if await panel.begin() == .OK, let url = panel.url {
         do {
           try preferences.setCustomDownloadDirectory(url)
           folderError = false

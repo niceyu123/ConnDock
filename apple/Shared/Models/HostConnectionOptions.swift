@@ -120,9 +120,9 @@ extension HostLibrary {
 
   func setConnectionOptions(_ value: HostConnectionOptions, for id: UUID) throws {
     try value.validate()
-    let rows = try context.fetch(FetchDescriptor<StoredHostConnectionOptions>()).filter {
-      $0.hostID == id
-    }
+    let rows = try context.fetch(
+      FetchDescriptor<StoredHostConnectionOptions>(
+        predicate: #Predicate { $0.hostID == id }))
     guard rows.count <= 1 else { throw HostLibraryError.unavailable }
     if let row = rows.first {
       row.data = try JSONEncoder().encode(value)

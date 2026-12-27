@@ -7,6 +7,28 @@
 
   @testable import ConnDockKit
 
+  final class MCPFrameTests: XCTestCase {
+    func testRoundTripAndDeadlinesAcrossHeaderAndBody() throws {
+      var sockets = [Int32](repeating: -1, count: 2)
+      guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else {
+        throw XCTSkip("Unix socket pairs unavailable")
+      }
+      defer { for fd in sockets { _ = Darwin.close(fd) } }
+      let payload = Data([0, 1, 2, 3])
+      try MCPFrame.writeFrame(sockets[0], payload)
+      XCTAssertEqual(try MCPFrame.readFrame(sockets[1]), payload)
+      XCTAssertThrowsError(try MCPFrame.writeFrame(sockets[0], payload, deadline: .now)) {
+        XCTAssertEqual($0 as? MCPFailure, MCPFailure("TIMEOUT"))
+      }
+      // A complete length prefix with a missing body cannot restart the timer.
+      var length = UInt32(4).bigEndian
+      XCTAssertEqual(Darwin.write(sockets[0], &length, 4), 4)
+      XCTAssertThrowsError(try MCPFrame.readFrame(sockets[1], deadline: .now + .milliseconds(50))) {
+        XCTAssertEqual($0 as? MCPFailure, MCPFailure("TIMEOUT"))
+      }
+    }
+  }
+
   private actor MCPStdioTestClient {
     private let process = Process()
     private let input: FileHandle
