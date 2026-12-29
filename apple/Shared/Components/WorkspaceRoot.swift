@@ -184,7 +184,8 @@ public struct WorkspaceRoot: View {
       let inspectorLimit = max(240, min(360, (Double(windowSize.width) - 600) / 2))
       let bottomLimit = max(160, min(420, Double(windowSize.height) - 410))
       let sidebarWidth = min(sidebarPreview ?? preferences.sidebarWidth, sideLimit)
-      let leftClusterWidth: CGFloat = preferences.sidebarVisible ? sidebarWidth + 6 : 136
+      let leftClusterWidth: CGFloat = preferences.sidebarVisible ? sidebarWidth + 6 : 130
+      let panelSpring: Animation = .spring(response: 0.28, dampingFraction: 1.0)
 
       VStack(spacing: 0) {
         // 1. 顶部全局导航（与红绿灯同行紧邻排列，消除顶部多余空白）
@@ -192,7 +193,7 @@ public struct WorkspaceRoot: View {
           HStack(spacing: 3) {
             Color.clear.frame(width: 78, height: 1)  // Native traffic lights.
             Button {
-              withAnimation(.easeInOut(duration: 0.2)) {
+              withAnimation(panelSpring) {
                 preferences.sidebarVisible.toggle()
               }
             } label: {
@@ -216,7 +217,7 @@ public struct WorkspaceRoot: View {
             Spacer(minLength: 0)
           }
           .frame(width: leftClusterWidth)
-          .animation(.easeInOut(duration: 0.2), value: preferences.sidebarVisible)
+          .animation(panelSpring, value: preferences.sidebarVisible)
 
           HStack(spacing: 0) {
             TerminalTabBar(toolbarCompact: true)
@@ -237,7 +238,7 @@ public struct WorkspaceRoot: View {
               .accessibilityIdentifier("layout.focusMode")
 
               Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(panelSpring) {
                   preferences.inspectorVisible.toggle()
                 }
               } label: {
@@ -311,15 +312,20 @@ public struct WorkspaceRoot: View {
             }
           }
           .background(palette.canvas)
-          .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+          .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+          .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+              .strokeBorder(palette.border.opacity(0.85), lineWidth: 0.75)
+              .allowsHitTesting(false)
+          }
           .padding(.leading, preferences.sidebarVisible ? 0 : 8)
           .padding(.trailing, 8)
           .padding(.bottom, 8)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .animation(.easeInOut(duration: 0.2), value: preferences.sidebarVisible)
-        .animation(.easeInOut(duration: 0.2), value: preferences.filesVisible)
-        .animation(.easeInOut(duration: 0.2), value: preferences.inspectorVisible)
+        .animation(panelSpring, value: preferences.sidebarVisible)
+        .animation(panelSpring, value: preferences.filesVisible)
+        .animation(panelSpring, value: preferences.inspectorVisible)
       }
       .background(palette.shell)
       .ignoresSafeArea(.container, edges: .top)

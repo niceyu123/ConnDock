@@ -36,6 +36,9 @@ final class AdvancedConnectionUITests: XCTestCase {
     let files = app.descendants(matching: .any)["connectionFilesOnly"].firstMatch
     let mfa = app.descendants(matching: .any)["connectionAllowInteractive"].firstMatch
     XCTAssertTrue(app.textFields["connectionHost"].waitForExistence(timeout: 5))
+    fill(app.textFields["connectionName"], "Phase8")
+    fill(app.textFields["connectionHost"], "example.invalid")
+    fill(app.textFields["connectionUsername"], "fixture")
     let organization = app.buttons["hostOrganizationOptions"]
     #if os(iOS)
       if !organization.isHittable { app.collectionViews.firstMatch.swipeUp() }
@@ -58,17 +61,6 @@ final class AdvancedConnectionUITests: XCTestCase {
     screenshot.name = "phase8-connection-options"
     screenshot.lifetime = .keepAlways
     add(screenshot)
-    #if os(iOS)
-      if !app.textFields["connectionName"].exists {
-        let form = app.collectionViews.firstMatch
-        form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(
-          forDuration: 0.05,
-          thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
-      }
-    #endif
-    fill(app.textFields["connectionName"], "Phase8")
-    fill(app.textFields["connectionHost"], "example.invalid")
-    fill(app.textFields["connectionUsername"], "fixture")
     let save = app.buttons["connectionSave"]
     XCTAssertTrue(save.isEnabled)
     press(save)
@@ -102,6 +94,15 @@ final class AdvancedConnectionUITests: XCTestCase {
   }
   private func turnOn(_ element: XCUIElement, in app: XCUIApplication) {
     #if os(macOS)
+      let scroll = app.sheets.firstMatch.scrollViews.firstMatch
+      let saveButton = app.buttons["connectionSave"]
+      if scroll.exists && saveButton.exists {
+        for _ in 0..<4 where element.frame.maxY > saveButton.frame.minY - 12 || !element.isHittable
+        {
+          scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).scroll(
+            byDeltaX: 0, deltaY: -180)
+        }
+      }
       press(element)
     #else
       // A row may extend below the iPad sheet's viewport. A coordinate tap

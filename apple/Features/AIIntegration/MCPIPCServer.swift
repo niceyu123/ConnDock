@@ -74,14 +74,33 @@
     let fd: Int32
     private let lock = NSLock()
     private var cancelled = false
+    private var completed = false
+    private var task: Task<Void, Never>?
     init(_ fd: Int32) { self.fd = fd }
+    func attach(_ task: Task<Void, Never>) {
+      let shouldCancel: Bool = lock.withLock {
+        if cancelled { return true }
+        if !completed { self.task = task }
+        return false
+      }
+      if shouldCancel { task.cancel() }
+    }
+    func detachTask() {
+      lock.withLock {
+        completed = true
+        task = nil
+      }
+    }
     func cancel() {
-      lock.lock()
-      defer { lock.unlock() }
-      if !cancelled {
+      let pending: Task<Void, Never>? = lock.withLock {
+        guard !cancelled else { return nil }
         cancelled = true
         _ = Darwin.shutdown(fd, SHUT_RDWR)
+        let current = task
+        task = nil
+        return current
       }
+      pending?.cancel()
     }
     var isCancelled: Bool { lock.withLock { cancelled } }
     deinit { Darwin.close(fd) }
@@ -106,10 +125,11 @@
       return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(
         "tmp/mcp/ipc.sock")
     }
-    func start(handler: @escaping Handler) throws {
+    func start(socketURL: URL? = nil, handler: @escaping Handler) throws {
       let executable = Bundle.main.bundleURL.appendingPathComponent(
         "Contents/Helpers/ConnDockMCP.app/Contents/MacOS/conndock-mcp")
-      listener = try MCPListener(path: Self.socketURL.path, helper: executable, handler: handler)
+      listener = try MCPListener(
+        path: (socketURL ?? Self.socketURL).path, helper: executable, handler: handler)
     }
     func stop() {
       listener?.stop()
@@ -246,9 +266,7 @@
               UUID(uuidString: requestID) != nil, let tool = fields["tool"]?.text,
               case .object(let arguments) = fields["arguments"]
             else { throw MCPFailure("INVALID_ARGUMENTS") }
-            Task { @MainActor [self] in
-              serve(id, client: client, tool: tool, arguments: arguments, peer: peer)
-            }
+            serve(id, client: client, tool: tool, arguments: arguments, peer: peer)
           } catch {
             finish(
               id, client: client,
@@ -258,14 +276,26 @@
       }
     }
 
-    // Install both source handlers before the main-actor request can finish and cancel it.
-    @MainActor private func serve(
+    // Install and resume the disconnect source off the main actor so DispatchSource
+    // handlers never inherit MainActor isolation, then attach the request task so
+    // an early disconnect or stop still cancels it.
+    private func serve(
       _ id: UUID, client: MCPSocketLease, tool: String,
       arguments: [String: MCPValue], peer: MCPSource
     ) {
       let disconnect = DispatchSource.makeReadSource(fileDescriptor: client.fd, queue: queue)
       disconnect.setCancelHandler { [client] in withExtendedLifetime(client) {} }
+      disconnect.setEventHandler {
+        var byte: UInt8 = 0
+        let count = recv(client.fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+        if count >= 0 || (errno != EAGAIN && errno != EINTR) {
+          client.cancel()
+          disconnect.cancel()
+        }
+      }
+      disconnect.resume()
       let task = Task { @MainActor [self] in
+        defer { client.detachTask() }
         let response: MCPResponse
         if client.isCancelled || Task.isCancelled {
           response = .failure("CANCELLED")
@@ -275,16 +305,7 @@
         disconnect.cancel()
         Self.workers.addOperation { [self] in finish(id, client: client, response: response) }
       }
-      disconnect.setEventHandler {
-        var byte: UInt8 = 0
-        let count = recv(client.fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
-        if count >= 0 || (errno != EAGAIN && errno != EINTR) {
-          task.cancel()
-          client.cancel()
-          disconnect.cancel()
-        }
-      }
-      disconnect.resume()
+      client.attach(task)
     }
 
     private func finish(_ id: UUID, client: MCPSocketLease, response: MCPResponse) {

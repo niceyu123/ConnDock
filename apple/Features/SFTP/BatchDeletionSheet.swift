@@ -79,6 +79,7 @@
       }
       .padding(20)
       .frame(minWidth: 460, idealWidth: 540)
+      .workspaceSheetStyle()
       .interactiveDismissDisabled(running)
       .onDisappear { stopRequested = true }
     }

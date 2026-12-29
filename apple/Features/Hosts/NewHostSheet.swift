@@ -515,6 +515,7 @@ struct NewHostSheet: View {
       #endif
     }
     .interactiveDismissDisabled(isSaving)
+    .workspaceSheetStyle()
     .onChange(of: draft?.target) { _, _ in invalidateTestResult() }
     .onChange(of: draft?.connectionOptions) { _, _ in invalidateTestResult() }
     .onChange(of: enteredCredential) { _, _ in invalidateTestResult() }
@@ -1027,6 +1028,7 @@ struct HostKeySheet: View {
       }
     }
     .interactiveDismissDisabled()
+    .workspaceSheetStyle()
     #if os(macOS)
       .frame(minWidth: 500, idealWidth: 580, minHeight: 340, idealHeight: 410)
     #endif

@@ -154,6 +154,7 @@ struct IconButton: View {
     var pressed = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -175,8 +176,10 @@ struct IconButton: View {
             ).allowsHitTesting(false)
           }
         }
+        .scaleEffect(isEnabled && pressed && !reduceMotion ? 0.96 : 1)
         .opacity(isEnabled ? 1 : (contrast == .increased ? 0.65 : 0.48))
         .contentShape(Rectangle())
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: pressed)
         .onHover { hovered = $0 }
     }
   }
@@ -190,6 +193,78 @@ struct IconButton: View {
     }
   }
 #endif
+
+struct WorkspaceActionButtonStyle: ButtonStyle {
+  var prominent = true
+
+  func makeBody(configuration: Configuration) -> some View {
+    Content(configuration: configuration, prominent: prominent)
+  }
+
+  private struct Content: View {
+    let configuration: Configuration
+    let prominent: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    var body: some View {
+      let palette = WorkspacePalette(scheme: scheme)
+      let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+      configuration.label
+        .padding(.horizontal, 14)
+        .frame(height: 32)
+        .foregroundStyle(prominent ? palette.onPrimaryButton : .primary)
+        .background(prominent ? palette.primaryButton : palette.raised, in: shape)
+        .overlay {
+          if isEnabled && (configuration.isPressed || hovered) {
+            shape.fill(
+              prominent
+                ? (scheme == .dark
+                  ? Color.black.opacity(configuration.isPressed ? 0.16 : 0.08)
+                  : Color.white.opacity(configuration.isPressed ? 0.18 : 0.10))
+                : (configuration.isPressed
+                  ? palette.accentForeground.opacity(0.12) : palette.hover)
+            )
+            .allowsHitTesting(false)
+          }
+          if !prominent {
+            shape.strokeBorder(
+              hovered && isEnabled
+                ? palette.accentForeground.opacity(contrast == .increased ? 0.85 : 0.4)
+                : (contrast == .increased ? palette.terminalSecondary : palette.border),
+              lineWidth: 0.85
+            )
+            .allowsHitTesting(false)
+          }
+        }
+        .scaleEffect(isEnabled && configuration.isPressed && !reduceMotion ? 0.97 : 1)
+        .opacity(isEnabled ? 1 : 0.48)
+        .contentShape(shape)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
+        .onHover { hovered = $0 }
+    }
+  }
+}
+
+private struct WorkspaceSheetStyle: ViewModifier {
+  @Environment(AppPreferences.self) private var preferences
+  @Environment(\.colorScheme) private var scheme
+
+  func body(content: Content) -> some View {
+    content
+      .tint(WorkspacePalette(scheme: scheme).accent)
+      .preferredColorScheme(preferences.appearance.colorScheme)
+  }
+}
+
+extension View {
+  func workspaceSheetStyle() -> some View {
+    modifier(WorkspaceSheetStyle())
+  }
+}
 
 struct PanelNotice: View {
   @Environment(AppPreferences.self) private var preferences

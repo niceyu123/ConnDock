@@ -65,5 +65,6 @@ struct HostGroupSheet: View {
     #if os(macOS)
       .frame(width: 420, height: 240)
     #endif
+    .workspaceSheetStyle()
   }
 }

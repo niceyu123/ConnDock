@@ -63,7 +63,7 @@ final class TerminalSplitUITests: XCTestCase {
       app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
       app.launch()
       app.activate()
-      let entry = app.buttons["importSSHConfig"]
+      let entry = app.descendants(matching: .any)["importSSHConfig"].firstMatch
       XCTAssertTrue(entry.waitForExistence(timeout: 8))
       entry.click()
       let panel = app.sheets["open-panel"]

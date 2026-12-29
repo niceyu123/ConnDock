@@ -63,11 +63,12 @@ struct TerminalTabBar: View {
               )
               .id(tab.id)
               #if os(macOS)
-                .overlay {
+                .overlay(alignment: .leading) {
                   if dropTarget == tab.id {
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(
-                      WorkspacePalette(scheme: scheme).accentForeground, lineWidth: 2
-                    )
+                    Capsule()
+                    .fill(WorkspacePalette(scheme: scheme).accentForeground)
+                    .frame(width: 2.5, height: 20)
+                    .offset(x: -2.5)
                     .allowsHitTesting(false)
                   }
                 }
@@ -94,6 +95,17 @@ struct TerminalTabBar: View {
           .padding(.horizontal, 8)
           .padding(.vertical, 5)
         }
+        #if os(macOS)
+          .mask {
+            HStack(spacing: 0) {
+              LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+              .frame(width: 8)
+              Rectangle().fill(.black)
+              LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+              .frame(width: 12)
+            }
+          }
+        #endif
         .onChange(of: workspace.selection, initial: true) { _, selection in
           scroll.scrollTo(selection)
         }
@@ -214,7 +226,7 @@ private struct TerminalTabItem<ContextContent: View>: View {
     let dotColor: Color = {
       if session?.state == .failed { return .red }
       if let session, session.isConnected { return .green }
-      if let session, session.isActive { return .orange }
+      if let session, session.isActive { return palette.warning }
       return .secondary.opacity(tab.isWelcome ? 0.35 : 0.5)
     }()
 
@@ -240,7 +252,7 @@ private struct TerminalTabItem<ContextContent: View>: View {
             Text(verbatim: title)
               .lineLimit(1)
               .truncationMode(.middle)
-              .frame(maxWidth: toolbarCompact ? 156 : nil)
+              .frame(maxWidth: toolbarCompact ? 156 : 220, alignment: .leading)
           } else if tab.isWelcome {
             Text(preferences.text("terminal.start"))
           } else {
@@ -273,7 +285,12 @@ private struct TerminalTabItem<ContextContent: View>: View {
           .buttonStyle(.plain)
         #endif
         .foregroundStyle(.secondary)
-        .opacity(isSelected || hovered ? 0.9 : 0.45)
+        #if os(macOS)
+          .opacity(isSelected || hovered ? 0.9 : 0)
+          .allowsHitTesting(isSelected || hovered)
+        #else
+          .opacity(isSelected || hovered ? 0.9 : 0.45)
+        #endif
       }
     }
     .padding(.leading, 10)

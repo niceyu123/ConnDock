@@ -115,7 +115,11 @@ final class PhaseZeroUITests: XCTestCase {
   private func choose(_ picker: String, _ title: String) {
     showSettingsCategory(picker == "languagePicker" ? "general" : "appearance")
     #if os(macOS)
-      press(app.radioButtons[title])
+      if picker == "languagePicker" {
+        press(app.radioButtons[title])
+      } else {
+        press(app.buttons[title])
+      }
     #else
       press(app.segmentedControls[picker].buttons[title])
     #endif
@@ -162,7 +166,7 @@ final class PhaseZeroUITests: XCTestCase {
     capture("phase6-privacy-zh-light")
     showSettingsCategory("about")
     XCTAssertTrue(visibleText("ConnDock").waitForExistence(timeout: 5))
-    XCTAssertTrue(visibleText("0.1.0 (1)").waitForExistence(timeout: 5))
+    XCTAssertTrue(visibleText("0.1.1 (1)").waitForExistence(timeout: 5))
     XCTAssertTrue(
       app.descendants(matching: .any).matching(
         NSPredicate(format: "label == %@ OR value == %@", "0.1.0", "0.1.0")
@@ -191,7 +195,7 @@ final class PhaseZeroUITests: XCTestCase {
     showSettingsCategory("security")
     XCTAssertTrue(visibleText("App telemetry").waitForExistence(timeout: 5))
     showSettingsCategory("about")
-    XCTAssertTrue(visibleText("0.1.0 (1)").exists)
+    XCTAssertTrue(visibleText("0.1.1 (1)").exists)
     XCTAssertTrue(visibleText("Local verification").exists)
     XCTAssertTrue(
       app.descendants(matching: .any).matching(
@@ -242,7 +246,8 @@ final class PhaseZeroUITests: XCTestCase {
     launch(reset: true)
     #if os(macOS)
       XCTAssertTrue(sidebarCreateMenu.waitForExistence(timeout: 5))
-      XCTAssertTrue(visibleText("未连接").exists)
+      XCTAssertTrue(app.buttons["terminalNewHost"].exists)
+      XCTAssertTrue(visibleText("开始").exists)
     #else
       XCTAssertTrue(app.staticTexts["服务器"].firstMatch.waitForExistence(timeout: 5))
     #endif
@@ -257,7 +262,8 @@ final class PhaseZeroUITests: XCTestCase {
     closeSettings(chinese: false)
     capture("en-dark-workspace")
     #if os(macOS)
-      XCTAssertTrue(visibleText("Not Connected").exists)
+      XCTAssertTrue(visibleText("Start").exists)
+      XCTAssertTrue(app.buttons["terminalNewHost"].exists)
       XCTAssertTrue(app.descendants(matching: .any)["terminalCanvas.dark"].firstMatch.exists)
       app.menuBars.menuBarItems["Layout"].click()
       XCTAssertTrue(app.menuItems["Reset Layout"].exists)
@@ -311,7 +317,8 @@ final class PhaseZeroUITests: XCTestCase {
     #if os(macOS)
       app.buttons["newTerminalTab"].click()
       app.buttons["newTerminalTab"].click()
-      XCTAssertTrue(visibleText("未连接").exists)
+      XCTAssertTrue(app.buttons["terminalNewHost"].exists)
+      XCTAssertFalse(app.buttons["terminalDisconnect"].exists)
       openNewGroup(chinese: true)
       XCTAssertTrue(app.textFields["groupName"].waitForExistence(timeout: 5))
       press(app.buttons["取消"])
@@ -357,8 +364,13 @@ final class PhaseZeroUITests: XCTestCase {
     }
     #if os(macOS)
       press(app.buttons["hostOrganizationOptions"])
-      press(app.descendants(matching: .any)["hostGroupPicker"].firstMatch)
-      app.menuItems["Persistence Group"].click()
+      let groupPicker = app.descendants(matching: .any)["hostGroupPicker"].firstMatch
+      XCTAssertTrue(groupPicker.waitForExistence(timeout: 5))
+      scrollIntoSheetView(groupPicker)
+      press(groupPicker)
+      let groupItem = app.menuItems["Persistence Group"].firstMatch
+      XCTAssertTrue(groupItem.waitForExistence(timeout: 5))
+      groupItem.click()
     #endif
     if ProcessInfo.processInfo.environment["CONNDOCK_UI_DIAGNOSTICS"] == "1" {
       let hierarchy = XCTAttachment(string: app.debugDescription)
@@ -401,7 +413,9 @@ final class PhaseZeroUITests: XCTestCase {
     app.terminate()
     launch(reset: false)
     XCTAssertTrue(visibleText("Persistence Validation").waitForExistence(timeout: 5))
-    XCTAssertTrue(visibleText("tester@example.invalid:22").exists)
+    #if !os(macOS)
+      XCTAssertTrue(visibleText("tester@example.invalid:22").exists)
+    #endif
     openSettings(chinese: true)
     choose("languagePicker", "English")
     choose("appearancePicker", "Dark")
@@ -455,6 +469,16 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(item.waitForExistence(timeout: 5))
       if let expectedTitle { XCTAssertTrue(sidebarCreateMenu.menuItems[expectedTitle].exists) }
       item.click()
+    }
+
+    private func scrollIntoSheetView(_ element: XCUIElement) {
+      let scroll = app.sheets.firstMatch.scrollViews.firstMatch
+      let saveButton = app.buttons["connectionSave"]
+      guard scroll.exists && saveButton.exists else { return }
+      for _ in 0..<4 where element.frame.maxY > saveButton.frame.minY - 12 || !element.isHittable {
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).scroll(
+          byDeltaX: 0, deltaY: -180)
+      }
     }
   #endif
 
@@ -563,7 +587,7 @@ final class PhaseZeroUITests: XCTestCase {
       host.doubleClick()
       XCTAssertTrue(hint.waitForExistence(timeout: 5))
       XCTAssertTrue(remember.exists)
-      XCTAssertEqual(String(describing: remember.value ?? ""), "1")
+      XCTAssertEqual(String(describing: remember.value ?? ""), "0")
       XCTAssertFalse(app.buttons["connectionConnect"].isEnabled)
     }
 

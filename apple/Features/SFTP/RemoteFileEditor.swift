@@ -88,9 +88,10 @@ struct RemoteFileEditorSheet: View {
               .help(Text(verbatim: endpoint))
             if isDirty {
               Circle()
-                .fill(palette.accent)
-                .frame(width: 6.5, height: 6.5)
+                .fill(palette.warning)
+                .frame(width: 7, height: 7)
                 .help(preferences.text("sftp.editor.unsaved"))
+                .accessibilityLabel(preferences.text("sftp.editor.unsaved"))
             }
           }
           Text(verbatim: request.remotePath)
@@ -135,7 +136,7 @@ struct RemoteFileEditorSheet: View {
         VStack(spacing: 12) {
           Image(systemName: "exclamationmark.triangle")
             .font(.system(size: 28, weight: .light))
-            .foregroundStyle(.orange)
+            .foregroundStyle(palette.warning)
           Copy(errorKey)
             .font(.callout)
             .multilineTextAlignment(.center)
@@ -172,13 +173,13 @@ struct RemoteFileEditorSheet: View {
 
       if hasLoaded, let warning = editorWarning {
         HStack(spacing: 6) {
-          Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+          Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(palette.warning)
           Copy(warning).font(.callout).fixedSize(horizontal: false, vertical: true)
           Spacer()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.08))
+        .background(palette.warning.opacity(0.09))
       }
 
       Rectangle().fill(palette.border).frame(height: 1)
@@ -208,11 +209,18 @@ struct RemoteFileEditorSheet: View {
           SymbolLabel(key: "sftp.preview.readOnly", symbol: "eye")
             .font(.callout).foregroundStyle(.secondary)
         } else {
-          Button(preferences.text("action.save")) {
+          Button {
             guard saveTask == nil else { return }
             saveTask = Task {
               defer { saveTask = nil }
               await save()
+            }
+          } label: {
+            HStack(spacing: 6) {
+              Copy("action.save")
+              #if os(macOS)
+                ShortcutHint(keys: "⌘S", ink: palette.onAccent)
+              #endif
             }
           }
           .buttonStyle(.borderedProminent)

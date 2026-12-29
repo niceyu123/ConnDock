@@ -27,6 +27,43 @@
         XCTAssertEqual($0 as? MCPFailure, MCPFailure("TIMEOUT"))
       }
     }
+
+    @MainActor
+    func testSignedHelperRoundTripDoesNotTrapOnDisconnectSourceCancel() async throws {
+      let helper = Bundle.main.bundleURL.appendingPathComponent(
+        "Contents/Helpers/ConnDockMCP.app/Contents/MacOS/conndock-mcp")
+      guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+        throw XCTSkip("Embedded MCP helper unavailable in this test host")
+      }
+      let folder = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        .appendingPathComponent("tmp/mcp-ipc-\(UUID().uuidString.prefix(8))", isDirectory: true)
+      let socketURL = folder.appendingPathComponent("ipc.sock")
+      defer { try? FileManager.default.removeItem(at: folder) }
+
+      @MainActor final class Recorder { var tools: [String] = [] }
+      let recorder = Recorder()
+      let server = MCPIPCServer()
+      try server.start(socketURL: socketURL) { tool, _, _ in
+        recorder.tools.append(tool)
+        return .success(.object(["hosts": .array([])]))
+      }
+      defer { server.stop() }
+
+      let process = Process()
+      process.executableURL = helper
+      process.arguments = ["--socket", socketURL.path, "--check"]
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      try process.run()
+      await withCheckedContinuation { done in
+        DispatchQueue.global(qos: .utility).async {
+          process.waitUntilExit()
+          done.resume()
+        }
+      }
+      XCTAssertEqual(process.terminationStatus, 0)
+      XCTAssertEqual(recorder.tools, ["list_hosts"])
+    }
   }
 
   private actor MCPStdioTestClient {

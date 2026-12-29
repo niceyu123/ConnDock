@@ -580,7 +580,9 @@ private struct TerminalPane: View {
         let envBadge = session.connectionOptions.environmentBadge
         VStack(spacing: 0) {
           if envBadge == .production {
-            Rectangle().fill(Color.red).frame(height: 2)
+            Rectangle()
+              .fill(HostEnvironmentBadge.production.tintColor(in: scheme).opacity(0.85))
+              .frame(height: 2)
           }
           HStack(spacing: narrowPane ? 4 : 8) {
             Circle()
@@ -796,11 +798,21 @@ private struct TerminalPane: View {
                     session.surface.view.scrollTo(row: .max)
                     session.showsScrollToBottom = false
                   }
-                  .buttonStyle(.plain)
+                  .buttonStyle(SidebarButtonStyle())
                   .background(.regularMaterial, in: Circle())
+                  .overlay {
+                    Circle()
+                    .strokeBorder(palette.activeTabBorder, lineWidth: 0.75)
+                    .allowsHitTesting(false)
+                  }
+                  .shadow(
+                    color: Color.black.opacity(scheme == .dark ? 0.42 : 0.14), radius: 6, y: 2
+                  )
                   .padding(12)
+                  .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
               }
+              .animation(.easeOut(duration: 0.16), value: session.showsScrollToBottom)
             #endif
           } else {
             ScrollView {
@@ -842,12 +854,8 @@ private struct TerminalPane: View {
                         ShortcutHint(keys: "⌘N", ink: palette.onPrimaryButton)
                       }
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 32)
-                    .foregroundStyle(palette.onPrimaryButton)
-                    .background(palette.primaryButton, in: RoundedRectangle(cornerRadius: 8))
                   }
-                  .buttonStyle(.plain)
+                  .buttonStyle(WorkspaceActionButtonStyle(prominent: true))
                   .accessibilityIdentifier("terminalNewHost")
 
                   #if os(macOS)
@@ -864,16 +872,8 @@ private struct TerminalPane: View {
                           ShortcutHint(keys: "⌘P").foregroundStyle(.secondary)
                         }
                       }
-                      .padding(.horizontal, 14)
-                      .frame(height: 32)
-                      .foregroundStyle(.primary)
-                      .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
-                      .overlay {
-                        RoundedRectangle(cornerRadius: 8)
-                          .strokeBorder(palette.border, lineWidth: 0.85)
-                      }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WorkspaceActionButtonStyle(prominent: false))
                     .accessibilityIdentifier("terminalQuickConnect")
                   #endif
                 }

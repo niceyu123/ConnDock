@@ -47,13 +47,18 @@ struct FilesPanel: View {
             .buttonStyle(SidebarButtonStyle(selected: visible))
             .accessibilityAddTraits(visible ? .isSelected : [])
             .accessibilityIdentifier("terminal.toggleCommandInput")
+
+            Rectangle()
+              .fill(palette.border)
+              .frame(width: 1, height: 12)
+              .padding(.horizontal, 2)
           }
           IconButton(
             key: isExpanded ? "layout.hideFiles" : "layout.showFiles",
             symbol: isExpanded ? "chevron.down" : "chevron.up",
             macSize: 24
           ) {
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
               preferences.filesVisible.toggle()
             }
           }
@@ -646,10 +651,12 @@ private struct RemoteFileBrowser: View {
       }
       .overlay {
         if isDropTargeted, let destination, uploadCollision == nil {
-          RoundedRectangle(cornerRadius: 8)
-            .fill(Color.accentColor.opacity(0.12))
+          let palette = WorkspacePalette(scheme: scheme)
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(palette.accent.opacity(0.11))
             .overlay {
-              RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(palette.accent, lineWidth: 1.75)
             }
             .overlay {
               VStack(spacing: 6) {
@@ -661,12 +668,23 @@ private struct RemoteFileBrowser: View {
                   .truncationMode(.middle)
                 Copy("sftp.drop.filesOnly").font(.caption).foregroundStyle(.secondary)
               }
-              .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+              .padding(14)
+              .background(
+                .regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+              )
+              .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                  .strokeBorder(palette.activeTabBorder, lineWidth: 0.75)
+                  .allowsHitTesting(false)
+              }
+              .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.12), radius: 10, y: 3)
               .padding(12)
             }
+            .transition(.opacity)
             .allowsHitTesting(false)
         }
       }
+      .animation(.easeOut(duration: 0.14), value: isDropTargeted)
   }
 
   var body: some View {
@@ -1495,6 +1513,7 @@ private struct RemoteFileBrowser: View {
         }
       }
       .padding(20).frame(width: 480, height: 410)
+      .workspaceSheetStyle()
     }
 
     private func modificationDate(_ entry: RemoteFileEntry) -> String {

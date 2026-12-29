@@ -11,6 +11,7 @@ struct SavedHostList: View {
   #if os(macOS)
     let requestGroupDeletion: (UUID) -> Void
     @State private var dropTargetedGroupID: UUID?
+    @State private var dropTargetedUngrouped = false
   #else
     let filter: HostFilter
     var groupID: UUID?
@@ -154,7 +155,7 @@ struct SavedHostList: View {
                 if !filtered && !favorites.isEmpty {
                   disclosureRow(
                     title: preferences.text("hosts.favorites"), symbol: "star.fill",
-                    symbolColor: .orange, count: favorites.count,
+                    symbolColor: WorkspacePalette(scheme: scheme).warning, count: favorites.count,
                     expanded: workspace.favoritesExpanded
                   ) { workspace.favoritesExpanded.toggle() }
                   .accessibilityIdentifier("sidebarFavorites")
@@ -172,7 +173,7 @@ struct SavedHostList: View {
                   groupNode(group, hosts: rowsByGroup[group.id] ?? [], connectedIDs: connectedIDs)
                 }
 
-                if !filtered && !groups.isEmpty && !ungrouped.isEmpty {
+                if !filtered && !groups.isEmpty {
                   HStack {
                     SymbolLabel(key: "hosts.ungrouped", symbol: "tray")
                     Spacer()
@@ -180,9 +181,20 @@ struct SavedHostList: View {
                   }
                   .font(.system(size: 11.5, weight: .medium))
                   .foregroundStyle(.secondary)
+                  .opacity(ungrouped.isEmpty && !dropTargetedUngrouped ? 0.58 : 1)
                   .padding(.horizontal, 6).frame(height: 26)
+                  .overlay {
+                    if dropTargetedUngrouped {
+                      RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(WorkspacePalette(scheme: scheme).accent, lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                    }
+                  }
+                  .contentShape(Rectangle())
                   .dropDestination(for: String.self) { items, _ in
                     moveHosts(items.compactMap { UUID(uuidString: $0) }, toGroup: nil)
+                  } isTargeted: { targeted in
+                    dropTargetedUngrouped = targeted
                   }
                 }
                 ForEach(filtered ? rows : ungrouped) { host in
@@ -226,22 +238,35 @@ struct SavedHostList: View {
       }
       .safeAreaInset(edge: .top, spacing: 0) {
         if filtered {
-          HStack {
+          let palette = WorkspacePalette(scheme: scheme)
+          HStack(spacing: 6) {
             if let badge = workspace.hostEnvironmentFilter {
               HostEnvironmentLabel(badge: badge, compact: true)
             }
-            Copy(workspace.hostFilter.key).lineLimit(1)
-            Text(rows.count, format: .number).monospacedDigit()
-            Spacer()
+            HStack(spacing: 4) {
+              Copy(workspace.hostFilter.key).lineLimit(1)
+              Text(rows.count, format: .number).monospacedDigit()
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(palette.raised, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay {
+              RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(palette.border, lineWidth: 0.75)
+                .allowsHitTesting(false)
+            }
+            Spacer(minLength: 4)
             Button(preferences.text("hosts.resetFilter")) {
               workspace.search = ""
               workspace.hostFilter = .all
               workspace.hostEnvironmentFilter = nil
-            }.buttonStyle(.link)
+            }
+            .buttonStyle(.link)
           }
           .font(.caption)
           .foregroundStyle(.secondary)
-          .padding(.horizontal, 14).padding(.bottom, 6)
+          .padding(.horizontal, 10)
+          .padding(.bottom, 6)
         }
       }
     }
@@ -336,14 +361,16 @@ struct SavedHostList: View {
       groupName: String? = nil
     ) -> some View {
       let prefix = inFavorites ? "favoriteHost" : "savedHost"
+      let isSelected = workspace.selectedHostID == host.id
       return DesktopHostRowContainer(
         connected: connected,
         connecting: workspace.openingHostID == host.id,
+        selected: isSelected,
         disabled: workspace.openingHostID != nil || workspace.library?.isBusy == true
       ) {
         row(host, identifier: prefix, connected: connected, groupName: groupName)
-          .buttonStyle(SidebarButtonStyle(selected: workspace.selectedHostID == host.id))
-          .accessibilityAddTraits(workspace.selectedHostID == host.id ? .isSelected : [])
+          .buttonStyle(SidebarButtonStyle(selected: isSelected))
+          .accessibilityAddTraits(isSelected ? .isSelected : [])
           .contextMenu { actions(host) }
       } onQuickConnect: {
         let openNewTab = workspace.isConnected(host)
@@ -526,7 +553,7 @@ struct SavedHostList: View {
             #else
               .font(.caption)
             #endif
-            .foregroundStyle(.orange)
+            .foregroundStyle(WorkspacePalette(scheme: scheme).warning)
             .accessibilityLabel(preferences.text("hosts.favorite"))
         }
       }
@@ -624,8 +651,10 @@ struct SavedHostList: View {
   private struct DesktopHostRowContainer<Row: View>: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let connected: Bool
     let connecting: Bool
+    let selected: Bool
     let disabled: Bool
     @ViewBuilder let row: () -> Row
     let onQuickConnect: () -> Void
@@ -633,28 +662,45 @@ struct SavedHostList: View {
 
     var body: some View {
       let palette = WorkspacePalette(scheme: scheme)
-      HStack(spacing: 0) {
-        row()
-          .frame(maxWidth: .infinity, alignment: .leading)
-        if hovered && !connecting {
-          Button(action: onQuickConnect) {
-            Image(systemName: connected ? "plus.rectangle.on.rectangle" : "play.fill")
-              .font(.system(size: 9.5, weight: .semibold))
-              .foregroundStyle(palette.onPrimaryButton)
-              .frame(width: 23, height: 23)
-              .background(palette.primaryButton, in: RoundedRectangle(cornerRadius: 6))
+      let backdrop = selected ? palette.selection : palette.sidebar
+      row()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .trailing) {
+          if hovered && !connecting {
+            HStack(spacing: 0) {
+              LinearGradient(
+                colors: [backdrop.opacity(0), backdrop],
+                startPoint: .leading,
+                endPoint: .trailing
+              )
+              .frame(width: 18)
+              .allowsHitTesting(false)
+              Button(action: onQuickConnect) {
+                Image(systemName: connected ? "plus.rectangle.on.rectangle" : "play.fill")
+                  .font(.system(size: 9.5, weight: .semibold))
+                  .foregroundStyle(palette.onPrimaryButton)
+                  .frame(width: 23, height: 23)
+                  .background(
+                    palette.primaryButton, in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                  )
+              }
+              .buttonStyle(.plain)
+              .disabled(disabled)
+              .accessibilityLabel(
+                preferences.text(connected ? "hosts.openNewTab" : "action.connect")
+              )
+              .help(preferences.text(connected ? "hosts.openNewTab" : "action.connect"))
+              .padding(.trailing, 5)
+              .padding(.vertical, 3)
+              .background(backdrop)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .transition(.opacity)
           }
-          .buttonStyle(.plain)
-          .disabled(disabled)
-          .accessibilityLabel(preferences.text(connected ? "hosts.openNewTab" : "action.connect"))
-          .help(preferences.text(connected ? "hosts.openNewTab" : "action.connect"))
-          .padding(.trailing, 6)
-          .transition(.opacity)
         }
-      }
-      .contentShape(Rectangle())
-      .onHover { hovered = $0 }
-      .animation(.easeOut(duration: 0.12), value: hovered)
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
     }
   }
 #endif

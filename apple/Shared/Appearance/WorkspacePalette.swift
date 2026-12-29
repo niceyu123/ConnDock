@@ -6,27 +6,27 @@ struct WorkspacePalette {
 
   /// Seamless outer window shell (titlebar, sidebar, footer).
   var shell: Color {
-    scheme == .dark ? Self.rgb(0x141416) : Self.rgb(0xF6F6F7)
+    scheme == .dark ? Self.rgb(0x111318) : Self.rgb(0xF5F6F8)
   }
   /// Primary inset workspace card background.
   var canvas: Color {
-    scheme == .dark ? Self.rgb(0x0C0C0E) : .white
+    scheme == .dark ? Self.rgb(0x0B0D11) : .white
   }
   var panel: Color {
-    scheme == .dark ? Self.rgb(0x18181B) : Self.rgb(0xFAFAFB)
+    scheme == .dark ? Self.rgb(0x161920) : Self.rgb(0xFAFAFC)
   }
   var activeTab: Color {
-    scheme == .dark ? Self.rgb(0x232328) : .white
+    scheme == .dark ? Self.rgb(0x212631) : .white
   }
   var activeTabBorder: Color {
     scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.09)
   }
   var sidebar: Color { shell }
   var listBackground: Color {
-    scheme == .dark ? Self.rgb(0x111114) : .white
+    scheme == .dark ? Self.rgb(0x101319) : .white
   }
   var raised: Color {
-    scheme == .dark ? Self.rgb(0x202024) : Self.rgb(0xF1F1F4)
+    scheme == .dark ? Self.rgb(0x1D222C) : Self.rgb(0xEFEFF3)
   }
   var selection: Color {
     scheme == .dark ? Self.rgb(0x26354B) : Self.rgb(0xE0EBFD)
@@ -71,7 +71,7 @@ struct WorkspacePalette {
     .white
   }
   var border: Color {
-    scheme == .dark ? Self.rgb(0x26262B) : Self.rgb(0xE5E5E9)
+    scheme == .dark ? Self.rgb(0x242A36) : Self.rgb(0xE3E5EC)
   }
 
   fileprivate static func rgb(_ hex: UInt32) -> Color {

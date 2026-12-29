@@ -29,7 +29,7 @@ struct MonitorPanel: View {
         Spacer()
         #if os(macOS)
           IconButton(key: "layout.hideInspector", symbol: "chevron.right", macSize: 24) {
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
               preferences.inspectorVisible = false
             }
           }
@@ -62,10 +62,11 @@ struct MonitorPanel: View {
               model: model, bastionMode: session.connectionOptions.bastionMode
             ).monospacedDigit().id(session.id)
           } else {
-            Copy("monitor.connectToCollect")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
+            EmptyPanel(
+              symbol: "waveform.path.ecg", title: "monitor.inspector",
+              detail: "monitor.connectToCollect", compact: true
+            )
+            .padding(.vertical, 16)
           }
         }
         .padding(10)
@@ -87,13 +88,19 @@ private struct ServerInfoCard: View {
   var body: some View {
     let isConnected = session?.isConnected == true
     let isConnecting = session?.isActive == true && !isConnected
-    let dotColor: Color = isConnected ? .green : isConnecting ? .orange : .secondary.opacity(0.45)
+    let dotColor: Color =
+      isConnected ? .green : isConnecting ? palette.warning : .secondary.opacity(0.45)
 
     return VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         ZStack {
           RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(palette.panel)
+            .fill(palette.raised)
+            .overlay {
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
+                .allowsHitTesting(false)
+            }
             .frame(width: 32, height: 32)
           Image(systemName: "desktopcomputer")
             .font(.system(size: 14))
@@ -134,10 +141,6 @@ private struct ServerInfoCard: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(target.host, forType: .string)
                 copiedHost = true
-                Task {
-                  try? await Task.sleep(for: .seconds(1.4))
-                  copiedHost = false
-                }
               } label: {
                 Image(systemName: copiedHost ? "checkmark" : "doc.on.doc")
                   .font(.system(size: 11))
@@ -145,6 +148,11 @@ private struct ServerInfoCard: View {
                   .frame(width: 24, height: 24)
               }
               .buttonStyle(.plain)
+              .task(id: copiedHost) {
+                guard copiedHost else { return }
+                do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
+                copiedHost = false
+              }
               .accessibilityLabel(preferences.text("monitor.copyHost"))
               .help(preferences.text("monitor.copyHost"))
             #endif
@@ -203,7 +211,7 @@ private struct ServerInfoCard: View {
               Text(verbatim: "\(milliseconds) ms")
             case .uncertain:
               SymbolLabel(key: "ssh.recovery.uncertain", symbol: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
+                .foregroundStyle(palette.warning)
             }
           }
           Spacer(minLength: 2)
