@@ -41,6 +41,30 @@ private actor TestCredentialStorage: CredentialStorage {
 
 @MainActor
 final class HostPersistenceTests: XCTestCase {
+  #if os(macOS)
+    func testQuickConnectRanksExactAndPrefixBeforeRecentWithoutChangingLibraryOrder() {
+      func host(_ name: String) -> StoredHost {
+        StoredHost(
+          displayName: name, hostname: "fixture.invalid", port: 22,
+          username: "test", authMethod: .password)
+      }
+      let recent = host("my-web")
+      recent.lastConnectedAt = Date()
+      let prefix = host("web-east")
+      let favorite = host("my-web-2")
+      favorite.favorite = true
+      let exact = host("Web")
+      let hosts = [recent, prefix, favorite, exact]
+      XCTAssertEqual(
+        HostSearch.ranked(hosts, query: "web").map(\.id),
+        [exact.id, prefix.id, recent.id, favorite.id])
+      XCTAssertEqual(
+        HostSearch.ranked(hosts, query: "").map(\.id),
+        [recent.id, favorite.id, prefix.id, exact.id])
+      XCTAssertEqual(hosts.map(\.id), [recent.id, prefix.id, favorite.id, exact.id])
+    }
+  #endif
+
   private func isolatedDefaults() throws -> (UserDefaults, String) {
     let domain = "ConnDock.StoreTests.\(UUID().uuidString)"
     return (try XCTUnwrap(UserDefaults(suiteName: domain)), domain)

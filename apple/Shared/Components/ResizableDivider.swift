@@ -14,18 +14,29 @@
     var direction: Double = 1
     let labelKey: String
     var showsLine = true
+    var resetDimension: Double?
+    @State private var hovered = false
 
     var body: some View {
+      let palette = WorkspacePalette(scheme: scheme)
+      let highlighted = hovered || preview != nil
       NativeResizeHandle(
         dimension: $dimension, preview: $preview, axis: axis, range: range, direction: direction,
         title: preferences.text(labelKey), identifier: labelKey,
-        color: showsLine ? NSColor(WorkspacePalette(scheme: scheme).border) : .clear
+        color: highlighted
+          ? NSColor(palette.accentForeground) : (showsLine ? NSColor(palette.border) : .clear),
+        resetDimension: resetDimension
       )
       .frame(
         width: axis == .horizontal ? Self.handleThickness : nil,
         height: axis == .vertical ? Self.handleThickness : nil
       )
-      .onDisappear { preview = nil }
+      .background(highlighted ? palette.accentForeground.opacity(0.12) : .clear)
+      .onHover { hovered = $0 }
+      .onDisappear {
+        preview = nil
+        hovered = false
+      }
     }
   }
 
@@ -38,6 +49,7 @@
     let title: String
     let identifier: String
     let color: NSColor
+    let resetDimension: Double?
 
     func makeNSView(context: Context) -> ResizeHandleView { ResizeHandleView() }
 
@@ -49,6 +61,7 @@
       view.range = range
       view.direction = direction
       view.lineColor = color
+      view.resetDimension = resetDimension
       view.onPreview = { preview = $0 }
       view.onResize = { value in
         preview = nil
@@ -72,6 +85,7 @@
     var range: ClosedRange<Double> = 0...0
     var direction: Double = 1
     var lineColor: NSColor = .separatorColor
+    var resetDimension: Double?
     var onPreview: ((Double?) -> Void)?
     var onResize: ((Double) -> Void)?
     private var startPoint = NSPoint.zero
@@ -94,6 +108,10 @@
     }
 
     override func mouseDown(with event: NSEvent) {
+      if event.clickCount == 2, let resetDimension {
+        resize(to: resetDimension)
+        dimension = resetDimension
+      }
       startPoint = event.locationInWindow
       startDimension = dimension
     }
@@ -101,7 +119,10 @@
     override func mouseDragged(with event: NSEvent) {
       let point = event.locationInWindow
       let delta = axis == .horizontal ? point.x - startPoint.x : startPoint.y - point.y
-      dimension = min(range.upperBound, max(range.lowerBound, startDimension + delta * direction))
+      let next = min(
+        range.upperBound, max(range.lowerBound, (startDimension + delta * direction).rounded()))
+      guard next != dimension else { return }
+      dimension = next
       onPreview?(dimension)
     }
 

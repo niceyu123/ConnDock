@@ -116,6 +116,11 @@ final class TerminalSplitTests: XCTestCase {
 
   #if os(macOS)
     func testTabStripKeepsNaturalShortRowsAndClampsLongRows() {
+      XCTAssertNil(TabStripLayout.edge(at: 20, width: 0))
+      XCTAssertNil(TabStripLayout.edge(at: -1, width: 300))
+      XCTAssertNil(TabStripLayout.edge(at: 150, width: 300))
+      XCTAssertEqual(TabStripLayout.edge(at: 20, width: 300), .leading)
+      XCTAssertEqual(TabStripLayout.edge(at: 285, width: 300), .trailing)
       XCTAssertNil(TabStripLayout.itemWidth(viewport: 640, count: 3))
       XCTAssertNil(TabStripLayout.itemWidth(viewport: 0, count: 5))
       XCTAssertEqual(TabStripLayout.itemWidth(viewport: 1500, count: 4), 164)
@@ -175,6 +180,10 @@ final class TerminalSplitTests: XCTestCase {
           tabs[1].id: CGRect(x: 63, y: 0, width: 120, height: 28),
           tabs[2].id: CGRect(x: 186, y: 0, width: 180, height: 28),
         ])
+      XCTAssertEqual(layout.nextSlot(at: .leading, visible: 14...290, in: tabs), 0)
+      XCTAssertEqual(layout.nextSlot(at: .trailing, visible: 14...290, in: tabs), 2)
+      XCTAssertEqual(layout.nextSlot(at: .leading, visible: 136...365, in: tabs), 1)
+      XCTAssertNil(layout.nextSlot(at: .trailing, visible: 0...366, in: tabs))
       XCTAssertNil(layout.destination(at: 31, in: tabs))
       XCTAssertEqual(layout.destination(at: 30, in: tabs), tabs[0].id)
       XCTAssertNil(layout.destination(at: 275, in: tabs))

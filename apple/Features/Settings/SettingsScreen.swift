@@ -79,7 +79,7 @@ public struct SettingsScreen: View {
     Group {
       #if os(macOS)
         splitSettings
-          .frame(minWidth: 800, idealWidth: 860, minHeight: 600, idealHeight: 680)
+          .frame(minWidth: 700, idealWidth: 860, minHeight: 480, idealHeight: 680)
       #else
         GeometryReader { geometry in
           if geometry.size.width >= 700 {
@@ -113,7 +113,7 @@ public struct SettingsScreen: View {
   private var splitSettings: some View {
     let palette = WorkspacePalette(scheme: scheme)
     return HStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: WorkspaceMetrics.sectionGap) {
         Copy("settings.title")
           .font(.system(size: 15, weight: .semibold))
           .padding(.horizontal, 10)
@@ -145,9 +145,18 @@ public struct SettingsScreen: View {
                   .foregroundStyle(selected ? palette.accentForeground : Color.secondary)
                   .frame(width: 18)
                   .accessibilityHidden(true)
-                Copy(category.titleKey)
+                #if os(macOS)
+                  Text.highlighted(
+                    preferences.text(category.titleKey), query: categoryQuery, palette: palette
+                  )
+                  .lineLimit(1).minimumScaleFactor(0.9)
                   .font(.system(size: 13, weight: selected ? .medium : .regular))
                   .foregroundStyle(selected ? .primary : .secondary)
+                #else
+                  Copy(category.titleKey)
+                    .font(.system(size: 13, weight: selected ? .medium : .regular))
+                    .foregroundStyle(selected ? .primary : .secondary)
+                #endif
                 Spacer(minLength: 0)
               }
               .padding(.horizontal, 10)
@@ -176,8 +185,8 @@ public struct SettingsScreen: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 4)
       }
-      .padding(12)
-      .frame(width: 204)
+      .padding(WorkspaceMetrics.sectionGap)
+      .frame(width: 192)
       .background(palette.shell)
 
       detail(selection, showHeading: true)
@@ -255,10 +264,10 @@ public struct SettingsScreen: View {
       }
       .formStyle(.grouped)
       #if os(macOS)
-        .toggleStyle(.switch)
-        .environment(\.defaultMinListRowHeight, 32)
+        .workspaceForm(palette)
+      #else
+        .scrollContentBackground(.hidden)
       #endif
-      .scrollContentBackground(.hidden)
       .id(category)
     }
     .background(palette.canvas)

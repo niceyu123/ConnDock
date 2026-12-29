@@ -882,6 +882,15 @@ final class PhaseZeroUITests: XCTestCase {
       capture("phase3-sftp-multi-selection")
       press(clearSelection)
       XCTAssertTrue(clearSelection.waitForNonExistence(timeout: 3))
+      readme.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+        .click(
+          forDuration: 0.12,
+          thenDragTo: link.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5)))
+      waitForUI { clearSelection.exists && readme.isSelected && link.isSelected }
+      let list = app.scrollViews["sftp.directoryList"].firstMatch
+      XCTAssertTrue(list.waitForExistence(timeout: 3))
+      list.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.94)).click()
+      waitForUI { !clearSelection.exists && !readme.isSelected && !link.isSelected }
       press(app.buttons["layout.toggleRightPanel"])
       let startMonitor = app.buttons["monitor.start"]
       XCTAssertTrue(startMonitor.waitForExistence(timeout: 5))
@@ -953,6 +962,11 @@ final class PhaseZeroUITests: XCTestCase {
           XCTAssertEqual(status.frame.maxX, rightEdge, accuracy: 1)
         }
       }
+      let toggleCompleted = app.buttons["sftp.toggleCompleted"]
+      press(toggleCompleted)
+      waitForUI { !reveal.exists }
+      press(toggleCompleted)
+      waitForUI { reveal.exists }
       press(app.buttons["sftp.tab.files"])
       let folder = app.descendants(matching: .any)["sftp.entry.UI-目录验收"].firstMatch
       XCTAssertTrue(folder.waitForExistence(timeout: 5))
@@ -1160,6 +1174,38 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(search.waitForNonExistence(timeout: 3))
       let first = app.buttons["terminalTab.0"]
       waitForUI { first.isSelected && first.isHittable }
+      // Hold at the right edge until a previously hidden tab is revealed.
+      let moving = app.buttons["terminalTab.1"]
+      XCTAssertFalse(last.isHittable)
+      let origin = window.frame.origin
+      moving.hover()
+      let edge = picker.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+        .withOffset(CGVector(dx: -14, dy: 0))
+      moving.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        .click(forDuration: 0.2, thenDragTo: edge, withVelocity: .fast, thenHoldForDuration: 2.1)
+      XCTAssertEqual(window.frame.origin, origin)
+      waitForUI { last.isHittable && moving.frame.midX > last.frame.midX }
+      XCTAssertTrue(first.isSelected)
+      let blank = window.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: 180, dy: 16))
+      blank.click(forDuration: 0.1, thenDragTo: blank.withOffset(CGVector(dx: -32, dy: 0)))
+      XCTAssertLessThan(window.frame.minX, origin.x - 15)
+    }
+
+    func testQuickConnectMovesBetweenTabsWithKeyboard() {
+      launch(reset: true)
+      let add = app.buttons["newTerminalTab"]
+      XCTAssertTrue(add.waitForExistence(timeout: 5))
+      press(add)
+      press(add)
+      app.typeKey("p", modifierFlags: .command)
+      let field = app.textFields["quickConnectField"]
+      XCTAssertTrue(field.waitForExistence(timeout: 5))
+      press(field)
+      field.typeKey(.pageDown, modifierFlags: [])
+      field.typeKey(.upArrow, modifierFlags: [])
+      field.typeKey(.return, modifierFlags: [])
+      waitForUI { !field.exists && self.app.buttons["terminalTab.1"].isSelected }
     }
 
     func testTabDragReordersBothWaysAndCancelsOutsideStrip() {

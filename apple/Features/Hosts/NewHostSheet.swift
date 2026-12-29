@@ -426,53 +426,55 @@ struct NewHostSheet: View {
           Copy(saveConfiguration ? "host.storageDetail" : "ssh.credentials.memoryOnly")
         }
         if let errorKey {
-          Copy(errorKey).foregroundStyle(.red).accessibilityIdentifier("connectionError")
+          Label {
+            Copy(errorKey)
+          } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+          }
+          .foregroundStyle(WorkspacePalette(scheme: scheme).critical)
+          .accessibilityIdentifier("connectionError")
         }
         if isSaving { ProgressView(preferences.text("host.saving")) }
       }
       .disabled(isSaving || inlineTestStatus == .testing)
       .formStyle(.grouped)
       #if os(macOS)
+        .workspaceForm(WorkspacePalette(scheme: scheme))
         .safeAreaInset(edge: .top, spacing: 0) {
-          VStack(spacing: 0) {
-            HStack(spacing: 12) {
-              Text(
-                preferences.text(
-                  testOnly
-                    ? "hosts.testConnection"
-                    : savedID == nil ? "action.newHost" : "host.edit")
-              )
-              .font(.headline)
-              .fixedSize(horizontal: true, vertical: false)
-              Spacer(minLength: 4)
-              if let environmentBadge {
-                HostEnvironmentLabel(badge: environmentBadge, compact: true)
-              }
-              if let draft {
-                Text(verbatim: "\(draft.username)@\(draft.hostname):\(draft.port)")
-                .font(.system(size: 11, design: .monospaced))
-                .lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(.secondary)
-                .help(Text(verbatim: "\(draft.username)@\(draft.hostname):\(draft.port)"))
-              }
-              closeButton
+          HStack(spacing: WorkspaceMetrics.sectionGap) {
+            Text(
+              preferences.text(
+                testOnly
+                  ? "hosts.testConnection"
+                  : savedID == nil ? "action.newHost" : "host.edit")
+            )
+            .font(.headline)
+            .fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 4)
+            if let environmentBadge {
+              HostEnvironmentLabel(badge: environmentBadge, compact: true)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            Divider()
+            if let draft {
+              Text(verbatim: "\(draft.username)@\(draft.hostname):\(draft.port)")
+              .font(.system(size: 11, design: .monospaced))
+              .lineLimit(1).truncationMode(.middle)
+              .foregroundStyle(.secondary)
+              .help(Text(verbatim: "\(draft.username)@\(draft.hostname):\(draft.port)"))
+            }
+            closeButton
           }
-          .background(.bar)
+          .padding(.horizontal, WorkspaceMetrics.sheetInset)
+          .padding(.vertical, WorkspaceMetrics.sectionGap)
+          .background(WorkspacePalette(scheme: scheme).panel)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
           VStack(spacing: 0) {
             if inlineTestStatus != .idle {
-              Divider()
               inlineTestBanner
-              .padding(.horizontal, 16)
+              .padding(.horizontal, WorkspaceMetrics.sheetInset)
               .padding(.vertical, 9)
             }
-            Divider()
-            HStack(spacing: 12) {
+            HStack(spacing: WorkspaceMetrics.sectionGap) {
               if !testOnly {
                 if inlineTestStatus == .testing {
                   Button(preferences.text("host.cancelTest")) { cancelInlineTest() }
@@ -486,8 +488,10 @@ struct NewHostSheet: View {
               .disabled(inlineTestStatus == .testing)
               connectButton.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
               .disabled(inlineTestStatus == .testing)
-            }.padding(16)
-          }.background(.bar)
+            }
+            .padding(.horizontal, WorkspaceMetrics.sheetInset)
+            .padding(.vertical, WorkspaceMetrics.sectionGap)
+          }.background(WorkspacePalette(scheme: scheme).panel)
         }
       #else
         .navigationTitle(
@@ -536,7 +540,7 @@ struct NewHostSheet: View {
       }
     }
     #if os(macOS)
-      .frame(minWidth: 520, idealWidth: 560, minHeight: 440, idealHeight: 650)
+      .frame(minWidth: 480, idealWidth: 560, minHeight: 410, idealHeight: 650)
     #endif
     .onDisappear {
       keyImportTask?.cancel()
@@ -641,7 +645,8 @@ struct NewHostSheet: View {
       HStack {
         Copy(key)
         Spacer()
-        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+        Image(systemName: "chevron.right")
+          .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
           .font(.footnote.weight(.semibold))
           .foregroundStyle(.secondary)
           .accessibilityHidden(true)
@@ -660,10 +665,14 @@ struct NewHostSheet: View {
       Image(systemName: "xmark")
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(.secondary)
-        .frame(width: 24, height: 24)
-        .contentShape(Circle())
+        .frame(width: WorkspaceMetrics.iconButton, height: WorkspaceMetrics.iconButton)
+        .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    #if os(macOS)
+      .buttonStyle(SidebarButtonStyle())
+    #else
+      .buttonStyle(.plain)
+    #endif
     .disabled(isSaving)
     .keyboardShortcut(.cancelAction)
     .accessibilityLabel(preferences.text("action.close"))

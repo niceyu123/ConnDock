@@ -285,12 +285,20 @@ private enum MetricKind: String, CaseIterable {
     case .network: "network"
     }
   }
-  var baseColor: Color {
+  func baseColor(_ palette: WorkspacePalette) -> Color {
+    if palette.scheme == .light {
+      switch self {
+      case .cpu: return palette.accent
+      case .memory: return palette.success
+      case .disk: return Color(red: 0.43, green: 0.30, blue: 0.74)
+      case .network: return Color(red: 0.06, green: 0.41, blue: 0.47)
+      }
+    }
     switch self {
-    case .cpu: Color(red: 0.42, green: 0.68, blue: 0.98)
-    case .memory: Color(red: 0.28, green: 0.80, blue: 0.48)
-    case .disk: Color(red: 0.68, green: 0.56, blue: 0.98)
-    case .network: Color(red: 0.30, green: 0.78, blue: 0.80)
+    case .cpu: return Color(red: 0.42, green: 0.68, blue: 0.98)
+    case .memory: return Color(red: 0.28, green: 0.80, blue: 0.48)
+    case .disk: return Color(red: 0.68, green: 0.56, blue: 0.98)
+    case .network: return Color(red: 0.30, green: 0.78, blue: 0.80)
     }
   }
   func alertColor(for percent: Double?, palette: WorkspacePalette) -> Color? {
@@ -364,7 +372,7 @@ struct NetworkSample: Identifiable {
   }
 }
 
-private struct LiveMonitorContent: View {
+struct LiveMonitorContent: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(\.colorScheme) private var scheme
   @Environment(\.scenePhase) private var scenePhase
@@ -372,6 +380,7 @@ private struct LiveMonitorContent: View {
   var bastionMode = false
   @State private var charts = MonitorChartCache()
   @State private var sampleLimit = 36
+  @State private var hoveredID: UUID?
 
   private func intervalLabel(_ seconds: Int) -> String {
     String(format: preferences.text("monitor.seconds"), Int32(seconds))
@@ -379,7 +388,12 @@ private struct LiveMonitorContent: View {
 
   var body: some View {
     let palette = WorkspacePalette(scheme: scheme)
-    VStack(alignment: .leading, spacing: 8) {
+    let index = hoveredID.flatMap {
+      MonitorChartCache.index(of: $0, in: model.history, limit: sampleLimit)
+    }
+    let selected = index.map { model.history[max(0, model.history.count - sampleLimit) + $0] }
+    charts.update(history: model.history, limit: sampleLimit)
+    return VStack(alignment: .leading, spacing: 6) {
       HStack {
         Text(preferences.text("monitor.resources"))
           .font(.system(size: 12, weight: .semibold))
@@ -483,24 +497,34 @@ private struct LiveMonitorContent: View {
       if let sampledAt = model.sampledAt {
         let stopped = model.errorKey != nil || model.isPaused || !model.isCollecting
         HStack(spacing: 5) {
-          Image(systemName: stopped ? "pause.circle" : "clock")
-          Copy(stopped ? "monitor.snapshot" : "monitor.lastSample")
+          Image(
+            systemName: selected != nil
+              ? "clock.arrow.circlepath" : (stopped ? "pause.circle" : "clock"))
+          Copy(
+            selected != nil
+              ? "monitor.historySample" : (stopped ? "monitor.snapshot" : "monitor.lastSample"))
           Spacer(minLength: 0)
           Text(
-            sampledAt,
-            format: .dateTime.hour().minute().second().locale(preferences.language.locale))
+            selected?.date ?? sampledAt,
+            format: .dateTime.hour().minute().second().locale(preferences.language.locale)
+          )
+          .monospacedDigit()
         }
         .font(.system(size: 11))
-        .foregroundStyle(stopped ? Color.orange : Color.secondary)
+        .foregroundStyle(
+          selected != nil ? palette.accentForeground : (stopped ? palette.warning : Color.secondary)
+        )
         .help(
           Text(
-            sampledAt,
+            selected?.date ?? sampledAt,
             format: .dateTime.year().month().day().hour().minute().second().locale(
               preferences.language.locale)))
         ForEach(MetricKind.allCases, id: \.rawValue) { kind in
-          MetricCard(kind: kind, model: model, charts: charts, sampleLimit: sampleLimit)
+          MetricCard(
+            kind: kind, model: model, charts: charts, sampleLimit: sampleLimit,
+            hoveredID: $hoveredID, hoveredIndex: index, selected: selected)
         }
-        if let metrics = model.latest {
+        if let metrics = selected?.metrics ?? model.latest {
           DisclosureGroup(preferences.text("monitor.moreMetrics")) {
             let format = MetricFormatting(preferences: preferences)
             format.details(.cpu, metrics: metrics, palette: palette)
@@ -515,7 +539,11 @@ private struct LiveMonitorContent: View {
       model.setVisible(true)
     }
     .onChange(of: preferences.monitorInterval) { _, seconds in model.intervalSeconds = seconds }
-    .onDisappear { model.setVisible(false) }
+    .onChange(of: sampleLimit) { _, _ in hoveredID = nil }
+    .onDisappear {
+      hoveredID = nil
+      model.setVisible(false)
+    }
     .onChange(of: scenePhase) { _, value in model.setForeground(value == .active) }
   }
 
@@ -539,14 +567,9 @@ private struct MetricCard: View {
   let model: ServerMonitorModel
   let charts: MonitorChartCache
   let sampleLimit: Int
-  @State private var hoveredID: UUID?
-
-  // A sample moves left when the rolling history fills. Keep the cursor on
-  // the same reading until the pointer moves or that reading expires.
-  private var hoveredIndex: Int? {
-    guard let hoveredID else { return nil }
-    return MonitorChartCache.index(of: hoveredID, in: model.history, limit: sampleLimit)
-  }
+  @Binding var hoveredID: UUID?
+  let hoveredIndex: Int?
+  let selected: MonitorPoint?
 
   private func point(at index: Int) -> MonitorPoint? {
     let slice = model.history.suffix(sampleLimit)
@@ -557,16 +580,14 @@ private struct MetricCard: View {
   var body: some View {
     let palette = WorkspacePalette(scheme: scheme)
     let format = MetricFormatting(preferences: preferences)
-    charts.update(history: model.history, limit: sampleLimit)
-    let selected = hoveredIndex.flatMap { point(at: $0) }
     let displayed = selected?.metrics ?? model.latest
     let displayedValue = displayed.flatMap { kind.value($0) }.flatMap { $0.isFinite ? $0 : nil }
     let alert = kind.alertColor(for: displayedValue, palette: palette)
-    let tint = alert ?? kind.baseColor
+    let tint = alert ?? kind.baseColor(palette)
     // Scrubbing a graph is direct manipulation. Only animate live samples.
     let update: Animation? = reduceMotion || selected != nil ? nil : WorkspaceMotion.number
 
-    return VStack(alignment: .leading, spacing: 7) {
+    return VStack(alignment: .leading, spacing: 5) {
       HStack(alignment: .firstTextBaseline) {
         HStack(spacing: 5) {
           Image(systemName: kind.symbol)
@@ -578,15 +599,14 @@ private struct MetricCard: View {
             .font(.system(size: 11.5, weight: .semibold))
         }
         Spacer(minLength: 4)
-        if let selected {
-          Text(
-            selected.date,
-            format: .dateTime.hour().minute().second().locale(preferences.language.locale)
+        if let alert, let displayedValue {
+          let critical = displayedValue >= 90
+          let message = preferences.text(critical ? "monitor.criticalUsage" : "monitor.highUsage")
+          Image(
+            systemName: critical ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill"
           )
-          .font(.caption2.monospacedDigit()).foregroundStyle(palette.accentForeground)
-          .lineLimit(1).minimumScaleFactor(0.8)
-          .padding(.horizontal, 5).padding(.vertical, 2)
-          .background(palette.selection, in: RoundedRectangle(cornerRadius: 4))
+          .foregroundStyle(alert).font(.caption)
+          .help(message).accessibilityLabel(message)
         }
         if kind != .network {
           if let displayedValue {
@@ -611,7 +631,7 @@ private struct MetricCard: View {
         format.capacitySubtitle(used: metrics.memoryUsed, total: metrics.memoryTotal)
           .contentTransition(.numericText(value: Double(metrics.memoryUsed)))
           .animation(update, value: model.sampledAt)
-      } else if kind == .disk, let metrics = model.latest, metrics.diskTotal > 0 {
+      } else if kind == .disk, let metrics = displayed, metrics.diskTotal > 0 {
         format.capacitySubtitle(used: metrics.diskUsed, total: metrics.diskTotal)
           .contentTransition(.numericText(value: Double(metrics.diskUsed)))
           .animation(update, value: model.sampledAt)
@@ -620,10 +640,10 @@ private struct MetricCard: View {
       if kind == .network {
         HStack(spacing: 5) {
           networkRateBadge(
-            symbol: "arrow.up", color: .orange,
+            symbol: "arrow.up", color: palette.warning,
             text: format.rate(displayed?.transmitBytesPerSecond), palette: palette)
           networkRateBadge(
-            symbol: "arrow.down", color: .green,
+            symbol: "arrow.down", color: palette.success,
             text: format.rate(displayed?.receiveBytesPerSecond), palette: palette)
         }
         networkSparkline()
@@ -644,8 +664,8 @@ private struct MetricCard: View {
           .font(.caption)
       }
     }
-    .padding(.vertical, 5)
-    .onChange(of: sampleLimit) { _, _ in hoveredID = nil }
+    .padding(.vertical, 4)
+    .transaction { if selected != nil || reduceMotion { $0.disablesAnimations = true } }
   }
 
   private func percentSparkline(samples: [SparklineSample], color: Color)
@@ -675,6 +695,7 @@ private struct MetricCard: View {
     .chartYAxis(.hidden)
     .chartLegend(.hidden)
     .chartYScale(domain: 0...100)
+    .chartXScale(domain: 0...max(1, min(model.history.count, sampleLimit) - 1))
     .chartOverlay { proxy in cursor(proxy: proxy, tint: color) }
     .frame(height: 32)
   }
@@ -690,9 +711,12 @@ private struct MetricCard: View {
           {
             Rectangle().fill(.secondary.opacity(0.55)).frame(width: 1).offset(x: frame.minX + x)
             if kind == .network {
-              marker(metrics.receiveBytesPerSecond, color: .green, proxy: proxy, frame: frame, x: x)
               marker(
-                metrics.transmitBytesPerSecond, color: .orange, proxy: proxy, frame: frame, x: x)
+                metrics.receiveBytesPerSecond, color: WorkspacePalette(scheme: scheme).success,
+                proxy: proxy, frame: frame, x: x)
+              marker(
+                metrics.transmitBytesPerSecond, color: WorkspacePalette(scheme: scheme).warning,
+                proxy: proxy, frame: frame, x: x)
             } else {
               marker(kind.value(metrics), color: tint, proxy: proxy, frame: frame, x: x)
             }
@@ -732,6 +756,7 @@ private struct MetricCard: View {
   @ViewBuilder
   private func networkSparkline() -> some View {
     let samples = charts.network
+    let palette = WorkspacePalette(scheme: scheme)
     if samples.first?.index != samples.last?.index {
       Chart(samples) { sample in
         LineMark(
@@ -742,11 +767,12 @@ private struct MetricCard: View {
         .interpolationMethod(.linear)
         .lineStyle(StrokeStyle(lineWidth: 1.4))
       }
-      .chartForegroundStyleScale(["rx": Color.green, "tx": Color.orange])
+      .chartForegroundStyleScale(["rx": palette.success, "tx": palette.warning])
+      .chartXScale(domain: 0...max(1, min(model.history.count, sampleLimit) - 1))
       .chartXAxis(.hidden)
       .chartYAxis(.hidden)
       .chartLegend(.hidden)
-      .chartOverlay { proxy in cursor(proxy: proxy, tint: kind.baseColor) }
+      .chartOverlay { proxy in cursor(proxy: proxy, tint: kind.baseColor(palette)) }
       .frame(height: 30)
       .padding(.top, 2)
     }
@@ -810,7 +836,7 @@ private struct MetricFormatting {
               progressBar(
                 percent: Double(mount.percent),
                 color: kind.alertColor(for: Double(mount.percent), palette: palette)
-                  ?? kind.baseColor,
+                  ?? kind.baseColor(palette),
                 palette: palette)
             }.padding(.top, 6)
           }
@@ -825,9 +851,11 @@ private struct MetricFormatting {
                 .padding(.top, 4)
               HStack(spacing: 4) {
                 networkRateBadge(
-                  symbol: "arrow.up", color: .orange, text: rate(item.sent), palette: palette)
+                  symbol: "arrow.up", color: palette.warning, text: rate(item.sent),
+                  palette: palette)
                 networkRateBadge(
-                  symbol: "arrow.down", color: .green, text: rate(item.received), palette: palette)
+                  symbol: "arrow.down", color: palette.success, text: rate(item.received),
+                  palette: palette)
               }
             }
           }

@@ -35,6 +35,14 @@ extension SSHIntegrationTests {
       XCTAssertTrue(session.isConnected)
       sessions.append(session)
     }
+    #if os(macOS)
+      // Counters cover the entire host process. Never emit PTY contents.
+      try await Task.sleep(for: .seconds(1))
+      var sample = ProcessSample()
+      try await Task.sleep(for: .seconds(5))
+      sample.report("three-idle")
+      sample = ProcessSample()
+    #endif
     // One channel ends while polling is paused. Recovery must fail just that
     // session, while verifying the two surviving transports before input resumes.
     let ended = try XCTUnwrap(sessions.last)
@@ -47,6 +55,10 @@ extension SSHIntegrationTests {
       session.send(Array("printf '__MUST_NOT_BE_REPLAYED__'\n".utf8))
     }
     try await Task.sleep(for: .milliseconds(500))
+    #if os(macOS)
+      sample.report("suspend-and-exit")
+      sample = ProcessSample()
+    #endif
     workspace.setApplicationBackgrounded(false)
     try await stabilityWait { sessions.allSatisfy { !$0.isSuspended && !$0.isCheckingConnection } }
     XCTAssertFalse(ended.isActive)
@@ -84,7 +96,46 @@ extension SSHIntegrationTests {
     }
     XCTAssertTrue(sessions.dropLast().allSatisfy(\.isConnected))
     XCTAssertEqual(workspace.tabs.count, 3)
+    #if os(macOS)
+      sample.report("recover-and-release-12")
+      // Keep high-volume scrollback separate from the marker-based recovery assertions.
+      workspace.activateTerminal(workspace.tabs[1].id)
+      XCTAssertTrue(workspace.selectedSession === sessions[1])
+      for (index, session) in [sessions[0], sessions[1]].enumerated() {
+        let before = session.receivedBytes
+        sample = ProcessSample()
+        session.send(
+          Array("stty -onlcr; yes 123456789012345678901234567890 | head -c 1048576\n".utf8))
+        try await stabilityWait { session.receivedBytes - before >= 1_048_576 }
+        sample.report(index == 0 ? "unselected-output" : "selected-output")
+      }
+      sample = ProcessSample()
+      for step in 0..<120 {
+        sessions[1].resize(columns: 80 + step % 60, rows: 24 + step % 10)
+        try await Task.sleep(for: .milliseconds(16))
+      }
+      sample.report("120-pty-resizes")
+      sample = ProcessSample()
+      try await Task.sleep(for: .seconds(60))
+      sample.report("two-idle-after-burst")
+    #endif
   }
+
+  #if os(macOS)
+    private struct ProcessSample {
+      let start = ProcessInfo.processInfo.systemUptime
+      let cpu = clock()
+      func report(_ phase: String) {
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        let percentage = Double(clock() - cpu) * 100 / (Double(CLOCKS_PER_SEC) * elapsed)
+        print(
+          "WorkspaceSSH \(phase) seconds=\(elapsed) cpu_percent=\(percentage) peak_bytes=\(usage.ru_maxrss)"
+        )
+      }
+    }
+  #endif
 
   private func stabilityText(_ session: TerminalSession) -> String {
     let terminal = session.surface.view.getTerminal()

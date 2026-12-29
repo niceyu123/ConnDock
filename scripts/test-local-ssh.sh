@@ -3,7 +3,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="${1:-}"
-case "$MODE" in ''|--apple|--apple-only|--connections) ;; *) echo 'Usage: test-local-ssh.sh [--apple|--apple-only|--connections]' >&2; exit 2 ;; esac
+case "$MODE" in ''|--apple|--apple-only|--connections|--stability) ;; *) echo 'Usage: test-local-ssh.sh [--apple|--apple-only|--connections|--stability]' >&2; exit 2 ;; esac
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 mkdir -p "$ROOT/build"
 # The UI runner reads the two SFTP copies for a byte-for-byte comparison.
@@ -126,6 +126,12 @@ if [[ "$MODE" == --connections ]]; then
     exit
 fi
 cd "$ROOT/rust-core"
+if [[ "$MODE" == --stability ]]; then
+    export CONNDOCK_TEST_ISOLATED=1
+    cargo test --locked -p conndock-core --test remote_services -- \
+        --ignored --exact openssh_stability_multisession_and_channel_reuse --nocapture
+    exit
+fi
 if [[ "${CONNDOCK_TEST_PHASE:-}" == phase3 ]]; then
     export CONNDOCK_TEST_ISOLATED=1
     cargo test --locked -p conndock-core --test remote_services -- --ignored --test-threads=1 --nocapture --skip openssh_sftp_two_gib_streaming

@@ -148,11 +148,19 @@ struct WorkspaceSearchField: ViewModifier {
   }
 }
 
+enum WorkspaceMetrics {
+  static let iconButton: CGFloat = 26
+  static let controlRadius: CGFloat = 7
+  static let formRow: CGFloat = 32
+  static let sheetInset: CGFloat = 16
+  static let sectionGap: CGFloat = 12
+}
+
 struct IconButton: View {
   @Environment(AppPreferences.self) private var preferences
   let key: String
   let symbol: String
-  var macSize: CGFloat = 26
+  var macSize: CGFloat = WorkspaceMetrics.iconButton
   let action: () -> Void
   private var targetSize: CGFloat {
     #if os(macOS)
@@ -173,6 +181,30 @@ struct IconButton: View {
 }
 
 #if os(macOS)
+  extension Text {
+    static func highlighted(_ value: String, query: String, palette: WorkspacePalette) -> Text {
+      let terms = query.split(whereSeparator: \.isWhitespace)
+      guard !terms.isEmpty else { return Text(verbatim: value) }
+      var text = AttributedString(value)
+      for term in terms {
+        var start = value.startIndex
+        while start < value.endIndex,
+          let match = value.range(
+            of: term, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+            range: start..<value.endIndex, locale: .current), !match.isEmpty
+        {
+          if let range = Range(match, in: text) {
+            text[range].foregroundColor = palette.accentForeground
+            text[range].backgroundColor = palette.accentForeground.opacity(0.13)
+            text[range].inlinePresentationIntent = .stronglyEmphasized
+          }
+          start = match.upperBound
+        }
+      }
+      return Text(text)
+    }
+  }
+
   struct SidebarHighlight: ViewModifier {
     var selected = false
     var pressed = false
@@ -184,7 +216,7 @@ struct IconButton: View {
 
     func body(content: Content) -> some View {
       let palette = WorkspacePalette(scheme: scheme)
-      let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+      let shape = RoundedRectangle(cornerRadius: WorkspaceMetrics.controlRadius, style: .continuous)
       let outlined = selected || (hovered && isEnabled && contrast == .increased)
       content
         .background(selected ? palette.selection : Color.clear, in: shape)
@@ -299,6 +331,16 @@ extension View {
   func workspaceSheetStyle() -> some View {
     modifier(WorkspaceSheetStyle())
   }
+
+  #if os(macOS)
+    func workspaceForm(_ palette: WorkspacePalette) -> some View {
+      self
+        .toggleStyle(.switch)
+        .environment(\.defaultMinListRowHeight, WorkspaceMetrics.formRow)
+        .scrollContentBackground(.hidden)
+        .background(palette.canvas)
+    }
+  #endif
 }
 
 struct PanelNotice: View {
@@ -311,7 +353,7 @@ struct PanelNotice: View {
 
   var body: some View {
     let warning = WorkspacePalette(scheme: scheme).warning
-    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+    let shape = RoundedRectangle(cornerRadius: WorkspaceMetrics.controlRadius, style: .continuous)
     HStack(alignment: .center, spacing: 7) {
       Image(systemName: "exclamationmark.triangle.fill")
         .foregroundStyle(warning).accessibilityHidden(true)

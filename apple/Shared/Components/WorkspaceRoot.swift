@@ -260,7 +260,7 @@ public struct WorkspaceRoot: View {
           }
         }
         .frame(height: 38)
-        .background(WindowDragArea(workspace: workspace))
+        .background(WindowDragArea(workspace: workspace, leadingWidth: leftClusterWidth))
 
         // 2. 主体布局：左侧无缝侧边栏 + 右侧内嵌圆角工作区卡片
         HStack(spacing: 0) {
@@ -354,15 +354,19 @@ public struct WorkspaceRoot: View {
 
   struct WindowDragArea: NSViewRepresentable {
     let workspace: WorkspaceState
+    let leadingWidth: CGFloat
     func makeNSView(context: Context) -> NSView {
       let view = DragView()
       view.workspace = workspace
       return view
     }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+      (nsView as? DragView)?.leadingWidth = leadingWidth
+    }
 
     private class DragView: NSView {
       weak var workspace: WorkspaceState?
+      var leadingWidth: CGFloat = 0
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
@@ -373,9 +377,17 @@ public struct WorkspaceRoot: View {
       }
 
       override func mouseDown(with event: NSEvent) {
-        guard window?.isMovable == true else { return }
+        guard let window else { return }
+        // Even a full strip leaves a separate background beside the brand.
+        // Only hand off presses that began in that space, never a tab drag.
+        let protected = !window.isMovable
+        guard !protected || convert(event.locationInWindow, from: nil).x < leadingWidth else {
+          return
+        }
         if event.clickCount < 2 {
-          window?.performDrag(with: event)
+          if protected { window.isMovable = true }
+          window.performDrag(with: event)
+          if protected { window.isMovable = false }
         } else {
           super.mouseDown(with: event)
         }

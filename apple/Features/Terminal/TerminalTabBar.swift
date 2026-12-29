@@ -5,6 +5,15 @@ import SwiftUI
   import UniformTypeIdentifiers
 
   enum TabStripLayout {
+    static let inset: CGFloat = 8
+    static func edge(at x: CGFloat, width: CGFloat) -> Edge? {
+      guard width > 0, x >= 0, x <= width else { return nil }
+      let margin = min(30, width / 4)
+      if x <= margin { return .leading }
+      if x >= width - margin { return .trailing }
+      return nil
+    }
+
     /// Keep the add button next to the tabs. Once the minimum is reached
     /// the strip scrolls instead of squeezing the title and close control.
     static func itemWidth(viewport: CGFloat, count: Int) -> CGFloat? {
@@ -19,6 +28,20 @@ import SwiftUI
   struct TabDragLayout {
     let source: UUID
     let frames: [UUID: CGRect]
+
+    /// Locate a clipped slot in the frozen layout, including partially visible tabs.
+    func nextSlot(at edge: Edge, visible: ClosedRange<CGFloat>, in tabs: [WorkspaceTab]) -> Int? {
+      if edge == .leading {
+        return tabs.lastIndex { tab in
+          guard let frame = frames[tab.id] else { return false }
+          return frame.minX < visible.lowerBound - 1
+        }
+      }
+      return tabs.firstIndex { tab in
+        guard let frame = frames[tab.id] else { return false }
+        return frame.maxX > visible.upperBound + 1
+      }
+    }
 
     func destination(at x: CGFloat, in tabs: [WorkspaceTab]) -> UUID? {
       guard let origin = frames[source], tabs.contains(where: { $0.id == source }) else {
@@ -42,6 +65,9 @@ import SwiftUI
     let workspace: WorkspaceState
     @Binding var drag: TabDragLayout?
     @Binding var target: UUID?
+    @Binding var origin: CGFloat
+    @Binding var edgeX: CGFloat?
+    let viewport: CGFloat
 
     func validateDrop(info: DropInfo) -> Bool {
       guard let drag else { return false }
@@ -49,21 +75,27 @@ import SwiftUI
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-      let destination = drag?.destination(at: info.location.x, in: workspace.tabs)
+      let x = info.location.x
+      let next = TabStripLayout.edge(at: x, width: viewport) == nil ? nil : x
+      if edgeX != next { edgeX = next }
+      let destination = drag?.destination(at: x - origin, in: workspace.tabs)
       if target != destination { target = destination }
       return DropProposal(operation: .move)
     }
 
     func dropExited(info: DropInfo) {
       target = nil
+      edgeX = nil
     }
 
     func performDrop(info: DropInfo) -> Bool {
       defer {
+        edgeX = nil
         target = nil
         drag = nil
       }
-      guard let drag, let destination = drag.destination(at: info.location.x, in: workspace.tabs)
+      guard let drag,
+        let destination = drag.destination(at: info.location.x - origin, in: workspace.tabs)
       else { return false }
       return workspace.moveTab(drag.source, to: destination)
     }
@@ -81,6 +113,8 @@ struct TerminalTabBar: View {
     @State private var showsTabList = false
     @State private var viewport: CGFloat = 0
     private struct Clipping: Equatable {
+      var origin: CGFloat = TabStripLayout.inset
+      var end: CGFloat = 0
       var left = false
       var right = false
     }
@@ -90,6 +124,8 @@ struct TerminalTabBar: View {
     @State private var suppressesWindowDrag = false
     @State private var drag: TabDragLayout?
     @State private var dropTarget: UUID?
+    @State private var edgeX: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renameTarget: RenameTarget?
     @State private var proposedTitle = ""
     private struct RenameTarget: Identifiable {
@@ -191,39 +227,68 @@ struct TerminalTabBar: View {
           }
           #if os(macOS)
             .coordinateSpace(name: selectionIndicator)
-            // Keep titlebar dragging on the empty background. AppKit can
-            // otherwise drag the window and a tab during the same gesture.
-            .onHover { setTabHover($0) }
-            .onDisappear { setTabHover(false) }
             .contentShape(Rectangle())
-            .onDrop(
-              of: [TabDropDelegate.type],
-              delegate: TabDropDelegate(workspace: workspace, drag: $drag, target: $dropTarget)
-            )
-            .animation(WorkspaceMotion.reorder, value: tabs.map(\.id))
+            .animation(reduceMotion ? nil : WorkspaceMotion.reorder, value: tabs.map(\.id))
             .animation(WorkspaceMotion.selection, value: workspace.selection)
             .animation(WorkspaceMotion.hover, value: preview != nil)
             .onChange(of: workspace.tabs.map(\.id)) { _, ids in
               let liveIDs = Set(ids)
               frames = frames.filter { liveIDs.contains($0.key) }
               drag = nil
+              edgeX = nil
               dropTarget = nil
             }
           #endif
-          .padding(.horizontal, 8)
+          #if os(macOS)
+            .padding(.horizontal, TabStripLayout.inset)
+          #else
+            .padding(.horizontal, 8)
+          #endif
           .padding(.vertical, 5)
           #if os(macOS)
             .onGeometryChange(for: Clipping.self) { [stripSpace, viewport] proxy in
               let bounds = proxy.frame(in: .named(stripSpace))
               return Clipping(
+                origin: bounds.minX + TabStripLayout.inset, end: bounds.maxX,
                 left: bounds.minX < -1, right: viewport > 0 && bounds.maxX > viewport + 1)
             } action: { edges in
               clipping = edges
+              if let drag, let edgeX {
+                dropTarget = drag.destination(at: edgeX - edges.origin, in: workspace.tabs)
+              }
             }
           #endif
         }
         #if os(macOS)
           .coordinateSpace(name: stripSpace)
+          // Keep the drop region stationary while the tab content scrolls.
+          .onDrop(
+            of: [TabDropDelegate.type],
+            delegate: TabDropDelegate(
+              workspace: workspace, drag: $drag, target: $dropTarget,
+              origin: $clipping.origin, edgeX: $edgeX, viewport: viewport)
+          )
+          .task(id: edgeX.flatMap { TabStripLayout.edge(at: $0, width: viewport) }) {
+            guard let edgeX, let edge = TabStripLayout.edge(at: edgeX, width: viewport) else {
+              return
+            }
+            // A short dwell keeps ordinary drops at the end of a tab stable.
+            while !Task.isCancelled {
+              do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+              guard let drag, self.edgeX != nil else { return }
+              let visible = (-clipping.origin)...(viewport - clipping.origin)
+              // The tab order on screen is a preview. Scroll to the slot,
+              // not the identity of a neighbor that has already moved aside.
+              guard let index = drag.nextSlot(at: edge, visible: visible, in: workspace.tabs) else {
+                return
+              }
+              let order = dropTarget.flatMap { workspace.tabOrder(moving: drag.source, to: $0) }
+              let id = (order ?? workspace.tabs)[index].id
+              withAnimation(reduceMotion ? nil : WorkspaceMotion.hover) {
+                scroll.scrollTo(id, anchor: edge == .leading ? .leading : .trailing)
+              }
+            }
+          }
           .onGeometryChange(for: CGFloat.self) {
             $0.size.width
           } action: { width in
@@ -245,6 +310,23 @@ struct TerminalTabBar: View {
               }
             }
           }
+          // Track the stationary viewport, not the clipped HStack. Scrolling
+          // or moving a neighbor must not hand a tab drag over to the window.
+          .onContinuousHover { phase in
+            guard !clipping.left, !clipping.right else { return }
+            switch phase {
+            case .active(let point):
+              setTabHover(point.x >= clipping.origin && point.x <= clipping.end)
+            case .ended:
+              setTabHover(false)
+            }
+          }
+          // A fully occupied strip has no window drag area. AppKit may
+          // drop hover tracking when a scroll or a popover moves content.
+          .onChange(of: clipping.left || clipping.right) { _, full in
+            setTabHover(full)
+          }
+          .onDisappear { setTabHover(false) }
         #endif
         .onChange(of: workspace.selection, initial: true) { _, selection in
           scroll.scrollTo(selection)
@@ -255,6 +337,12 @@ struct TerminalTabBar: View {
         .onChange(of: workspace.tabs.count) { oldCount, count in
           if count > oldCount {
             scroll.scrollTo("newTerminalTab", anchor: .trailing)
+          } else if count < oldCount {
+            #if os(macOS)
+              withAnimation(reduceMotion ? nil : WorkspaceMotion.reorder) {
+                scroll.scrollTo(workspace.selection)
+              }
+            #endif
           }
         }
       }
@@ -436,7 +524,7 @@ private struct TerminalTabItem<ContextContent: View>: View {
       .help(
         Text(
           verbatim: session.map {
-            "\($0.target.username)@\($0.target.host):\($0.target.port) · \(preferences.text($0.statusKey))"
+            "\(tab.title ?? $0.target.title)\n\($0.target.username)@\($0.target.host):\($0.target.port) · \(preferences.text($0.statusKey))"
           } ?? preferences.text(tab.isWelcome ? "terminal.start" : "terminal.tab")))
 
       if !tab.isWelcome || workspace.tabs.count > 1 {

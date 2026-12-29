@@ -248,6 +248,90 @@ struct FilesPanel: View {
   }
 #endif
 
+#if os(macOS)
+  struct FileDragRange: Equatable {
+    static let rowHeight: CGFloat = 26
+    let start: Int
+    let end: Int
+
+    init?(from: CGFloat, to: CGFloat, count: Int) {
+      guard count > 0, from.isFinite, to.isFinite,
+        max(from, to) >= 0, min(from, to) < CGFloat(count) * Self.rowHeight
+      else { return nil }
+      func index(_ y: CGFloat) -> Int {
+        Int(min(CGFloat(count - 1), max(0, y / Self.rowHeight)))
+      }
+      start = index(from)
+      end = index(to)
+    }
+  }
+
+  // Draw the preview independently of the rows. No selection sets, toolbar
+  // changes or per-file geometry are needed while the pointer is moving.
+  private struct FileMarquee: ViewModifier {
+    let count: Int
+    let request: ListingRequest
+    let context: FileActionContext?
+    let tint: Color
+    let commit: (FileDragRange?, FileActionContext, ListingRequest, Bool) -> Void
+    @State private var preview: Preview?
+    @GestureState private var dragging = false
+    private struct Preview {
+      let origin: CGPoint
+      var point: CGPoint
+      let context: FileActionContext
+      let request: ListingRequest
+      let adding: Bool
+    }
+
+    func body(content: Content) -> some View {
+      content
+        .overlay(alignment: .topLeading) {
+          if dragging, let preview {
+            let a = preview.origin
+            let b = preview.point
+            ZStack(alignment: .topLeading) {
+              if let range = FileDragRange(from: a.y, to: b.y, count: count) {
+                Rectangle().fill(tint.opacity(0.10))
+                  .frame(
+                    height: CGFloat(abs(range.end - range.start) + 1) * FileDragRange.rowHeight
+                  )
+                  .offset(y: CGFloat(min(range.start, range.end)) * FileDragRange.rowHeight)
+              }
+              Rectangle().fill(tint.opacity(0.12))
+                .overlay { Rectangle().strokeBorder(tint.opacity(0.8)) }
+                .frame(width: max(1, abs(b.x - a.x)), height: max(1, abs(b.y - a.y)))
+                .offset(x: min(a.x, b.x), y: min(a.y, b.y))
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
+          }
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+          DragGesture(minimumDistance: 5)
+            .updating($dragging) { _, active, _ in active = true }
+            .onChanged { value in
+              guard let context else { return }
+              if preview == nil {
+                preview = Preview(
+                  origin: value.startLocation, point: value.location, context: context,
+                  request: request,
+                  adding: !NSEvent.modifierFlags.intersection([.command, .shift]).isEmpty)
+              }
+              preview?.point = value.location
+            }
+            .onEnded { value in
+              guard let preview else { return }
+              self.preview = nil
+              let range = FileDragRange(from: preview.origin.y, to: value.location.y, count: count)
+              commit(range, preview.context, preview.request, preview.adding)
+            }
+        )
+        .onChange(of: dragging) { _, active in if !active { preview = nil } }
+    }
+  }
+#endif
+
 private struct FileActionContext {
   let directory: String
   let directoryRevision: Int
@@ -407,12 +491,12 @@ private struct RemoteFileBrowser: View {
                 model.moveInHistory(by: 1)
               }.disabled(!model.canGoForward)
             #endif
-            IconButton(key: "sftp.parent", symbol: "arrow.up", macSize: 26) {
+            IconButton(key: "sftp.parent", symbol: "arrow.up") {
               model.browse(RemotePaths.parent(model.path ?? "/"))
             }
             .disabled(model.path == nil || model.path == "/")
             #if !os(macOS)
-              IconButton(key: "sftp.home", symbol: "house", macSize: 26) { model.browse(".") }
+              IconButton(key: "sftp.home", symbol: "house") { model.browse(".") }
             #endif
           }
           #if os(macOS)
@@ -439,21 +523,24 @@ private struct RemoteFileBrowser: View {
               .padding(.horizontal, 3)
 
             Group {
-              IconButton(key: "sftp.newDirectory", symbol: "folder.badge.plus", macSize: 26) {
+              IconButton(key: "sftp.newDirectory", symbol: "folder.badge.plus") {
                 guard let context = actionContext(in: model.path) else { return }
                 nameEditorRequest = NameEditorRequest(entry: nil, context: context)
               }
               .disabled(actionsDisabled || destination == nil)
               .accessibilityIdentifier("sftp.newDirectory")
 
-              IconButton(key: "action.upload", symbol: "square.and.arrow.up", macSize: 26) {
+              IconButton(key: "action.upload", symbol: "square.and.arrow.up") {
                 model.showUploadImporter = true
                 uploadDestination = model.uploadDestination
               }
               .disabled(actionsDisabled || destination == nil)
               .accessibilityIdentifier("sftp.upload")
 
-              IconButton(key: "action.download", symbol: "square.and.arrow.down", macSize: 26) {
+              IconButton(
+                key: selection.count > 1 ? "sftp.batch.download" : "action.download",
+                symbol: "square.and.arrow.down"
+              ) {
                 #if os(macOS)
                   downloadSelection(selection)
                 #else
@@ -470,7 +557,7 @@ private struct RemoteFileBrowser: View {
               .frame(width: 1, height: 14)
               .padding(.horizontal, 3)
 
-            IconButton(key: "sftp.filter", symbol: "line.3.horizontal.decrease", macSize: 26) {
+            IconButton(key: "sftp.filter", symbol: "line.3.horizontal.decrease") {
               model.showsFilter.toggle()
               if !model.showsFilter { clearFilter() }
             }
@@ -524,7 +611,7 @@ private struct RemoteFileBrowser: View {
                 ProgressView().controlSize(.mini).frame(width: 26, height: 26)
               #endif
             } else {
-              IconButton(key: "sftp.refresh", symbol: "arrow.clockwise", macSize: 26) {
+              IconButton(key: "sftp.refresh", symbol: "arrow.clockwise") {
                 model.browse()
               }
               .disabled(!model.isConnected || model.isLoading)
@@ -588,7 +675,8 @@ private struct RemoteFileBrowser: View {
                 if prepared == nil {
                   PanelLoading(key: "sftp.loading")
                 } else {
-                  fileListContent(listing: listing, layout: layout, palette: palette)
+                  fileListContent(
+                    listing: listing, request: request, layout: layout, palette: palette)
                 }
               }
               .background(palette.listBackground)
@@ -1315,7 +1403,8 @@ private struct RemoteFileBrowser: View {
 
     @ViewBuilder
     private func fileListContent(
-      listing: RemoteFileListing, layout: FileColumnLayout, palette: WorkspacePalette
+      listing: RemoteFileListing, request: ListingRequest, layout: FileColumnLayout,
+      palette: WorkspacePalette
     ) -> some View {
       let visibleEntries = listing.rows
       if !model.isConnected {
@@ -1337,96 +1426,123 @@ private struct RemoteFileBrowser: View {
         FilterEmptyState(message: "sftp.noFilterResults", reset: clearFilter)
       } else {
         ScrollViewReader { scroll in
-          ScrollView {
-            LazyVStack(spacing: 0) {
-              ForEach(visibleEntries, id: \.remoteNameID) { entry in
-                let isSelected = model.selectedNames.contains(entry.remoteNameID)
-                fileRow(entry, layout: layout, listing: listing)
-                  .padding(.horizontal, 12)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                  .modifier(
-                    FileRowHighlight(
-                      selected: isSelected, focused: field == .list, palette: palette)
-                  )
-                  .id(entry.remoteNameID)
-                  .accessibilityAddTraits(isSelected ? .isSelected : [])
+          GeometryReader { viewport in
+            ScrollView {
+              LazyVStack(spacing: 0) {
+                ForEach(visibleEntries, id: \.remoteNameID) { entry in
+                  let isSelected = model.selectedNames.contains(entry.remoteNameID)
+                  fileRow(entry, layout: layout, listing: listing)
+                    .padding(.horizontal, 12)
+                    .frame(height: FileDragRange.rowHeight)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(
+                      FileRowHighlight(
+                        selected: isSelected, focused: field == .list, palette: palette)
+                    )
+                    .id(entry.remoteNameID)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
               }
+              .frame(minHeight: max(0, viewport.size.height - 4), alignment: .top)
+              .background {
+                Color.clear.contentShape(Rectangle()).onTapGesture {
+                  field = .list
+                  model.selectedName = nil
+                }
+              }
+              .modifier(
+                FileMarquee(
+                  count: visibleEntries.count, request: request,
+                  context: model.needsListing(request) ? nil : actionContext(in: model.path),
+                  tint: palette.accentForeground
+                ) { range, context, original, adding in
+                  guard canSubmit(context), original == request,
+                    original.revision == model.listingRevision, !model.needsListing(request)
+                  else { return }
+                  field = .list
+                  if let range {
+                    model.selectRange(from: range.start, to: range.end, in: listing, adding: adding)
+                  } else if !adding {
+                    model.selectedName = nil
+                  }
+                }
+              )
+              .padding(.vertical, 2)
             }
-            .padding(.vertical, 2)
-          }
-          .disabled(model.isLoading)
-          .focusable(true, interactions: .edit)
-          .focused($field, equals: .list)
-          .focusEffectDisabled()
-          .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
-            moveSelection(
-              press.key == .upArrow ? -1 : 1, in: listing,
-              extending: press.modifiers.contains(.shift))
-          }
-          // AppKit routes ⌘A through Edit > Select All before ordinary key
-          // events. Scope the command to the focused list and its visible rows.
-          .onCommand(#selector(NSResponder.selectAll(_:))) {
-            guard !model.isLoading, model.isConnected,
-              workspace.selectedSession?.files === model
-            else { return }
-            model.selectAll(visibleEntries)
-          }
-          .onKeyPress(keys: ["c"], phases: .down) { press in
-            guard field == .list, press.modifiers == [.command, .option],
-              !model.selectedNames.isEmpty
-            else { return .ignored }
-            copyPaths(listing.selection(model.selectedNames))
-            return .handled
-          }
-          .onKeyPress(.escape) {
-            guard field == .list else { return .ignored }
-            model.selectedName = nil
-            return .handled
-          }
-          .onKeyPress(keys: [.space, "i"], phases: .down) { press in
-            guard field == .list, !model.isLoading, model.isConnected,
-              let entry = model.selectedEntry, let directory = model.path,
-              let path = try? RemotePaths.child(directory, name: entry.name)
-            else { return .ignored }
-            let preview = press.key == .space && press.modifiers.isEmpty
-            guard preview || (press.key == "i" && press.modifiers == [.command, .option]) else {
-              return .ignored
+            .disabled(model.isLoading)
+            .focusable(true, interactions: .edit)
+            .focused($field, equals: .list)
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
+              moveSelection(
+                press.key == .upArrow ? -1 : 1, in: listing,
+                extending: press.modifiers.contains(.shift))
             }
-            if preview && (entry.kind == .regular || entry.kind == .symlink) {
-              beginEdit(entry, in: directory, previewOnly: true)
-            } else {
-              fileDetails = FileDetails(entry: entry, path: path)
+            // AppKit routes ⌘A through Edit > Select All before ordinary key
+            // events. Scope the command to the focused list and its visible rows.
+            .onCommand(#selector(NSResponder.selectAll(_:))) {
+              guard !model.isLoading, model.isConnected,
+                workspace.selectedSession?.files === model
+              else { return }
+              model.selectAll(visibleEntries)
             }
-            return .handled
-          }
-          // AppKit encodes the F2 function key as U+F705.
-          .onKeyPress(keys: [KeyEquivalent("\u{F705}")], phases: .down) { _ in
-            guard field == .list, !model.isLoading, let entry = model.selectedEntry else {
-              return .ignored
+            .onKeyPress(keys: ["c"], phases: .down) { press in
+              guard field == .list, press.modifiers == [.command, .option],
+                !model.selectedNames.isEmpty
+              else { return .ignored }
+              copyPaths(listing.selection(model.selectedNames))
+              return .handled
             }
-            guard let context = actionContext(in: model.path) else { return .ignored }
-            nameEditorRequest = NameEditorRequest(entry: entry, context: context)
-            return .handled
+            .onKeyPress(.escape) {
+              guard field == .list else { return .ignored }
+              model.selectedName = nil
+              return .handled
+            }
+            .onKeyPress(keys: [.space, "i"], phases: .down) { press in
+              guard field == .list, !model.isLoading, model.isConnected,
+                let entry = model.selectedEntry, let directory = model.path,
+                let path = try? RemotePaths.child(directory, name: entry.name)
+              else { return .ignored }
+              let preview = press.key == .space && press.modifiers.isEmpty
+              guard preview || (press.key == "i" && press.modifiers == [.command, .option]) else {
+                return .ignored
+              }
+              if preview && (entry.kind == .regular || entry.kind == .symlink) {
+                beginEdit(entry, in: directory, previewOnly: true)
+              } else {
+                fileDetails = FileDetails(entry: entry, path: path)
+              }
+              return .handled
+            }
+            // AppKit encodes the F2 function key as U+F705.
+            .onKeyPress(keys: [KeyEquivalent("\u{F705}")], phases: .down) { _ in
+              guard field == .list, !model.isLoading, let entry = model.selectedEntry else {
+                return .ignored
+              }
+              guard let context = actionContext(in: model.path) else { return .ignored }
+              nameEditorRequest = NameEditorRequest(entry: entry, context: context)
+              return .handled
+            }
+            .onKeyPress(keys: [.delete], phases: .down) { press in
+              guard field == .list, press.modifiers == .command, !model.isLoading,
+                !model.selectedNames.isEmpty
+              else { return .ignored }
+              deletionBatch = model.makeBatch(
+                listing.selection(model.selectedNames))
+              return .handled
+            }
+            .onKeyPress(.return) {
+              guard field == .list, !model.isLoading, model.isConnected,
+                let entry = model.selectedEntry, matchesFilter(entry.name)
+              else { return .ignored }
+              openEntry(entry, directory: model.path)
+              return .handled
+            }
+            .onChange(of: model.selectedName.map { RemoteNameID($0) }, initial: true) { _, name in
+              if let name { scroll.scrollTo(name) }
+            }
+            .accessibilityIdentifier("sftp.directoryList")
           }
-          .onKeyPress(keys: [.delete], phases: .down) { press in
-            guard field == .list, press.modifiers == .command, !model.isLoading,
-              !model.selectedNames.isEmpty
-            else { return .ignored }
-            deletionBatch = model.makeBatch(
-              listing.selection(model.selectedNames))
-            return .handled
-          }
-          .onKeyPress(.return) {
-            guard field == .list, !model.isLoading, model.isConnected,
-              let entry = model.selectedEntry, matchesFilter(entry.name)
-            else { return .ignored }
-            openEntry(entry, directory: model.path)
-            return .handled
-          }
-          .onChange(of: model.selectedName.map { RemoteNameID($0) }, initial: true) { _, name in
-            if let name { scroll.scrollTo(name) }
-          }
-          .accessibilityIdentifier("sftp.directoryList")
         }
       }
     }
@@ -1476,12 +1592,6 @@ private struct RemoteFileBrowser: View {
           Copy("sftp.batch.filesOnly").foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer(minLength: 4)
-        if downloadable {
-          IconButton(key: "sftp.batch.download", symbol: "square.and.arrow.down") {
-            downloadSelection(entries)
-          }
-          .accessibilityIdentifier("sftp.downloadSelection")
-        }
         IconButton(
           key: "sftp.batch.copyPaths", symbol: copyReceipt == nil ? "doc.on.doc" : "checkmark"
         ) { copyPaths(entries) }

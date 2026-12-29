@@ -231,7 +231,6 @@ struct SavedHostList: View {
               }
               .animation(WorkspaceMotion.disclosure, value: workspace.collapsedGroupIDs)
               .animation(WorkspaceMotion.disclosure, value: workspace.favoritesExpanded)
-              .animation(WorkspaceMotion.hover, value: filtered ? rows.count : nil)
             }
 
             if rows.isEmpty {
@@ -309,7 +308,7 @@ struct SavedHostList: View {
     ) -> some View {
       let expanded = !workspace.collapsedGroupIDs.contains(group.id)
       disclosureRow(
-        title: group.name, symbol: "folder",
+        title: group.name, symbol: expanded && !hosts.isEmpty ? "folder.fill" : "folder",
         symbolColor: WorkspacePalette(scheme: scheme).folder,
         count: hosts.count, expanded: expanded
       ) {
@@ -345,6 +344,7 @@ struct SavedHostList: View {
       if expanded {
         ForEach(hosts) { host in
           treeHost(host, connected: connectedIDs.contains(host.id), indented: true)
+            .transition(.opacity)
         }
       }
     }
@@ -373,16 +373,24 @@ struct SavedHostList: View {
           Spacer(minLength: 4)
           Text(count, format: .number)
             .font(.system(size: 11).monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(
+              expanded ? Color.secondary : WorkspacePalette(scheme: scheme).accentForeground
+            )
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(
+              expanded ? Color.clear : WorkspacePalette(scheme: scheme).selection, in: Capsule()
+            )
             .accessibilityHidden(true)
         }
         .padding(.horizontal, 6)
         .frame(height: 26)
+        .contentShape(Rectangle())
       }
       .buttonStyle(SidebarButtonStyle())
       .help(Text(verbatim: title))
       .accessibilityLabel(title)
-      .accessibilityValue(preferences.text(expanded ? "groups.expanded" : "groups.collapsed"))
+      .accessibilityValue(
+        "\(preferences.text(expanded ? "groups.expanded" : "groups.collapsed")) · \(count)")
     }
 
     private func treeHost(
@@ -466,6 +474,14 @@ struct SavedHostList: View {
     }
   #endif
 
+  private func hostText(_ value: String) -> Text {
+    #if os(macOS)
+      Text.highlighted(value, query: workspace.search, palette: WorkspacePalette(scheme: scheme))
+    #else
+      Text(verbatim: value)
+    #endif
+  }
+
   private func row(
     _ host: StoredHost, identifier: String = "savedHost", connected: Bool? = nil,
     groupName: String? = nil
@@ -499,7 +515,7 @@ struct SavedHostList: View {
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 1.5) {
           HStack(spacing: 5) {
-            Text(verbatim: host.title)
+            hostText(host.title)
               #if os(macOS)
                 .font(.system(size: 13, weight: .medium))
               #else
@@ -521,7 +537,7 @@ struct SavedHostList: View {
             #endif
           }
           if showEndpoint {
-            Text(verbatim: endpoint)
+            hostText(endpoint)
               #if os(macOS)
                 .font(.system(size: 11, design: .monospaced))
               #else
@@ -545,17 +561,17 @@ struct SavedHostList: View {
             }
             if let groupName {
               Label {
-                Text(verbatim: groupName)
+                hostText(groupName)
               } icon: {
                 Image(systemName: "folder")
               }
               .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             let tags = workspace.library?.tags(for: host.id) ?? []
-            if !preferences.compactHostRows && !tags.isEmpty {
+            if (!preferences.compactHostRows || !workspace.search.isEmpty) && !tags.isEmpty {
               HStack(spacing: 4) {
                 ForEach(Array(tags.prefix(3)), id: \.self) { tag in
-                  Text(verbatim: tag)
+                  hostText(tag)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

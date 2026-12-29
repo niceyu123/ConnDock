@@ -9,7 +9,9 @@ struct TransferList: View {
   @Bindable var model: RemoteFilesModel
   @State private var filter: Filter = .all
   #if os(macOS)
-    @State private var copyReceipt: UUID?
+    @State private var receipt: UUID?
+    @State private var receiptKey = "action.copied"
+    @State private var hidesCompleted = false
   #endif
 
   private enum Filter: String, CaseIterable {
@@ -40,7 +42,15 @@ struct TransferList: View {
 
   var body: some View {
     let transfers = model.transfers
-    let visible = transfers.filter { filter.includes($0) }
+    #if os(macOS)
+      let completed = transfers.filter { Filter.completed.includes($0) }
+      let collapsed = filter == .all && hidesCompleted
+      let visible = transfers.filter {
+        filter.includes($0) && !(collapsed && Filter.completed.includes($0))
+      }
+    #else
+      let visible = transfers.filter { filter.includes($0) }
+    #endif
     VStack(spacing: 0) {
       if transfers.isEmpty {
         EmptyPanel(
@@ -56,20 +66,47 @@ struct TransferList: View {
           .accessibilityLabel(preferences.text("sftp.transfers"))
           .help(preferences.text("sftp.transferLimit"))
           Spacer(minLength: 0)
+          #if os(macOS)
+            if filter == .all && !completed.isEmpty {
+              IconButton(
+                key: collapsed ? "sftp.queue.expandCompleted" : "sftp.queue.collapseCompleted",
+                symbol: collapsed ? "chevron.down" : "chevron.up"
+              ) { hidesCompleted.toggle() }
+              .buttonStyle(SidebarButtonStyle())
+              .accessibilityIdentifier("sftp.toggleCompleted")
+            }
+          #endif
           Button(preferences.text("sftp.queue.clearCompleted")) {
             model.clearFinishedTransfers()
             if filter == .completed { filter = .all }
           }
           .controlSize(.small)
+          .fixedSize()
           .disabled(!transfers.contains(where: { Filter.completed.includes($0) }))
           .help(preferences.text("sftp.queue.clearHint"))
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        Divider()
         if visible.isEmpty {
-          FilterEmptyState(message: "sftp.queue.empty", actionKey: "sftp.queue.showAll") {
-            filter = .all
-          }
+          #if os(macOS)
+            if collapsed && !completed.isEmpty {
+              HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                Copy("sftp.transfer.completed")
+                Text(completed.count, format: .number).monospacedDigit()
+              }
+              .font(.callout)
+              .foregroundStyle(.secondary)
+              .frame(maxHeight: .infinity)
+            } else {
+              FilterEmptyState(message: "sftp.queue.empty", actionKey: "sftp.queue.showAll") {
+                filter = .all
+              }
+            }
+          #else
+            FilterEmptyState(message: "sftp.queue.empty", actionKey: "sftp.queue.showAll") {
+              filter = .all
+            }
+          #endif
         } else {
           GeometryReader { bounds in
             #if os(macOS)
@@ -86,7 +123,8 @@ struct TransferList: View {
                       Button(preferences.text("sftp.queue.next")) { model.moveToFront(transfer) }
                     }
                     Button(preferences.text("sftp.copyFullPath")) {
-                      copyReceipt = copyToPasteboard(transfer.remotePath)
+                      receiptKey = "action.copied"
+                      receipt = copyToPasteboard(transfer.remotePath)
                     }
                   #endif
                   if transfer.canClear {
@@ -103,7 +141,22 @@ struct TransferList: View {
     }
     .onChange(of: transfers.isEmpty) { _, empty in if empty { filter = .all } }
     #if os(macOS)
-      .successFeedback($copyReceipt)
+      .onChange(of: Set(completed.map(\.id))) { old, new in
+        if new.isEmpty { hidesCompleted = false }
+        if !new.isSubset(of: old) {
+          receiptKey = "sftp.transfer.completed"
+          receipt = UUID()
+        }
+      }
+      .onChange(of: Set(transfers.filter(\.canRetry).map(\.id))) { old, new in
+        if !old.isSubset(of: new)
+          && transfers.contains(where: { old.contains($0.id) && $0.inProgress })
+        {
+          receiptKey = "sftp.queue.retried"
+          receipt = UUID()
+        }
+      }
+      .successFeedback($receipt, key: receiptKey)
     #endif
   }
 }

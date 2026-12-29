@@ -6,6 +6,9 @@ struct TerminalWorkspace: View {
   var showTabs = true
   var compact = false
   @State private var splitRatio = 0.5
+  #if os(macOS)
+    @State private var splitPreview: Double?
+  #endif
   @State private var dragStart: Double?
 
   private struct FocusContext: Equatable {
@@ -27,11 +30,7 @@ struct TerminalWorkspace: View {
       if showTabs { TerminalTabBar() }
       if supportsSplit, let split = workspace.selectedSplit {
         #if os(macOS)
-          if split.axis == .horizontal {
-            HSplitView { panes }
-          } else {
-            VSplitView { panes }
-          }
+          desktopSplit(split)
         #else
           GeometryReader { geometry in
             let horizontal = split.axis == .horizontal
@@ -81,13 +80,42 @@ struct TerminalWorkspace: View {
     }
   }
 
-  @ViewBuilder private var panes: some View {
-    ForEach(workspace.visibleTerminalTabs) { tab in
-      TerminalPane(tab: tab, compact: compact, showsPaneHeader: true)
-        .frame(minWidth: 160, maxWidth: .infinity, minHeight: 100, maxHeight: .infinity)
-        .id(tab.id)
+  #if os(macOS)
+    private func desktopSplit(_ split: TerminalSplit) -> some View {
+      GeometryReader { geometry in
+        let horizontal = split.axis == .horizontal
+        let length = horizontal ? geometry.size.width : geometry.size.height
+        let available = max(0, Double(length - ResizableDivider.handleThickness))
+        let minimum = min(available / 2, horizontal ? 160 : 100)
+        let range = minimum...(available - minimum)
+        let dimension = Binding<Double>(
+          get: { available * splitRatio },
+          set: { if available > 0 { splitRatio = $0 / available } })
+        let first = min(range.upperBound, max(minimum, splitPreview ?? dimension.wrappedValue))
+        let layout =
+          horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        layout {
+          ForEach(workspace.visibleTerminalTabs) { tab in
+            let size = tab.id == split.first ? first : available - first
+            TerminalPane(tab: tab, compact: compact, showsPaneHeader: true)
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+              .frame(width: horizontal ? size : nil, height: horizontal ? nil : size)
+              .clipped()
+            if tab.id == split.first {
+              ResizableDivider(
+                dimension: dimension, preview: $splitPreview,
+                axis: horizontal ? .horizontal : .vertical,
+                range: range, labelKey: "terminal.split.resize", resetDimension: available / 2)
+            }
+          }
+        }
+      }
+      .onChange(of: split.axis) { _, _ in
+        splitPreview = nil
+        splitRatio = 0.5
+      }
     }
-  }
+  #endif
 
   #if os(iOS)
     private func mobileDivider(horizontal: Bool, length: CGFloat) -> some View {
@@ -927,6 +955,14 @@ private struct TerminalPane: View {
         terminalScheme == .dark ? "terminalCanvas.dark" : "terminalCanvas.light")
     }
     .background(terminalBackground)
+    #if os(macOS)
+      .overlay {
+        if showsPaneHeader && workspace.selection == tab.id {
+          Rectangle().strokeBorder(palette.accentForeground.opacity(0.65), lineWidth: 1)
+          .allowsHitTesting(false).accessibilityHidden(true)
+        }
+      }
+    #endif
     .onGeometryChange(for: Bool.self) {
       $0.size.width < 460
     } action: { narrow in
@@ -1130,6 +1166,7 @@ private struct TerminalPane: View {
           }
         }
         .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+        .truncationMode(.middle)
         .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
       }
@@ -1155,7 +1192,7 @@ private struct TerminalPane: View {
       IconButton(key: "terminal.split.join", symbol: "rectangle") {
         workspace.selection = tab.id
         workspace.joinSelectedSplit()
-      }.buttonStyle(.plain).font(.system(size: 10.5)).accessibilityIdentifier("terminalUnsplit")
+      }.buttonStyle(.plain).font(.system(size: 11)).accessibilityIdentifier("terminalUnsplit")
       IconButton(key: "action.closeTab", symbol: "xmark") { workspace.requestSessionEnd(tab.id) }
         .buttonStyle(.plain).font(.system(size: 10))
     }

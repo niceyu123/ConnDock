@@ -120,6 +120,14 @@ final class TerminalSplitUITests: XCTestCase {
         NSPredicate(format: "identifier BEGINSWITH %@", "terminalPaneFocus."))
       XCTAssertTrue(panes.firstMatch.waitForExistence(timeout: 5))
       XCTAssertEqual(panes.count, 2)
+      let handle = app.descendants(matching: .any)["terminal.split.resize"].firstMatch
+      XCTAssertTrue(handle.waitForExistence(timeout: 5))
+      let original = handle.frame.midX
+      let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      start.click(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 44, dy: 0)))
+      XCTAssertGreaterThan(handle.frame.midX, original + 20)
+      handle.doubleClick()
+      XCTAssertEqual(handle.frame.midX, original, accuracy: 2)
       panes.element(boundBy: 0).click()
       XCTAssertTrue(panes.element(boundBy: 0).isSelected)
       panes.element(boundBy: 1).click()

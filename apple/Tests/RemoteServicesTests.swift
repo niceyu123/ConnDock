@@ -4,6 +4,11 @@ import XCTest
 
 @testable import ConnDockKit
 
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+#endif
+
 private final class TestRemoteFile: RemoteFile, @unchecked Sendable {
   override func size() -> UInt64? { 0 }
   override func readChunk() async throws -> Data { Data() }
@@ -78,9 +83,9 @@ private final class TestMonitor: RemoteMonitor, @unchecked Sendable {
   override func sample() async throws -> ServerMetrics {
     ServerMetrics(
       logicalCpus: 1, loadAverage: [], swapTotal: nil, swapUsed: nil, mounts: [],
-      interfaces: [], system: "test", uptimeSeconds: 1, cpuPercent: nil,
+      interfaces: [], system: "test", uptimeSeconds: 1, cpuPercent: 81,
       memoryTotal: 10, memoryUsed: 4, diskTotal: 0, diskUsed: 0, diskPercent: 0,
-      receiveBytesPerSecond: nil, transmitBytesPerSecond: nil)
+      receiveBytesPerSecond: 1200, transmitBytesPerSecond: 600)
   }
 }
 
@@ -107,6 +112,62 @@ private final class TestServiceConnection: SshConnection, @unchecked Sendable {
 
 @MainActor
 final class RemoteServicesTests: XCTestCase {
+  // Deterministic workload, with no filesystem or SSH access. Compare medians
+  // from the same build configuration, without a hardware-dependent time limit.
+  func testWorkspaceDataWorkload() {
+    let rows = (0..<10_000).map {
+      RemoteFileEntry(
+        name: "report-\(($0 * 7919) % 10_000).txt", kind: .regular, size: UInt64($0 * 71 % 10000),
+        modifiedSeconds: nil, permissions: nil, uid: nil, gid: nil, ownerName: nil, groupName: nil)
+    }
+    let revision = UUID()
+    func request(_ key: RemoteFileSortKey, _ query: String = "") -> ListingRequest {
+      ListingRequest(
+        revision: revision, sort: key, ascending: true,
+        filter: RemoteFileFilter(query: query, hideDotFiles: false))
+    }
+    var times = [String: [Double]]()
+    func sample<T>(_ label: String, _ body: () -> T) -> T {
+      let start = ProcessInfo.processInfo.systemUptime
+      let result = body()
+      times[label, default: []].append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+      return result
+    }
+    let history = (0..<120).map { _ in
+      MonitorPoint(
+        date: Date(),
+        metrics: ServerMetrics(
+          logicalCpus: 1, loadAverage: [], swapTotal: nil, swapUsed: nil, mounts: [],
+          interfaces: [], system: "test", uptimeSeconds: 1, cpuPercent: 77,
+          memoryTotal: 10, memoryUsed: 4, diskTotal: 0, diskUsed: 0, diskPercent: 0,
+          receiveBytesPerSecond: 1200, transmitBytesPerSecond: 600))
+    }
+    for _ in 0..<5 {
+      let initial = sample("name") { PreparedListing(rows, request: request(.name), previous: nil) }
+      let filtered = sample("filter") {
+        PreparedListing(rows, request: request(.name, "REPORT-9"), previous: initial)
+      }
+      XCTAssertEqual(filtered.listing.rows.count, 1111)
+      let sorted = sample("size") {
+        PreparedListing(rows, request: request(.size), previous: initial)
+      }
+      XCTAssertEqual(sorted.listing.rows.last?.size, 9999)
+      let names = Set(rows.prefix(5000).map(\.remoteNameID))
+      let selection = sample("selection10") {
+        (0..<10).reduce(0) { total, _ in total + initial.listing.selection(names).count }
+      }
+      XCTAssertEqual(selection, 50_000)
+      let charts = MonitorChartCache()
+      sample("chart120") {
+        for _ in 0..<120 { charts.update(history: history, limit: 120) }
+      }
+      XCTAssertEqual(charts.network.count, 240)
+    }
+    for label in times.keys.sorted() {
+      print("WorkspaceData \(label) median_ms=\(times[label]!.sorted()[2])")
+    }
+  }
+
   private func waitFor(_ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now.advanced(by: .seconds(4))
     while !condition() {
@@ -349,6 +410,43 @@ final class RemoteServicesTests: XCTestCase {
     XCTAssertEqual(model.ruleErrors[rule.id], "tunnels.error.stopped")
   }
 
+  #if os(macOS)
+    func testMonitorRedrawAtChangingPanelWidths() async throws {
+      let model = ServerMonitorModel(connection: TestServiceConnection(noHandle: .init()))
+      model.intervalSeconds = 0
+      model.setConnected(true)
+      model.setVisible(true)
+      model.start()
+      defer { model.setConnected(false) }
+      try await waitFor { model.history.count == 120 }
+      model.togglePaused()
+      let domain = "ConnDock.Redraw.\(UUID())"
+      let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+      defer { defaults.removePersistentDomain(forName: domain) }
+      let root = LiveMonitorContent(model: model).environment(AppPreferences(defaults: defaults))
+      let host = NSHostingView(rootView: root)
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 280, height: 640),
+        styleMask: [.borderless], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      window.contentView = host
+      defer { window.close() }
+      var times = [Double]()
+      for step in 0...30 {
+        try autoreleasepool {
+          let start = ProcessInfo.processInfo.systemUptime
+          window.setContentSize(NSSize(width: 240 + step * 3, height: 640))
+          host.layoutSubtreeIfNeeded()
+          let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+          host.cacheDisplay(in: host.bounds, to: rep)
+          if step > 0 { times.append((ProcessInfo.processInfo.systemUptime - start) * 1000) }
+          XCTAssertGreaterThan(rep.pixelsWide, 0)
+        }
+      }
+      print("WorkspaceData chartResize median_ms=\(times.sorted()[15])")
+    }
+  #endif
+
   func testIntervalChangeWakesLongSleep() async throws {
     let model = ServerMonitorModel(connection: TestServiceConnection(noHandle: .init()))
     model.intervalSeconds = 60
@@ -376,6 +474,31 @@ final class RemoteServicesTests: XCTestCase {
     follow.update("/private", enabled: false, bastionMode: false)
     XCTAssertNil(follow.takeDestination(current: "/", ready: true))
   }
+
+  #if os(macOS)
+    func testFileMarqueeHandlesReverseBlankAndExactNames() throws {
+      XCTAssertNil(FileDragRange(from: 82, to: 113, count: 3))
+      XCTAssertNil(FileDragRange(from: -12, to: -1, count: 3))
+      XCTAssertNil(FileDragRange(from: 1, to: 2, count: 0))
+      let drag = try XCTUnwrap(FileDragRange(from: 102, to: 30, count: 3))
+      XCTAssertEqual(drag.start, 2)
+      XCTAssertEqual(drag.end, 1)
+      let model = RemoteFilesModel(connection: TestServiceConnection(noHandle: .init()))
+      let rows = ["a", "é", "e\u{301}"].map {
+        RemoteFileEntry(
+          name: $0, kind: .regular, size: nil, modifiedSeconds: nil,
+          permissions: nil, uid: nil, gid: nil, ownerName: nil, groupName: nil)
+      }
+      let listing = RemoteFileListing(rows, filter: .init(query: "", hideDotFiles: false))
+      model.selectRange(from: drag.start, to: drag.end, in: listing, adding: false)
+      XCTAssertEqual(model.selectedNames.count, 2)
+      XCTAssertEqual(model.selectedName.map { RemoteNameID($0) }, rows[1].remoteNameID)
+      model.selectRange(from: 0, to: 0, in: listing, adding: true)
+      XCTAssertEqual(model.selectedNames.count, 3)
+      model.selectRange(from: 0, to: 5, in: listing, adding: false)
+      XCTAssertEqual(model.selectedNames.count, 3)
+    }
+  #endif
 
   func testLargeDirectoryKeepsRowsDuringFilterAndStateAcrossPanelChanges() async throws {
     let model = RemoteFilesModel(connection: TestServiceConnection(noHandle: .init()))

@@ -105,6 +105,31 @@ struct QuickConnectSpec: Equatable, Sendable {
 }
 
 #if os(macOS)
+  enum HostSearch {
+    /// Preserve the library's order for ties and leave the sidebar's order alone.
+    static func ranked(_ hosts: [StoredHost], query: String) -> [StoredHost] {
+      let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+      let ranked = hosts.map { host in
+        let fields = [host.title, host.hostname, "\(host.username)@\(host.hostname):\(host.port)"]
+        let exact =
+          !query.isEmpty
+          && fields.contains { $0.localizedCaseInsensitiveCompare(query) == .orderedSame }
+        let prefixes = terms.filter { term in
+          fields.contains { $0.localizedStandardRange(of: term)?.lowerBound == $0.startIndex }
+        }.count
+        return (
+          host: host, exact: exact, prefixes: prefixes, date: host.lastConnectedAt ?? .distantPast
+        )
+      }
+      return ranked.sorted { lhs, rhs in
+        if lhs.exact != rhs.exact { return lhs.exact }
+        if lhs.prefixes != rhs.prefixes { return lhs.prefixes > rhs.prefixes }
+        if lhs.date != rhs.date { return lhs.date > rhs.date }
+        return lhs.host.favorite && !rhs.host.favorite
+      }.map(\.host)
+    }
+  }
+
   struct QuickConnectSheet: View {
     @Binding var afterDismiss: (() -> Void)?
     @Environment(AppPreferences.self) private var preferences
@@ -173,9 +198,11 @@ struct QuickConnectSpec: Equatable, Sendable {
     }
 
     private var matchingHosts: [StoredHost] {
-      workspace.library?.matching(
-        search: trimmedQuery, favoritesOnly: scope == .favorites,
-        recentOnly: scope == .recent) ?? []
+      let matches =
+        workspace.library?.matching(
+          search: trimmedQuery, favoritesOnly: scope == .favorites,
+          recentOnly: scope == .recent) ?? []
+      return scope == .recent ? matches : HostSearch.ranked(matches, query: trimmedQuery)
     }
 
     private var matchingCommands: [SavedCommand] {
@@ -234,25 +261,19 @@ struct QuickConnectSpec: Equatable, Sendable {
           }
           ShortcutHint(keys: "Esc").foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, WorkspaceMetrics.sheetInset)
         .padding(.vertical, 12)
         .background(palette.panel)
 
-        Rectangle().fill(palette.border).frame(height: 1)
-
         HStack(spacing: 12) {
-          Picker(preferences.text("quickConnect.scope"), selection: $scope) {
-            ForEach(Scope.allCases, id: \.self) { option in
-              Copy(option.rawValue).tag(option)
-            }
+          ViewThatFits(in: .horizontal) {
+            scopePicker.pickerStyle(.segmented).fixedSize()
+            scopePicker.pickerStyle(.menu)
           }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .accessibilityLabel(preferences.text("quickConnect.scope"))
           Text(currentItems.count, format: .number)
             .monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 26)
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
+        .padding(.horizontal, WorkspaceMetrics.sheetInset).padding(.vertical, 8)
 
         if currentItems.isEmpty {
           EmptyPanel(
@@ -276,7 +297,8 @@ struct QuickConnectSpec: Equatable, Sendable {
                     .accessibilityAddTraits(item.id == selection?.id ? .isSelected : [])
                     if case .host(let host) = item {
                       IconButton(
-                        key: "hosts.openNewTab", symbol: "plus.rectangle.on.rectangle", macSize: 26
+                        key: "hosts.openNewTab", symbol: "plus.rectangle.on.rectangle",
+                        macSize: WorkspaceMetrics.iconButton
                       ) {
                         openInNewTab(host)
                       }
@@ -313,16 +335,28 @@ struct QuickConnectSpec: Equatable, Sendable {
             .foregroundStyle(.secondary)
             .keyboardShortcut(.cancelAction)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, WorkspaceMetrics.sheetInset)
         .padding(.vertical, 8)
         .background(palette.panel)
       }
-      .frame(width: 590, height: 456)
+      .frame(minWidth: 480, idealWidth: 590, minHeight: 320, idealHeight: 456)
       .background(palette.canvas)
       .tint(palette.accent)
       .preferredColorScheme(preferences.appearance.colorScheme)
       .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
-        moveSelection(press.key == .upArrow ? -1 : 1, in: currentItems)
+        if press.modifiers == .command {
+          selectedID = press.key == .upArrow ? currentItems.first?.id : currentItems.last?.id
+          return .handled
+        }
+        guard press.modifiers.isEmpty else { return .ignored }
+        return moveSelection(press.key == .upArrow ? -1 : 1, in: currentItems)
+      }
+      .onKeyPress(keys: [.pageUp, .pageDown], phases: [.down, .repeat]) { press in
+        guard !currentItems.isEmpty else { return .ignored }
+        let current = currentItems.firstIndex { $0.id == selection?.id } ?? 0
+        let next = current + (press.key == .pageUp ? -5 : 5)
+        selectedID = currentItems[min(max(0, next), currentItems.count - 1)].id
+        return .handled
       }
       .onChange(of: query) { _, _ in selectedID = nil }
       .onChange(of: scope) { _, _ in
@@ -336,6 +370,16 @@ struct QuickConnectSpec: Equatable, Sendable {
           await workspace.commandLibrary.load()
         }
       }
+    }
+
+    private var scopePicker: some View {
+      Picker(preferences.text("quickConnect.scope"), selection: $scope) {
+        ForEach(Scope.allCases, id: \.self) { option in
+          Copy(option.rawValue).tag(option)
+        }
+      }
+      .labelsHidden()
+      .accessibilityLabel(preferences.text("quickConnect.scope"))
     }
 
     private func moveSelection(_ offset: Int, in items: [PaletteItem]) -> KeyPress.Result {
@@ -385,9 +429,12 @@ struct QuickConnectSpec: Equatable, Sendable {
             .foregroundStyle(session?.isConnected == true ? .green : .secondary)
             .frame(width: 18)
           VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: tab.title ?? "\(preferences.text("terminal.tab")) \(tab.ordinal)")
-              .font(.system(size: 13, weight: .medium))
-              .lineLimit(1)
+            Text.highlighted(
+              tab.title ?? "\(preferences.text("terminal.tab")) \(tab.ordinal)", query: query,
+              palette: palette
+            )
+            .font(.system(size: 13, weight: .medium))
+            .lineLimit(1)
             if let session {
               Text(
                 verbatim: "\(session.target.username)@\(session.target.host):\(session.target.port)"
@@ -412,7 +459,7 @@ struct QuickConnectSpec: Equatable, Sendable {
             .frame(width: 18)
           VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-              Text(verbatim: host.title)
+              Text.highlighted(host.title, query: query, palette: palette)
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
               if host.favorite {
@@ -428,13 +475,15 @@ struct QuickConnectSpec: Equatable, Sendable {
                   .foregroundStyle(.secondary)
               }
             }
-            Text(verbatim: "\(host.username)@\(host.hostname):\(host.port)")
-              .font(.system(size: 11, design: .monospaced))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
+            Text.highlighted(
+              "\(host.username)@\(host.hostname):\(host.port)", query: query, palette: palette
+            )
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
           }
           Spacer()
-          if scope == .recent, let date = host.lastConnectedAt {
+          if scope == .recent || trimmedQuery.isEmpty, let date = host.lastConnectedAt {
             Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
               .help(
                 Text(

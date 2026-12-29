@@ -203,7 +203,14 @@ struct RemoteNameID: Hashable, Sendable, ExpressibleByStringLiteral {
   init(_ name: String) { self.name = name }
   static func == (lhs: Self, rhs: Self) -> Bool { lhs.name.utf8.elementsEqual(rhs.name.utf8) }
   func hash(into hasher: inout Hasher) {
-    for byte in name.utf8 { hasher.combine(byte) }
+    // Hash the contiguous bytes in one pass. Equality still distinguishes
+    // canonically equivalent names stored separately by a remote filesystem.
+    if name.utf8.withContiguousStorageIfAvailable({
+      hasher.combine(bytes: UnsafeRawBufferPointer($0))
+    }) == nil {
+      let bytes = Array(name.utf8)
+      bytes.withUnsafeBytes { hasher.combine(bytes: $0) }
+    }
   }
 }
 
@@ -514,6 +521,17 @@ final class RemoteFilesModel {
     cursor = visible.first?.name
     selectionAnchor = cursor
   }
+
+  #if os(macOS)
+    func selectRange(from start: Int, to end: Int, in listing: RemoteFileListing, adding: Bool) {
+      let rows = listing.rows
+      guard rows.indices.contains(start), rows.indices.contains(end) else { return }
+      let selected = rows[min(start, end)...max(start, end)].lazy.map(\.remoteNameID)
+      selectedNames = adding ? selectedNames.union(selected) : Set(selected)
+      selectionAnchor = rows[start].name
+      cursor = rows[end].name
+    }
+  #endif
 
   func retainSelection(matching matches: (String) -> Bool) {
     selectedNames = selectedNames.filter { matches($0.name) }
