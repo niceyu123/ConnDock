@@ -117,6 +117,9 @@ public final class WorkspaceState {
   var requireCredentialInput = false
   var editorTestOnly = false
   var operationErrorKey: String?
+  #if os(macOS)
+    var saveReceipt: UUID?
+  #endif
   var presentedTool: WorkspaceTool?
   private(set) var openingHostID: UUID?
   private(set) var library: HostLibrary?
@@ -233,16 +236,25 @@ public final class WorkspaceState {
     tabs.insert(tab, at: boundary)
   }
 
-  func moveTab(_ id: UUID, to destination: UUID) -> Bool {
+  /// The strip previews the same order that a drop will commit. Neither
+  /// previewing nor reordering changes the selected session or split panes.
+  func tabOrder(moving id: UUID, to destination: UUID) -> [WorkspaceTab]? {
     guard id != destination, let source = tabs.firstIndex(where: { $0.id == id }),
       let target = tabs.firstIndex(where: { $0.id == destination })
-    else { return false }
+    else { return nil }
     // A drag can reach the edge of the other group without changing pin state.
     let boundary = tabs.firstIndex { !$0.isPinned } ?? tabs.endIndex
     let newIndex = tabs[source].isPinned ? min(target, boundary - 1) : max(target, boundary)
-    guard newIndex != source else { return false }
-    let moving = tabs.remove(at: source)
-    tabs.insert(moving, at: newIndex)
+    guard newIndex != source else { return nil }
+    var order = tabs
+    let moving = order.remove(at: source)
+    order.insert(moving, at: newIndex)
+    return order
+  }
+
+  func moveTab(_ id: UUID, to destination: UUID) -> Bool {
+    guard let order = tabOrder(moving: id, to: destination) else { return false }
+    tabs = order
     return true
   }
 

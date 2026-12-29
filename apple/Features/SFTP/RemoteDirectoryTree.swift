@@ -106,7 +106,7 @@ struct RemoteDirectoryTreeNode: Identifiable, Equatable, Sendable {
         .background(palette.panel)
         .onChange(of: currentPath) { _, path in
           if let path {
-            withAnimation(.easeOut(duration: 0.15)) {
+            withAnimation(WorkspaceMotion.selection) {
               scroll.scrollTo(path, anchor: .center)
             }
           }

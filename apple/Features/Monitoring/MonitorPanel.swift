@@ -29,9 +29,7 @@ struct MonitorPanel: View {
         Spacer()
         #if os(macOS)
           IconButton(key: "layout.hideInspector", symbol: "chevron.right", macSize: 24) {
-            withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
-              preferences.inspectorVisible = false
-            }
+            preferences.inspectorVisible = false
           }
           .buttonStyle(SidebarButtonStyle())
           .font(.system(size: 11, weight: .semibold))
@@ -51,6 +49,7 @@ struct MonitorPanel: View {
               DisclosureGroup(preferences.text("monitor.details"), isExpanded: $detailsExpanded) {
                 if detailsExpanded {
                   ServerInfoCard(session: session, target: target, palette: palette)
+                    .id(session?.id ?? workspace.selectedHostID)
                 }
               }.font(.callout)
             #else
@@ -80,7 +79,7 @@ struct MonitorPanel: View {
 private struct ServerInfoCard: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
-  @State private var copiedHost = false
+  @State private var copiedHost: UUID?
   let session: TerminalSession?
   let target: ConnectionTarget?
   let palette: WorkspacePalette
@@ -138,22 +137,19 @@ private struct ServerInfoCard: View {
               .textSelection(.enabled)
             #if os(macOS)
               Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(target.host, forType: .string)
-                copiedHost = true
+                copiedHost = copyToPasteboard(target.host)
               } label: {
-                Image(systemName: copiedHost ? "checkmark" : "doc.on.doc")
+                Image(systemName: copiedHost != nil ? "checkmark" : "doc.on.doc")
                   .font(.system(size: 11))
-                  .foregroundStyle(copiedHost ? .green : .secondary)
+                  .foregroundStyle(copiedHost != nil ? palette.success : .secondary)
                   .frame(width: 24, height: 24)
+                  .contentTransition(.symbolEffect(.replace))
+                  .animation(WorkspaceMotion.selection, value: copiedHost != nil)
               }
-              .buttonStyle(.plain)
-              .task(id: copiedHost) {
-                guard copiedHost else { return }
-                do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
-                copiedHost = false
-              }
+              .buttonStyle(SidebarButtonStyle())
+              .successFeedback($copiedHost, showNotice: false)
               .accessibilityLabel(preferences.text("monitor.copyHost"))
+              .accessibilityValue(copiedHost != nil ? preferences.text("action.copied") : "")
               .help(preferences.text("monitor.copyHost"))
             #endif
           } else {
@@ -297,11 +293,11 @@ private enum MetricKind: String, CaseIterable {
     case .network: Color(red: 0.30, green: 0.78, blue: 0.80)
     }
   }
-  func color(for percent: Double?) -> Color {
-    guard let percent else { return baseColor }
-    if percent >= 90 { return .red }
-    if percent >= 75 { return .orange }
-    return baseColor
+  func alertColor(for percent: Double?, palette: WorkspacePalette) -> Color? {
+    guard self != .network, let percent else { return nil }
+    if percent >= 90 { return palette.critical }
+    if percent >= 75 { return palette.warning }
+    return nil
   }
   func value(_ metrics: ServerMetrics) -> Double? {
     switch self {
@@ -335,6 +331,11 @@ struct NetworkSample: Identifiable {
   private(set) var cpu: [SparklineSample] = []
   private(set) var memory: [SparklineSample] = []
   private(set) var network: [NetworkSample] = []
+
+  static func index(of id: UUID, in history: [MonitorPoint], limit: Int) -> Int? {
+    let slice = history.suffix(limit)
+    return slice.firstIndex { $0.id == id }.map { $0 - slice.startIndex }
+  }
 
   func update(history: [MonitorPoint], limit: Int) {
     guard lastID != history.last?.id || self.limit != limit else { return }
@@ -438,10 +439,13 @@ private struct LiveMonitorContent: View {
             Image(systemName: bastionMode ? "shield.lefthalf.filled" : "waveform.path.ecg")
               .foregroundStyle(bastionMode ? .secondary : palette.accentText)
               .font(.system(size: 11.5))
+              .accessibilityHidden(true)
             Copy(bastionMode ? "monitor.bastionPaused" : "monitor.standbyDetail")
               .font(.caption)
               .foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
+              .accessibilityIdentifier(
+                bastionMode ? "monitor.bastionNotice" : "monitor.standbyNotice")
           }
           Button {
             model.start()
@@ -455,7 +459,11 @@ private struct LiveMonitorContent: View {
             .foregroundStyle(palette.onPrimaryButton)
             .background(palette.primaryButton, in: RoundedRectangle(cornerRadius: 7))
           }
-          .buttonStyle(.plain)
+          #if os(macOS)
+            .buttonStyle(SidebarButtonStyle())
+          #else
+            .buttonStyle(.plain)
+          #endif
           .accessibilityIdentifier("monitor.start")
         }
         .padding(9)
@@ -465,7 +473,6 @@ private struct LiveMonitorContent: View {
           RoundedRectangle(cornerRadius: 9, style: .continuous)
             .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
         }
-        .accessibilityIdentifier(bastionMode ? "monitor.bastionNotice" : "monitor.standbyNotice")
       }
       if model.isCollecting && model.latest == nil {
         HStack(spacing: 6) {
@@ -527,11 +534,19 @@ private struct LiveMonitorContent: View {
 private struct MetricCard: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let kind: MetricKind
   let model: ServerMonitorModel
   let charts: MonitorChartCache
   let sampleLimit: Int
-  @State private var hoveredIndex: Int?
+  @State private var hoveredID: UUID?
+
+  // A sample moves left when the rolling history fills. Keep the cursor on
+  // the same reading until the pointer moves or that reading expires.
+  private var hoveredIndex: Int? {
+    guard let hoveredID else { return nil }
+    return MonitorChartCache.index(of: hoveredID, in: model.history, limit: sampleLimit)
+  }
 
   private func point(at index: Int) -> MonitorPoint? {
     let slice = model.history.suffix(sampleLimit)
@@ -546,7 +561,10 @@ private struct MetricCard: View {
     let selected = hoveredIndex.flatMap { point(at: $0) }
     let displayed = selected?.metrics ?? model.latest
     let displayedValue = displayed.flatMap { kind.value($0) }.flatMap { $0.isFinite ? $0 : nil }
-    let tint = kind == .network ? kind.baseColor : kind.color(for: displayedValue)
+    let alert = kind.alertColor(for: displayedValue, palette: palette)
+    let tint = alert ?? kind.baseColor
+    // Scrubbing a graph is direct manipulation. Only animate live samples.
+    let update: Animation? = reduceMotion || selected != nil ? nil : WorkspaceMotion.number
 
     return VStack(alignment: .leading, spacing: 7) {
       HStack(alignment: .firstTextBaseline) {
@@ -554,6 +572,7 @@ private struct MetricCard: View {
           Image(systemName: kind.symbol)
             .font(.system(size: 11.5))
             .foregroundStyle(tint)
+            .animation(update, value: model.sampledAt)
             .accessibilityHidden(true)
           Copy(kind.key)
             .font(.system(size: 11.5, weight: .semibold))
@@ -564,7 +583,10 @@ private struct MetricCard: View {
             selected.date,
             format: .dateTime.hour().minute().second().locale(preferences.language.locale)
           )
-          .font(.caption2).foregroundStyle(palette.accentText).lineLimit(1).minimumScaleFactor(0.8)
+          .font(.caption2.monospacedDigit()).foregroundStyle(palette.accentForeground)
+          .lineLimit(1).minimumScaleFactor(0.8)
+          .padding(.horizontal, 5).padding(.vertical, 2)
+          .background(palette.selection, in: RoundedRectangle(cornerRadius: 4))
         }
         if kind != .network {
           if let displayedValue {
@@ -573,9 +595,9 @@ private struct MetricCard: View {
               format: .percent.precision(.fractionLength(0...1)).locale(preferences.language.locale)
             )
             .font(.system(size: 14, weight: .bold).monospacedDigit())
-            .foregroundStyle(
-              displayedValue >= 90 ? Color.red : displayedValue >= 75 ? Color.orange : Color.primary
-            )
+            .foregroundStyle(alert ?? Color.primary)
+            .contentTransition(.numericText(value: displayedValue))
+            .animation(update, value: model.sampledAt)
             .accessibilityIdentifier("monitor.value.\(kind.rawValue)")
           } else {
             Copy("common.noData")
@@ -587,8 +609,12 @@ private struct MetricCard: View {
 
       if kind == .memory, let metrics = displayed, metrics.memoryTotal > 0 {
         format.capacitySubtitle(used: metrics.memoryUsed, total: metrics.memoryTotal)
+          .contentTransition(.numericText(value: Double(metrics.memoryUsed)))
+          .animation(update, value: model.sampledAt)
       } else if kind == .disk, let metrics = model.latest, metrics.diskTotal > 0 {
         format.capacitySubtitle(used: metrics.diskUsed, total: metrics.diskTotal)
+          .contentTransition(.numericText(value: Double(metrics.diskUsed)))
+          .animation(update, value: model.sampledAt)
       }
 
       if kind == .network {
@@ -601,10 +627,12 @@ private struct MetricCard: View {
             text: format.rate(displayed?.receiveBytesPerSecond), palette: palette)
         }
         networkSparkline()
+          .animation(update, value: model.sampledAt)
       } else if kind == .cpu || kind == .memory {
         let samples = kind == .cpu ? charts.cpu : charts.memory
         if samples.count >= 2 {
           percentSparkline(samples: samples, color: tint)
+            .animation(update, value: model.sampledAt)
         } else {
           format.progressBar(percent: displayedValue, color: tint, palette: palette)
         }
@@ -617,7 +645,7 @@ private struct MetricCard: View {
       }
     }
     .padding(.vertical, 5)
-    .onChange(of: sampleLimit) { _, _ in hoveredIndex = nil }
+    .onChange(of: sampleLimit) { _, _ in hoveredID = nil }
   }
 
   private func percentSparkline(samples: [SparklineSample], color: Color)
@@ -631,7 +659,7 @@ private struct MetricCard: View {
       .interpolationMethod(.linear)
       .foregroundStyle(
         LinearGradient(
-          colors: [color.opacity(0.28), color.opacity(0.02)],
+          colors: [color.opacity(0.32), color.opacity(0.10), color.opacity(0.01)],
           startPoint: .top, endPoint: .bottom)
       )
 
@@ -647,18 +675,27 @@ private struct MetricCard: View {
     .chartYAxis(.hidden)
     .chartLegend(.hidden)
     .chartYScale(domain: 0...100)
-    .chartOverlay { proxy in cursor(proxy: proxy) }
+    .chartOverlay { proxy in cursor(proxy: proxy, tint: color) }
     .frame(height: 32)
   }
 
-  private func cursor(proxy: ChartProxy) -> some View {
+  private func cursor(proxy: ChartProxy, tint: Color) -> some View {
     GeometryReader { geometry in
       if let plot = proxy.plotFrame {
         let frame = geometry[plot]
         ZStack(alignment: .leading) {
           Color.clear
-          if let index = hoveredIndex, let x = proxy.position(forX: index) {
-            Rectangle().fill(.secondary).frame(width: 1).offset(x: frame.minX + x)
+          if let index = hoveredIndex, let x = proxy.position(forX: index),
+            let metrics = point(at: index)?.metrics
+          {
+            Rectangle().fill(.secondary.opacity(0.55)).frame(width: 1).offset(x: frame.minX + x)
+            if kind == .network {
+              marker(metrics.receiveBytesPerSecond, color: .green, proxy: proxy, frame: frame, x: x)
+              marker(
+                metrics.transmitBytesPerSecond, color: .orange, proxy: proxy, frame: frame, x: x)
+            } else {
+              marker(kind.value(metrics), color: tint, proxy: proxy, frame: frame, x: x)
+            }
           }
         }
         .contentShape(Rectangle())
@@ -669,12 +706,26 @@ private struct MetricCard: View {
               return
             }
             let index = min(max(Int(x.rounded()), 0), min(model.history.count, sampleLimit) - 1)
-            if hoveredIndex != index { hoveredIndex = index }
+            let id = point(at: index)?.id
+            if hoveredID != id { hoveredID = id }
           case .ended:
-            hoveredIndex = nil
+            hoveredID = nil
           }
         }
       }
+    }
+  }
+
+  @ViewBuilder private func marker(
+    _ value: Double?, color: Color, proxy: ChartProxy, frame: CGRect, x: CGFloat
+  ) -> some View {
+    if let value, value.isFinite,
+      let y = proxy.position(forY: max(0, kind == .network ? value : min(100, value)))
+    {
+      Circle().fill(color).frame(width: 7, height: 7)
+        .overlay { Circle().stroke(WorkspacePalette(scheme: scheme).panel, lineWidth: 1.5) }
+        .position(x: frame.minX + x, y: frame.minY + y)
+        .accessibilityHidden(true)
     }
   }
 
@@ -695,7 +746,7 @@ private struct MetricCard: View {
       .chartXAxis(.hidden)
       .chartYAxis(.hidden)
       .chartLegend(.hidden)
-      .chartOverlay { proxy in cursor(proxy: proxy) }
+      .chartOverlay { proxy in cursor(proxy: proxy, tint: kind.baseColor) }
       .frame(height: 30)
       .padding(.top, 2)
     }
@@ -757,7 +808,9 @@ private struct MetricFormatting {
               }
               capacitySubtitle(used: mount.used, total: mount.total)
               progressBar(
-                percent: Double(mount.percent), color: kind.color(for: Double(mount.percent)),
+                percent: Double(mount.percent),
+                color: kind.alertColor(for: Double(mount.percent), palette: palette)
+                  ?? kind.baseColor,
                 palette: palette)
             }.padding(.top, 6)
           }
@@ -792,6 +845,7 @@ private struct MetricFormatting {
         Capsule().fill(palette.panel)
         Capsule().fill(color)
           .frame(width: max(0, min(geo.size.width, geo.size.width * CGFloat(fraction))))
+          .animation(WorkspaceMotion.number, value: fraction)
       }
     }
     .frame(height: 5.5)

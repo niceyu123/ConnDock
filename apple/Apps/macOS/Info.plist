@@ -35,5 +35,24 @@
 	<string>public.app-category.developer-tools</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接你选择的局域网 SSH 服务器，用于终端、文件传输和资源监控。</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeIdentifier</key>
+			<string>com.ruohai.conndock.terminal-tab</string>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeIdentifier</key>
+			<string>com.ruohai.conndock.saved-host</string>
+		</dict>
+	</array>
 </dict>
 </plist>

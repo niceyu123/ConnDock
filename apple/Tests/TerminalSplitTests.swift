@@ -115,6 +115,73 @@ final class TerminalSplitTests: XCTestCase {
   }
 
   #if os(macOS)
+    func testTabStripKeepsNaturalShortRowsAndClampsLongRows() {
+      XCTAssertNil(TabStripLayout.itemWidth(viewport: 640, count: 3))
+      XCTAssertNil(TabStripLayout.itemWidth(viewport: 0, count: 5))
+      XCTAssertEqual(TabStripLayout.itemWidth(viewport: 1500, count: 4), 164)
+      XCTAssertEqual(TabStripLayout.itemWidth(viewport: 645, count: 5), 117)
+      XCTAssertEqual(TabStripLayout.itemWidth(viewport: 500, count: 18), 104)
+    }
+
+    func testPreviewAndDropUseSameOrderWithoutChangingSplitOrFocus() throws {
+      let workspace = try workspace()
+      let first = workspace.selection
+      workspace.splitSelected(axis: .horizontal)
+      let second = workspace.selection
+      workspace.addTerminal()
+      let third = workspace.selection
+      workspace.selection = second
+      let original = workspace.tabs
+      let split = workspace.visibleTerminalTabs
+      let revision = workspace.selectionRevision
+      let preview = try XCTUnwrap(workspace.tabOrder(moving: first, to: third))
+      XCTAssertEqual(preview.map(\.id), [second, third, first])
+      XCTAssertEqual(workspace.tabs, original)
+      XCTAssertTrue(workspace.moveTab(first, to: third))
+      XCTAssertEqual(workspace.tabs, preview)
+      XCTAssertTrue(workspace.moveTab(first, to: second))
+      XCTAssertEqual(workspace.tabs, original)
+      XCTAssertEqual(workspace.visibleTerminalTabs, split)
+      XCTAssertEqual(workspace.selection, second)
+      XCTAssertEqual(workspace.selectionRevision, revision)
+    }
+
+    func testTabPreviewHonorsPinBoundaryAndRejectsStaleTargets() throws {
+      let workspace = try workspace()
+      for _ in 0..<3 { workspace.addTerminal() }
+      let ids = workspace.tabs.map(\.id)
+      workspace.togglePin(ids[0])
+      workspace.togglePin(ids[1])
+      XCTAssertTrue(workspace.moveTab(ids[0], to: ids[3]))
+      XCTAssertTrue(workspace.moveTab(ids[3], to: ids[1]))
+      XCTAssertEqual(workspace.tabs.map(\.id), [ids[1], ids[0], ids[3], ids[2]])
+      XCTAssertEqual(workspace.tabs.map(\.isPinned), [true, true, false, false])
+      XCTAssertNil(workspace.tabOrder(moving: ids[0], to: ids[2]))
+      XCTAssertFalse(workspace.moveTab(ids[3], to: ids[3]))
+      workspace.closeTab(ids[2])
+      XCTAssertFalse(workspace.moveTab(ids[1], to: ids[2]))
+      XCTAssertFalse(workspace.moveTab(ids[2], to: ids[1]))
+    }
+
+    func testTabHitTestingUsesOriginalMidpointsForUnequalWidths() throws {
+      let workspace = try workspace()
+      workspace.addTerminal()
+      workspace.addTerminal()
+      let tabs = workspace.tabs
+      let layout = TabDragLayout(
+        source: tabs[1].id,
+        frames: [
+          tabs[0].id: CGRect(x: 0, y: 0, width: 60, height: 28),
+          tabs[1].id: CGRect(x: 63, y: 0, width: 120, height: 28),
+          tabs[2].id: CGRect(x: 186, y: 0, width: 180, height: 28),
+        ])
+      XCTAssertNil(layout.destination(at: 31, in: tabs))
+      XCTAssertEqual(layout.destination(at: 30, in: tabs), tabs[0].id)
+      XCTAssertNil(layout.destination(at: 275, in: tabs))
+      XCTAssertEqual(layout.destination(at: 276, in: tabs), tabs[2].id)
+      XCTAssertNil(layout.destination(at: 300, in: [tabs[2]]))
+    }
+
     func testFocusRequestedBeforeAttachmentIsRestoredOnlyForTheCurrentPane() throws {
       for changeSelection in [false, true] {
         let workspace = try workspace()

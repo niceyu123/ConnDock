@@ -586,8 +586,9 @@ private struct TerminalPane: View {
           }
           HStack(spacing: narrowPane ? 4 : 8) {
             Circle()
-              .fill(session.isConnected ? Color.green : palette.warning)
+              .fill(session.isConnected ? palette.success : palette.warning)
               .frame(width: 6.5, height: 6.5)
+              .animation(WorkspaceMotion.selection, value: session.isConnected)
               .accessibilityLabel(preferences.text(session.statusKey))
               .accessibilityIdentifier("connectionStatus")
               .accessibilityHidden(!session.isConnected && !narrowPane)
@@ -690,14 +691,20 @@ private struct TerminalPane: View {
             ProgressView().controlSize(.mini)
             if let remaining = session.reconnectCountdown {
               Copy(remaining > 0 ? "ssh.recovery.countdown" : "ssh.recovery.preparing")
-              if remaining > 0 { Text(remaining, format: .number).monospacedDigit() }
+              if remaining > 0 {
+                Text(remaining, format: .number).monospacedDigit()
+                  .contentTransition(.numericText(value: Double(remaining)))
+                  .animation(WorkspaceMotion.number, value: remaining)
+                  .foregroundStyle(palette.accentForeground)
+              }
             } else {
               Copy("ssh.recovery.waiting")
             }
             Spacer()
             Button(preferences.text("action.cancel")) { session.cancelReconnect() }
           }
-          .font(.callout).padding(8).background(palette.panel)
+          .font(.callout).padding(.horizontal, 12).padding(.vertical, 6)
+          .background(palette.accentForeground.opacity(0.07)).background(palette.panel)
         } else if let issue = session?.reconnectIssue {
           Copy(issue).font(.callout).padding(8)
             .frame(maxWidth: .infinity, alignment: .leading).background(palette.panel)
@@ -710,16 +717,11 @@ private struct TerminalPane: View {
       #endif
 
       if let key = session?.localErrorKey ?? session?.failure?.localizationKey {
-        HStack(alignment: .top, spacing: 8) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(palette.warning)
-          Copy(key).fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-          Spacer(minLength: 0)
-        }
-        .font(.callout).padding(.horizontal, 12).padding(.vertical, 8)
-        .background(palette.warning.opacity(0.10)).background(palette.panel)
-        .accessibilityIdentifier("terminalError")
+        PanelNotice(key: key)
+          .textSelection(.enabled)
+          .padding(.horizontal, 10).padding(.vertical, 6)
+          .background(palette.panel)
+          .accessibilityIdentifier("terminalError")
         Divider()
       }
 
@@ -825,7 +827,8 @@ private struct TerminalPane: View {
                 #else
                   let showGuide = true
                 #endif
-                BrandIcon(size: !showGuide || geometry.size.height < 360 ? 36 : 54)
+                BrandIcon(size: !showGuide || geometry.size.height < 360 ? 32 : 46)
+                  .foregroundStyle(palette.accentForeground)
                 VStack(spacing: 6) {
                   Copy("app.displayName")
                     .font(compact ? .title3.weight(.bold) : .title2.weight(.bold))
@@ -888,20 +891,34 @@ private struct TerminalPane: View {
             .background(palette.canvas)
           }
 
-          if session?.isActive == true && session?.isConnected == false {
-            VStack(spacing: 12) {
-              ProgressView()
-              Copy(session?.statusKey ?? "ssh.state.connecting")
-              if session?.state != .disconnecting {
+          if let session, session.isActive && !session.isConnected {
+            VStack(spacing: 10) {
+              HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Copy(session.statusKey)
+                  .font(.callout.weight(.semibold))
+                  .id(session.statusKey)
+                  .transition(.opacity)
+              }
+              .animation(WorkspaceMotion.selection, value: session.statusKey)
+              Text(verbatim: session.target.title)
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+              if session.state != .disconnecting {
                 Button(preferences.text("action.cancel")) {
-                  guard let session, workspace.session(for: tab.id)?.id == session.id else {
+                  guard workspace.session(for: tab.id)?.id == session.id else {
                     return
                   }
                   workspace.selection = tab.id
                   workspace.disconnectSelected()
                 }
               }
-            }.padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .padding(16)
+            .frame(maxWidth: 288)
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.border) }
+            .padding(.horizontal, 10)
           }
         }
       }
@@ -1003,8 +1020,13 @@ private struct TerminalPane: View {
 
   private func endedSession(_ session: TerminalSession, palette: WorkspacePalette) -> some View {
     VStack(spacing: 10) {
-      Image(systemName: "network.slash")
-        .font(.system(size: 24, weight: .light)).foregroundStyle(.secondary)
+      #if os(macOS)
+        EmptyStateSymbol(
+          symbol: session.state == .failed ? "exclamationmark.triangle" : "network.slash", size: 22)
+      #else
+        Image(systemName: "network.slash")
+          .font(.system(size: 24, weight: .light)).foregroundStyle(.secondary)
+      #endif
       Text(verbatim: session.target.title)
         .font(.headline).lineLimit(1).truncationMode(.middle)
       if let badge = session.connectionOptions.environmentBadge {

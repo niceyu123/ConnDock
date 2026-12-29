@@ -179,13 +179,14 @@ public struct WorkspaceRoot: View {
 
     var body: some View {
       @Bindable var preferences = preferences
+      @Bindable var workspace = workspace
       let palette = WorkspacePalette(scheme: scheme)
       let sideLimit = max(200, min(340, (Double(windowSize.width) - 640) / 2))
       let inspectorLimit = max(240, min(360, (Double(windowSize.width) - 600) / 2))
       let bottomLimit = max(160, min(420, Double(windowSize.height) - 410))
       let sidebarWidth = min(sidebarPreview ?? preferences.sidebarWidth, sideLimit)
       let leftClusterWidth: CGFloat = preferences.sidebarVisible ? sidebarWidth + 6 : 130
-      let panelSpring: Animation = .spring(response: 0.28, dampingFraction: 1.0)
+      let panelSpring = reduceMotion ? nil : WorkspaceMotion.panel
 
       VStack(spacing: 0) {
         // 1. 顶部全局导航（与红绿灯同行紧邻排列，消除顶部多余空白）
@@ -193,9 +194,7 @@ public struct WorkspaceRoot: View {
           HStack(spacing: 3) {
             Color.clear.frame(width: 78, height: 1)  // Native traffic lights.
             Button {
-              withAnimation(panelSpring) {
-                preferences.sidebarVisible.toggle()
-              }
+              preferences.sidebarVisible.toggle()
             } label: {
               Image(systemName: "sidebar.left")
                 .font(.system(size: 13, weight: .medium))
@@ -238,9 +237,7 @@ public struct WorkspaceRoot: View {
               .accessibilityIdentifier("layout.focusMode")
 
               Button {
-                withAnimation(panelSpring) {
-                  preferences.inspectorVisible.toggle()
-                }
+                preferences.inspectorVisible.toggle()
               } label: {
                 Image(systemName: "sidebar.right")
                   .font(.system(size: 13, weight: .medium))
@@ -326,6 +323,8 @@ public struct WorkspaceRoot: View {
         .animation(panelSpring, value: preferences.sidebarVisible)
         .animation(panelSpring, value: preferences.filesVisible)
         .animation(panelSpring, value: preferences.inspectorVisible)
+        .animation(panelSpring, value: preferences.focusMode)
+        .successFeedback($workspace.saveReceipt, key: "action.saved")
       }
       .background(palette.shell)
       .ignoresSafeArea(.container, edges: .top)
@@ -374,6 +373,7 @@ public struct WorkspaceRoot: View {
       }
 
       override func mouseDown(with event: NSEvent) {
+        guard window?.isMovable == true else { return }
         if event.clickCount < 2 {
           window?.performDrag(with: event)
         } else {

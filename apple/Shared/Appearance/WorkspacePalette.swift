@@ -37,6 +37,12 @@ struct WorkspacePalette {
   var warning: Color {
     scheme == .dark ? Self.rgb(0xFFCA75) : Self.rgb(0x904400)
   }
+  var success: Color {
+    scheme == .dark ? Self.rgb(0x7BDBA2) : Self.rgb(0x187345)
+  }
+  var critical: Color {
+    scheme == .dark ? Self.rgb(0xFF938B) : Self.rgb(0xB4232C)
+  }
   var terminal: Color {
     scheme == .dark ? .black : .white
   }

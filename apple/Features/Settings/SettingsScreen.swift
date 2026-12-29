@@ -70,6 +70,7 @@ public struct SettingsScreen: View {
   @State private var shortcutQuery = ""
   @State private var showSizes = false
   @State private var confirmLayoutReset = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private let onClose: (() -> Void)?
 
   public init(onClose: (() -> Void)? = nil) { self.onClose = onClose }
@@ -127,7 +128,10 @@ public struct SettingsScreen: View {
         #endif
         VStack(spacing: 2) {
           if matchingCategories.isEmpty {
-            Copy("settings.noMatches").font(.callout).foregroundStyle(.secondary)
+            FilterEmptyState(message: "settings.noMatches", actionKey: "hosts.resetFilter") {
+              categoryQuery = ""
+            }
+            .fixedSize(horizontal: false, vertical: true)
           }
           ForEach(matchingCategories) { category in
             let selected = selection == category
@@ -177,7 +181,10 @@ public struct SettingsScreen: View {
       .background(palette.shell)
 
       detail(selection, showHeading: true)
+        .id(selection)
+        .transition(.opacity)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(reduceMotion ? nil : WorkspaceMotion.selection, value: selection)
         .background(palette.canvas)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
@@ -232,9 +239,9 @@ public struct SettingsScreen: View {
       if showHeading {
         Copy(category.titleKey)
           .font(.system(size: 18, weight: .semibold))
-          .padding(.horizontal, 24)
-          .padding(.top, 22)
-          .padding(.bottom, 6)
+          .padding(.horizontal, 22)
+          .padding(.top, 20)
+          .padding(.bottom, 8)
       }
       #if os(macOS)
         if category == .shortcuts {
@@ -247,6 +254,10 @@ public struct SettingsScreen: View {
           .listRowBackground(palette.raised.opacity(scheme == .dark ? 0.72 : 0.55))
       }
       .formStyle(.grouped)
+      #if os(macOS)
+        .toggleStyle(.switch)
+        .environment(\.defaultMinListRowHeight, 32)
+      #endif
       .scrollContentBackground(.hidden)
       .id(category)
     }
@@ -687,6 +698,7 @@ public struct SettingsScreen: View {
         }.contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .animation(reduceMotion ? nil : WorkspaceMotion.selection, value: selected)
       .accessibilityLabel(preferences.text(mode.titleKey))
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityIdentifier("appearance.\(mode.rawValue)")

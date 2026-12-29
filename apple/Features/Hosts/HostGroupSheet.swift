@@ -50,6 +50,9 @@ struct HostGroupSheet: View {
               } else {
                 try library.createGroup(name: name)
               }
+              #if os(macOS)
+                workspace.saveReceipt = UUID()
+              #endif
               dismiss()
             } catch {
               errorKey =

@@ -839,6 +839,7 @@ struct NewHostSheet: View {
   }
 
   private func perform(connect: Bool, save: Bool = true, asTest: Bool = false) async {
+    guard !isSaving else { return }
     cancelInlineTest()
     guard let draft else { return }
     let originatingTab = workspace.selection
@@ -878,6 +879,9 @@ struct NewHostSheet: View {
           library.storeAgentAuthorization(agentBookmark, for: saved.id)
         }
         workspace.selectedHostID = saved.id
+        #if os(macOS)
+          if !connect { workspace.saveReceipt = UUID() }
+        #endif
       } else if let savedID, savedIdentity?.hasSameIdentity(as: draft.target) == true {
         hostID = savedID
       }

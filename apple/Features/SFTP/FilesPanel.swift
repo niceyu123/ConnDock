@@ -13,6 +13,9 @@ struct FilesPanel: View {
   @Environment(WorkspaceState.self) private var workspace
   @Environment(\.colorScheme) private var scheme
   @State private var selected = "files"
+  #if os(macOS)
+    @Namespace private var tabSelection
+  #endif
 
   private var isExpanded: Bool {
     #if os(macOS)
@@ -58,9 +61,7 @@ struct FilesPanel: View {
             symbol: isExpanded ? "chevron.down" : "chevron.up",
             macSize: 24
           ) {
-            withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
-              preferences.filesVisible.toggle()
-            }
+            preferences.filesVisible.toggle()
           }
           .buttonStyle(SidebarButtonStyle())
           .font(.system(size: 11, weight: .semibold))
@@ -103,7 +104,7 @@ struct FilesPanel: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
               }
             }
-            .animation(.easeOut(duration: 0.18), value: model.transfers.count)
+            .animation(WorkspaceMotion.selection, value: model.transfers.count)
           } else {
             TransferList(model: model).id(session.id)
           }
@@ -169,8 +170,8 @@ struct FilesPanel: View {
                 if labels != .icons, !isExpanded, count == 1,
                   let fraction = running.first?.fractionCompleted
                 {
-                  Text(fraction, format: .percent.precision(.fractionLength(0)))
-                    .font(.system(size: 11).monospacedDigit())
+                  TransferPercentage(fraction: fraction)
+                    .id(running.first?.id)
                 }
               }
               if model.transfers.contains(where: { $0.status == .failed || $0.needsExport }) {
@@ -195,6 +196,9 @@ struct FilesPanel: View {
               Capsule()
                 .fill(palette.accentForeground)
                 .frame(height: 2)
+                #if os(macOS)
+                  .matchedGeometryEffect(id: labels, in: tabSelection)
+                #endif
                 .padding(.horizontal, 6)
             }
           }
@@ -210,17 +214,39 @@ struct FilesPanel: View {
         .accessibilityAddTraits(active ? .isSelected : [])
       }
     }
+    #if os(macOS)
+      .animation(WorkspaceMotion.selection, value: selected)
+    #endif
   }
 
   private func select(_ tab: String) {
     #if os(macOS)
-      withAnimation(.easeInOut(duration: 0.2)) {
-        preferences.filesVisible = true
-      }
+      preferences.filesVisible = true
     #endif
     selected = tab
   }
 }
+
+#if os(macOS)
+  private struct RefreshingDirectory: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var turning = false
+
+    var body: some View {
+      if reduceMotion {
+        ProgressView().controlSize(.mini)
+      } else {
+        Image(systemName: "arrow.clockwise")
+          .rotationEffect(.degrees(turning ? 360 : 0))
+          .onAppear {
+            withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
+              turning = true
+            }
+          }
+      }
+    }
+  }
+#endif
 
 private struct FileActionContext {
   let directory: String
@@ -274,6 +300,8 @@ private struct RemoteFileBrowser: View {
       let path: String
     }
     @State private var fileDetails: FileDetails?
+    @State private var detailsCopyReceipt: UUID?
+    @State private var copyReceipt: UUID?
     @State private var productionReview: CommandExecution?
     @State private var deletionBatch: RemoteFilesModel.Batch?
   #endif
@@ -362,9 +390,7 @@ private struct RemoteFileBrowser: View {
                 symbol: "sidebar.squares.left",
                 macSize: 26
               ) {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                  preferences.sftpTreeVisible.toggle()
-                }
+                preferences.sftpTreeVisible.toggle()
               }
               .foregroundStyle(showsTree ? .primary : .secondary)
               .background(
@@ -490,7 +516,13 @@ private struct RemoteFileBrowser: View {
             #endif
 
             if model.isLoading || preparing {
-              ProgressView().controlSize(.mini).frame(width: 26, height: 26)
+              #if os(macOS)
+                RefreshingDirectory()
+                  .frame(width: 26, height: 26)
+                  .accessibilityLabel(preferences.text("sftp.loading"))
+              #else
+                ProgressView().controlSize(.mini).frame(width: 26, height: 26)
+              #endif
             } else {
               IconButton(key: "sftp.refresh", symbol: "arrow.clockwise", macSize: 26) {
                 model.browse()
@@ -568,7 +600,7 @@ private struct RemoteFileBrowser: View {
         } action: {
           browserWidth = $0
         }
-        .animation(.easeInOut(duration: 0.18), value: showsTree)
+        .animation(WorkspaceMotion.disclosure, value: showsTree)
       #else
         fileListContent(visibleEntries: visibleEntries, palette: palette)
       #endif
@@ -614,6 +646,9 @@ private struct RemoteFileBrowser: View {
         if let name, !matchesFilter(name.name) { clearFilter() }
       }
       #if os(macOS)
+        .successFeedback(
+          $copyReceipt, showNotice: fileDetails == nil && model.selectedNames.count <= 1
+        )
         .onChange(of: model.listingHideDotFiles) { _, _ in
           model.retainSelection(matching: matchesFilter)
         }
@@ -630,9 +665,7 @@ private struct RemoteFileBrowser: View {
             workspace.activateTerminal(workspace.selection)
           }
         }
-        .sheet(item: $fileDetails) { details in
-          detailsSheet(details)
-        }
+        .sheet(item: $fileDetails, onDismiss: { detailsCopyReceipt = nil }, content: detailsSheet)
       #endif
   }
 
@@ -650,27 +683,29 @@ private struct RemoteFileBrowser: View {
         isDropTargeted = $0
       }
       .overlay {
-        if isDropTargeted, let destination, uploadCollision == nil {
+        if isDropTargeted, let destination, uploadCollision == nil, !model.isLoading {
           let palette = WorkspacePalette(scheme: scheme)
           RoundedRectangle(cornerRadius: 8, style: .continuous)
             .fill(palette.accent.opacity(0.11))
             .overlay {
               RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(palette.accent, lineWidth: 1.75)
+                .strokeBorder(
+                  palette.accentForeground, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
             }
             .overlay {
               VStack(spacing: 6) {
-                SymbolLabel(key: "sftp.dropUpload", symbol: "square.and.arrow.up")
-                  .font(.headline)
+                SymbolLabel(key: "sftp.dropUpload", symbol: "arrow.up.doc.fill")
+                  .font(.headline).foregroundStyle(palette.accentForeground)
                 Text(verbatim: "\(target.username)@\(target.host):\(target.port)")
                   .font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
-                Text(verbatim: destination.path).font(.caption.monospaced()).lineLimit(2)
+                Text(verbatim: destination.path).font(.caption.monospaced().weight(.semibold))
+                  .lineLimit(2)
                   .truncationMode(.middle)
                 Copy("sftp.drop.filesOnly").font(.caption).foregroundStyle(.secondary)
               }
               .padding(14)
               .background(
-                .regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                palette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous)
               )
               .overlay {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -684,7 +719,7 @@ private struct RemoteFileBrowser: View {
             .allowsHitTesting(false)
         }
       }
-      .animation(.easeOut(duration: 0.14), value: isDropTargeted)
+      .animation(WorkspaceMotion.selection, value: isDropTargeted)
   }
 
   var body: some View {
@@ -970,8 +1005,7 @@ private struct RemoteFileBrowser: View {
               .contextMenu {
                 Button(preferences.text("sftp.copyPath")) {
                   #if os(macOS)
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(path, forType: .string)
+                    copyRemoteText(path)
                   #else
                     UIPasteboard.general.string = path
                   #endif
@@ -1235,15 +1269,21 @@ private struct RemoteFileBrowser: View {
 
       func body(content: Content) -> some View {
         content
-          .background(
-            selected
-              ? (focused ? palette.accent.opacity(0.18) : palette.selection)
-              : (hovered ? palette.hover : Color.clear)
-          )
+          .background {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+              .fill(
+                selected
+                  ? (focused ? palette.accentForeground.opacity(0.16) : palette.selection)
+                  : (hovered ? palette.hover : Color.clear)
+              )
+              .padding(.horizontal, 4).padding(.vertical, 0.5)
+              .animation(WorkspaceMotion.hover, value: hovered)
+          }
           .overlay(alignment: .leading) {
             if selected {
               Capsule().fill(palette.accentForeground)
-                .frame(width: 3).padding(.vertical, 3).allowsHitTesting(false)
+                .frame(width: 2.5).padding(.vertical, 4).padding(.leading, 5)
+                .allowsHitTesting(false)
             }
           }
           .onHover { hovered = $0 }
@@ -1315,7 +1355,7 @@ private struct RemoteFileBrowser: View {
             .padding(.vertical, 2)
           }
           .disabled(model.isLoading)
-          .focusable()
+          .focusable(true, interactions: .edit)
           .focused($field, equals: .list)
           .focusEffectDisabled()
           .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
@@ -1323,12 +1363,13 @@ private struct RemoteFileBrowser: View {
               press.key == .upArrow ? -1 : 1, in: listing,
               extending: press.modifiers.contains(.shift))
           }
-          .onKeyPress(keys: ["a"], phases: .down) { press in
-            guard field == .list, press.modifiers == .command, !model.isLoading else {
-              return .ignored
-            }
+          // AppKit routes ⌘A through Edit > Select All before ordinary key
+          // events. Scope the command to the focused list and its visible rows.
+          .onCommand(#selector(NSResponder.selectAll(_:))) {
+            guard !model.isLoading, model.isConnected,
+              workspace.selectedSession?.files === model
+            else { return }
             model.selectAll(visibleEntries)
-            return .handled
           }
           .onKeyPress(keys: ["c"], phases: .down) { press in
             guard field == .list, press.modifiers == [.command, .option],
@@ -1420,24 +1461,45 @@ private struct RemoteFileBrowser: View {
     }
 
     private func selectionBar(_ entries: [RemoteFileEntry], downloadable: Bool) -> some View {
-      HStack(spacing: 8) {
+      let palette = WorkspacePalette(scheme: scheme)
+      return HStack(spacing: 6) {
+        Image(systemName: "checkmark.circle.fill")
+          .foregroundStyle(palette.accentForeground).accessibilityHidden(true)
         Copy("sftp.batch.selected")
         Text(entries.count, format: .number)
+          .contentTransition(.numericText(value: Double(entries.count)))
+          .animation(WorkspaceMotion.number, value: entries.count)
+          .accessibilityIdentifier("sftp.selectionCount")
         Text(verbatim: selectionSize(entries))
           .foregroundStyle(.secondary)
         if !downloadable {
           Copy("sftp.batch.filesOnly").foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer(minLength: 4)
-        IconButton(key: "sftp.batch.copyPaths", symbol: "doc.on.doc") { copyPaths(entries) }
+        if downloadable {
+          IconButton(key: "sftp.batch.download", symbol: "square.and.arrow.down") {
+            downloadSelection(entries)
+          }
+          .accessibilityIdentifier("sftp.downloadSelection")
+        }
+        IconButton(
+          key: "sftp.batch.copyPaths", symbol: copyReceipt == nil ? "doc.on.doc" : "checkmark"
+        ) { copyPaths(entries) }
+        .foregroundStyle(copyReceipt == nil ? Color.primary : palette.success)
+        .animation(WorkspaceMotion.selection, value: copyReceipt != nil)
+        .accessibilityValue(copyReceipt == nil ? "" : preferences.text("action.copied"))
         IconButton(key: "sftp.batch.delete", symbol: "trash") {
           deletionBatch = model.makeBatch(entries)
         }
+        .foregroundStyle(palette.critical)
         IconButton(key: "sftp.batch.clear", symbol: "xmark") { model.selectedName = nil }
+          .accessibilityIdentifier("sftp.clearSelection")
       }
+      .lineLimit(1)
       .font(.callout.monospacedDigit())
       .buttonStyle(SidebarButtonStyle())
-      .padding(.horizontal, 12)
+      .padding(.horizontal, 10).padding(.vertical, 2)
+      .background(palette.accentForeground.opacity(0.07))
     }
 
     private func selectionSize(_ entries: [RemoteFileEntry]) -> String {
@@ -1505,14 +1567,19 @@ private struct RemoteFileBrowser: View {
         .textSelection(.enabled)
         Divider()
         HStack {
-          Button(preferences.text("sftp.copyName")) { copyRemoteText(entry.name) }
-          Button(preferences.text("sftp.copyFullPath")) { copyRemoteText(details.path) }
+          Button(preferences.text("sftp.copyName")) {
+            detailsCopyReceipt = copyToPasteboard(entry.name)
+          }
+          Button(preferences.text("sftp.copyFullPath")) {
+            detailsCopyReceipt = copyToPasteboard(details.path)
+          }
           Spacer()
           Button(preferences.text("action.done")) { fileDetails = nil }
             .keyboardShortcut(.defaultAction)
         }
       }
       .padding(20).frame(width: 480, height: 410)
+      .successFeedback($detailsCopyReceipt)
       .workspaceSheetStyle()
     }
 
@@ -1525,8 +1592,7 @@ private struct RemoteFileBrowser: View {
     }
 
     private func copyRemoteText(_ value: String) {
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(value, forType: .string)
+      copyReceipt = copyToPasteboard(value)
     }
 
     private func sortHeaderButton(_ key: RemoteFileSortKey, titleKey: String, alignment: Alignment)
@@ -1758,24 +1824,35 @@ private struct RemoteFileBrowser: View {
       }
       .contextMenu {
         #if os(macOS)
-          Button(preferences.text("sftp.batch.selectAll")) {
-            guard let listing else { return }
-            model.selectAll(listing.rows)
-            field = .list
-          }
-          Divider()
           if let listing,
             model.selectedNames.count > 1 && model.selectedNames.contains(entry.remoteNameID)
           {
             let selected = listing.selection(model.selectedNames)
-            Button(preferences.text("sftp.batch.download")) { downloadSelection(selected) }
-              .disabled(selected.contains { $0.kind != .regular && $0.kind != .symlink })
-            Button(preferences.text("sftp.batch.copyPaths")) { copyPaths(selected) }
+            Button {
+              downloadSelection(selected)
+            } label: {
+              SymbolLabel(key: "sftp.batch.download", symbol: "square.and.arrow.down")
+            }
+            .disabled(selected.contains { $0.kind != .regular && $0.kind != .symlink })
+            Button {
+              copyPaths(selected)
+            } label: {
+              SymbolLabel(key: "sftp.batch.copyPaths", symbol: "doc.on.doc")
+            }
+            Divider()
             Button(preferences.text("sftp.batch.delete"), role: .destructive) {
               deletionBatch = model.makeBatch(selected)
             }
           } else {
             itemActions(entry, directory: directory)
+          }
+          Divider()
+          Button {
+            guard let listing else { return }
+            model.selectAll(listing.rows)
+            field = .list
+          } label: {
+            SymbolLabel(key: "sftp.batch.selectAll", symbol: "checklist")
           }
         #else
           itemActions(entry, directory: directory)
@@ -1812,8 +1889,16 @@ private struct RemoteFileBrowser: View {
         Button(preferences.text("sftp.info")) {
           fileDetails = FileDetails(entry: entry, path: fullPath)
         }
-        Button(preferences.text("sftp.copyName")) { copyRemoteText(entry.name) }
-        Button(preferences.text("sftp.copyFullPath")) { copyRemoteText(fullPath) }
+        Button {
+          copyRemoteText(entry.name)
+        } label: {
+          SymbolLabel(key: "sftp.copyName", symbol: "doc.on.doc")
+        }
+        Button {
+          copyRemoteText(fullPath)
+        } label: {
+          SymbolLabel(key: "sftp.copyFullPath", symbol: "link")
+        }
         Divider()
         if workspace.selectedSession?.files === model,
           workspace.selectedSession?.canSendInput == true,
@@ -1857,6 +1942,7 @@ private struct RemoteFileBrowser: View {
       nameEditorRequest = NameEditorRequest(entry: entry, context: context)
     }
     .disabled(model.uploadDestination == nil)
+    Divider()
     Button(preferences.text("action.delete"), role: .destructive) {
       guard let context = actionContext(in: directory) else { return }
       deletingEntry = EntryRequest(entry: entry, context: context)

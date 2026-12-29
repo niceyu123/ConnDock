@@ -2,6 +2,36 @@ import SwiftUI
 
 #if os(macOS)
   import SwiftData
+  import UniformTypeIdentifiers
+
+  private struct SavedHostDrag: Codable, Transferable {
+    let id: UUID
+
+    static var transferRepresentation: some TransferRepresentation {
+      CodableRepresentation(
+        contentType: UTType(exportedAs: "com.ruohai.conndock.saved-host", conformingTo: .data)
+      )
+      .visibility(.ownProcess)
+    }
+  }
+
+  private struct HostDropHighlight: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let targeted: Bool
+
+    func body(content: Content) -> some View {
+      let palette = WorkspacePalette(scheme: scheme)
+      let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+      content
+        .background(targeted ? palette.selection : .clear, in: shape)
+        .overlay {
+          shape.strokeBorder(targeted ? palette.accentForeground : .clear, lineWidth: 1.5)
+            .allowsHitTesting(false)
+        }
+        .animation(WorkspaceMotion.hover, value: targeted)
+        .contentShape(Rectangle())
+    }
+  }
 #endif
 
 struct SavedHostList: View {
@@ -183,16 +213,10 @@ struct SavedHostList: View {
                   .foregroundStyle(.secondary)
                   .opacity(ungrouped.isEmpty && !dropTargetedUngrouped ? 0.58 : 1)
                   .padding(.horizontal, 6).frame(height: 26)
-                  .overlay {
-                    if dropTargetedUngrouped {
-                      RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(WorkspacePalette(scheme: scheme).accent, lineWidth: 1.5)
-                        .allowsHitTesting(false)
-                    }
-                  }
-                  .contentShape(Rectangle())
-                  .dropDestination(for: String.self) { items, _ in
-                    moveHosts(items.compactMap { UUID(uuidString: $0) }, toGroup: nil)
+                  .modifier(HostDropHighlight(targeted: dropTargetedUngrouped))
+                  .accessibilityIdentifier("sidebarUngrouped")
+                  .dropDestination(for: SavedHostDrag.self) { items, _ in
+                    moveHosts(items.map(\.id), toGroup: nil)
                   } isTargeted: { targeted in
                     dropTargetedUngrouped = targeted
                   }
@@ -200,16 +224,19 @@ struct SavedHostList: View {
                 ForEach(filtered ? rows : ungrouped) { host in
                   treeHost(
                     host, connected: connectedIDs.contains(host.id), indented: false,
-                    groupName: filtered ? host.groupID.flatMap { groupNames[$0] } : nil)
+                    groupName: filtered ? host.groupID.flatMap { groupNames[$0] } : nil
+                  )
+                  .transition(.opacity)
                 }
               }
+              .animation(WorkspaceMotion.disclosure, value: workspace.collapsedGroupIDs)
+              .animation(WorkspaceMotion.disclosure, value: workspace.favoritesExpanded)
+              .animation(WorkspaceMotion.hover, value: filtered ? rows.count : nil)
             }
 
             if rows.isEmpty {
               VStack(spacing: 6) {
-                Image(systemName: searching ? "magnifyingglass" : "server.rack")
-                  .font(.system(size: 16))
-                  .accessibilityHidden(true)
+                EmptyStateSymbol(symbol: filtered ? "magnifyingglass" : "server.rack", size: 18)
                 Copy(filtered ? "hosts.noResults" : "hosts.emptyList")
                   .font(.caption)
                   .accessibilityIdentifier("sidebarEmptyState")
@@ -222,11 +249,13 @@ struct SavedHostList: View {
                 )
               )
               .allowsHitTesting(false)
+              .transition(.opacity)
             }
           }
           .padding(.horizontal, 8)
           .padding(.bottom, 8)
           .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
+          .animation(WorkspaceMotion.hover, value: rows.isEmpty)
           .background {
             Rectangle()
               .fill(.clear)
@@ -246,6 +275,8 @@ struct SavedHostList: View {
             HStack(spacing: 4) {
               Copy(workspace.hostFilter.key).lineLimit(1)
               Text(rows.count, format: .number).monospacedDigit()
+                .contentTransition(.numericText(value: Double(rows.count)))
+                .animation(WorkspaceMotion.number, value: rows.count)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -262,6 +293,8 @@ struct SavedHostList: View {
               workspace.hostEnvironmentFilter = nil
             }
             .buttonStyle(.link)
+            .fixedSize()
+            .accessibilityIdentifier("sidebarResetFilter")
           }
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -287,14 +320,9 @@ struct SavedHostList: View {
         }
       }
       .accessibilityIdentifier("sidebarGroup.\(group.id.uuidString)")
-      .overlay {
-        if dropTargetedGroupID == group.id {
-          RoundedRectangle(cornerRadius: 6)
-            .strokeBorder(WorkspacePalette(scheme: scheme).accent, lineWidth: 1.5)
-        }
-      }
-      .dropDestination(for: String.self) { items, _ in
-        moveHosts(items.compactMap { UUID(uuidString: $0) }, toGroup: group.id)
+      .modifier(HostDropHighlight(targeted: dropTargetedGroupID == group.id))
+      .dropDestination(for: SavedHostDrag.self) { items, _ in
+        moveHosts(items.map(\.id), toGroup: group.id)
       } isTargeted: { targeted in
         if targeted {
           dropTargetedGroupID = group.id
@@ -327,9 +355,10 @@ struct SavedHostList: View {
     ) -> some View {
       return Button(action: action) {
         HStack(spacing: 6) {
-          Image(systemName: expanded ? "chevron.down" : "chevron.right")
+          Image(systemName: "chevron.right")
             .font(.system(size: 9, weight: .semibold))
             .frame(width: 10)
+            .rotationEffect(.degrees(expanded ? 90 : 0))
             .foregroundStyle(.secondary)
             .accessibilityHidden(true)
           Image(systemName: symbol)
@@ -377,7 +406,7 @@ struct SavedHostList: View {
         Task { await workspace.connectSavedHost(host.id, newTab: openNewTab) }
       }
       .padding(.leading, indented ? 14 : 0)
-      .draggable(host.id.uuidString)
+      .draggable(SavedHostDrag(id: host.id))
     }
 
     private func moveHosts(_ ids: [UUID], toGroup groupID: UUID?) -> Bool {
@@ -385,7 +414,9 @@ struct SavedHostList: View {
       for hostID in ids {
         do {
           guard let library = workspace.library else { throw HostLibraryError.unavailable }
-          try library.moveHost(hostID, toGroup: groupID)
+          try withAnimation(WorkspaceMotion.reorder) {
+            try library.moveHost(hostID, toGroup: groupID)
+          }
           moved = true
         } catch {
           workspace.operationErrorKey =
@@ -443,7 +474,7 @@ struct SavedHostList: View {
     let endpoint = "\(host.username)@\(host.hostname):\(host.port)"
     #if os(macOS)
       let showEndpoint =
-        !preferences.compactHostRows
+        !preferences.compactHostRows || !workspace.search.isEmpty
         || workspace.library?.duplicateTitles.contains(host.title.lowercased()) == true
     #else
       let showEndpoint = true
@@ -460,7 +491,7 @@ struct SavedHostList: View {
             .font(.system(size: 13))
             .foregroundStyle(
               isConnected
-                ? Color.green
+                ? WorkspacePalette(scheme: scheme).success
                 : (workspace.selectedHostID == host.id
                   ? Color.primary : .secondary))
           #endif
@@ -543,13 +574,14 @@ struct SavedHostList: View {
         if workspace.openingHostID == host.id {
           ProgressView().controlSize(.small)
         } else if isConnected {
-          Circle().fill(Color.green).frame(width: 6, height: 6)
+          Circle().fill(WorkspacePalette(scheme: scheme).success).frame(width: 6, height: 6)
             .accessibilityLabel(preferences.text("ssh.state.connected"))
         }
         if host.favorite {
           Image(systemName: "star.fill")
             #if os(macOS)
               .font(.system(size: 11))
+              .transition(.scale(scale: 0.75).combined(with: .opacity))
             #else
               .font(.caption)
             #endif
@@ -559,6 +591,8 @@ struct SavedHostList: View {
       }
       .foregroundStyle(.primary)
       #if os(macOS)
+        .animation(WorkspaceMotion.selection, value: host.favorite)
+        .animation(WorkspaceMotion.selection, value: isConnected)
         .padding(.horizontal, 7)
         .padding(.vertical, preferences.compactHostRows ? 1 : 4)
         .frame(minHeight: 32)
@@ -566,6 +600,9 @@ struct SavedHostList: View {
           if workspace.library?.connectionOptions(for: host.id).environmentBadge == .production {
             Capsule().fill(HostEnvironmentBadge.production.tintColor(in: scheme))
             .frame(width: 2.5).padding(.vertical, 4).allowsHitTesting(false)
+          } else if workspace.selectedHostID == host.id {
+            Capsule().fill(WorkspacePalette(scheme: scheme).accentForeground)
+            .frame(width: 2.5).padding(.vertical, 6).allowsHitTesting(false)
           }
         }
       #else
@@ -666,7 +703,7 @@ struct SavedHostList: View {
       row()
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .trailing) {
-          if hovered && !connecting {
+          if hovered && !connecting && !disabled {
             HStack(spacing: 0) {
               LinearGradient(
                 colors: [backdrop.opacity(0), backdrop],
@@ -684,7 +721,7 @@ struct SavedHostList: View {
                     palette.primaryButton, in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                   )
               }
-              .buttonStyle(.plain)
+              .buttonStyle(SidebarButtonStyle())
               .disabled(disabled)
               .accessibilityLabel(
                 preferences.text(connected ? "hosts.openNewTab" : "action.connect")
@@ -695,12 +732,12 @@ struct SavedHostList: View {
               .background(backdrop)
             }
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .transition(.opacity)
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 4)))
           }
         }
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+        .animation(reduceMotion ? nil : WorkspaceMotion.hover, value: hovered)
     }
   }
 #endif

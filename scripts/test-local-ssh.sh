@@ -6,7 +6,14 @@ MODE="${1:-}"
 case "$MODE" in ''|--apple|--apple-only|--connections) ;; *) echo 'Usage: test-local-ssh.sh [--apple|--apple-only|--connections]' >&2; exit 2 ;; esac
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 mkdir -p "$ROOT/build"
-TEST_DIR="$(mktemp -d "$ROOT/build/ssh-test.XXXXXX")"
+# The UI runner reads the two SFTP copies for a byte-for-byte comparison.
+# Keep that fixture outside Documents even when the checkout lives there.
+TEST_PARENT="$ROOT/build"
+if [[ "$MODE" == --apple-only && "${CONNDOCK_TEST_PHASE:-}" == phase3 \
+    && "${CONNDOCK_TEST_METHOD:-}" == testRealSSHConnectionFormAndScreenshots ]]; then
+    TEST_PARENT="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+fi
+TEST_DIR="$(mktemp -d "$TEST_PARENT/ssh-test.XXXXXX")"
 chmod 700 "$TEST_DIR"
 SERVER_PID=''
 CONNDOCK_AGENT_PID=''

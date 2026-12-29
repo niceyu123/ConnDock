@@ -72,6 +72,7 @@
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField(preferences.text("terminal.tab.search"), text: $query)
               .textFieldStyle(.plain).focused($focused)
+              .accessibilityIdentifier("terminalTabSearch")
               .onSubmit {
                 if let highlighted, ids.contains(highlighted) { activate(highlighted) }
               }
@@ -91,7 +92,10 @@
           }
           .modifier(WorkspaceSearchField(focused: focused))
           if rows.isEmpty {
-            Copy("terminal.tab.noResults").foregroundStyle(.secondary).frame(height: 64)
+            FilterEmptyState(message: "terminal.tab.noResults") {
+              query = ""
+              focused = true
+            }.frame(height: 64)
           } else {
             ScrollViewReader { reader in
               ScrollView {

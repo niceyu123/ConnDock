@@ -1,13 +1,94 @@
 import SwiftUI
 
+#if os(macOS)
+  import AppKit
+  import UniformTypeIdentifiers
+
+  enum TabStripLayout {
+    /// Keep the add button next to the tabs. Once the minimum is reached
+    /// the strip scrolls instead of squeezing the title and close control.
+    static func itemWidth(viewport: CGFloat, count: Int) -> CGFloat? {
+      guard count >= 4, viewport > 0 else { return nil }
+      let available = viewport - 16 - 29 - CGFloat(count) * 3
+      return min(164, max(104, (available / CGFloat(count)).rounded(.down)))
+    }
+  }
+
+  /// Use the original midpoints for the entire drag. Measuring the moving
+  /// neighbors would repeatedly swap them back and forth under a still cursor.
+  struct TabDragLayout {
+    let source: UUID
+    let frames: [UUID: CGRect]
+
+    func destination(at x: CGFloat, in tabs: [WorkspaceTab]) -> UUID? {
+      guard let origin = frames[source], tabs.contains(where: { $0.id == source }) else {
+        return nil
+      }
+      if x > origin.midX {
+        return tabs.last { tab in
+          guard let mid = frames[tab.id]?.midX else { return false }
+          return mid > origin.midX && mid <= x
+        }?.id
+      }
+      return tabs.first { tab in
+        guard let mid = frames[tab.id]?.midX else { return false }
+        return mid < origin.midX && mid >= x
+      }?.id
+    }
+  }
+
+  private struct TabDropDelegate: DropDelegate {
+    static let type = UTType(exportedAs: "com.ruohai.conndock.terminal-tab", conformingTo: .data)
+    let workspace: WorkspaceState
+    @Binding var drag: TabDragLayout?
+    @Binding var target: UUID?
+
+    func validateDrop(info: DropInfo) -> Bool {
+      guard let drag else { return false }
+      return workspace.tabs.contains { $0.id == drag.source }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+      let destination = drag?.destination(at: info.location.x, in: workspace.tabs)
+      if target != destination { target = destination }
+      return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+      target = nil
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+      defer {
+        target = nil
+        drag = nil
+      }
+      guard let drag, let destination = drag.destination(at: info.location.x, in: workspace.tabs)
+      else { return false }
+      return workspace.moveTab(drag.source, to: destination)
+    }
+  }
+#endif
+
 struct TerminalTabBar: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
   @Environment(\.colorScheme) private var scheme
   @Environment(\.horizontalSizeClass) private var sizeClass
+  @Namespace private var selectionIndicator
   var toolbarCompact = false
   #if os(macOS)
     @State private var showsTabList = false
+    @State private var viewport: CGFloat = 0
+    private struct Clipping: Equatable {
+      var left = false
+      var right = false
+    }
+    @State private var clipping = Clipping()
+    @Namespace private var stripSpace
+    @State private var frames: [UUID: CGRect] = [:]
+    @State private var suppressesWindowDrag = false
+    @State private var drag: TabDragLayout?
     @State private var dropTarget: UUID?
     @State private var renameTarget: RenameTarget?
     @State private var proposedTitle = ""
@@ -19,13 +100,25 @@ struct TerminalTabBar: View {
   #endif
 
   var body: some View {
+    #if os(macOS)
+      let preview = drag.flatMap { drag in
+        dropTarget.flatMap { workspace.tabOrder(moving: drag.source, to: $0) }
+      }
+      let tabs = preview ?? workspace.tabs
+      let itemWidth = TabStripLayout.itemWidth(viewport: viewport, count: tabs.count)
+    #else
+      let tabs = workspace.tabs
+      let itemWidth: CGFloat? = nil
+    #endif
     HStack(spacing: 0) {
       ScrollViewReader { scroll in
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 3) {
-            ForEach(workspace.tabs) { tab in
+            ForEach(tabs) { tab in
               TerminalTabItem(
                 tab: tab,
+                itemWidth: tab.isWelcome ? nil : itemWidth,
+                selectionIndicator: selectionIndicator,
                 toolbarCompact: toolbarCompact,
                 rename: {
                   #if os(macOS)
@@ -63,46 +156,93 @@ struct TerminalTabBar: View {
               )
               .id(tab.id)
               #if os(macOS)
-                .overlay(alignment: .leading) {
-                  if dropTarget == tab.id {
-                    Capsule()
-                    .fill(WorkspacePalette(scheme: scheme).accentForeground)
-                    .frame(width: 2.5, height: 20)
-                    .offset(x: -2.5)
+                .opacity(preview != nil && drag?.source == tab.id ? 0.18 : 1)
+                .overlay {
+                  if preview != nil && drag?.source == tab.id {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(WorkspacePalette(scheme: scheme).accentForeground, lineWidth: 1.5)
                     .allowsHitTesting(false)
                   }
                 }
-                .draggable("conndock.tab.\(tab.id.uuidString)")
-                .dropDestination(for: String.self) { values, _ in
-                  guard let value = values.first,
-                    let source = workspace.tabs.first(where: {
-                      value == "conndock.tab.\($0.id.uuidString)"
-                    }), source.id != tab.id
-                  else { return false }
-                  return workspace.moveTab(source.id, to: tab.id)
-                } isTargeted: { active in
-                  if active {
-                    dropTarget = tab.id
-                  } else if dropTarget == tab.id {
-                    dropTarget = nil
-                  }
+                .onGeometryChange(for: CGRect.self) { [selectionIndicator] proxy in
+                  proxy.frame(in: .named(selectionIndicator))
+                } action: {
+                  frames[tab.id] = $0
                 }
+                .contentShape(Rectangle())
+                .onDrag {
+                  drag = TabDragLayout(source: tab.id, frames: frames)
+                  dropTarget = nil
+                  let provider = NSItemProvider()
+                  // Only the local delegate needs the drag marker. Keep session data private.
+                  provider.registerDataRepresentation(
+                    forTypeIdentifier: TabDropDelegate.type.identifier, visibility: .ownProcess
+                  ) { completion in
+                    completion(Data(), nil)
+                    return nil
+                  }
+                  return provider
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
               #endif
             }
 
             newTabButton.padding(.leading, 3).id("newTerminalTab")
           }
+          #if os(macOS)
+            .coordinateSpace(name: selectionIndicator)
+            // Keep titlebar dragging on the empty background. AppKit can
+            // otherwise drag the window and a tab during the same gesture.
+            .onHover { setTabHover($0) }
+            .onDisappear { setTabHover(false) }
+            .contentShape(Rectangle())
+            .onDrop(
+              of: [TabDropDelegate.type],
+              delegate: TabDropDelegate(workspace: workspace, drag: $drag, target: $dropTarget)
+            )
+            .animation(WorkspaceMotion.reorder, value: tabs.map(\.id))
+            .animation(WorkspaceMotion.selection, value: workspace.selection)
+            .animation(WorkspaceMotion.hover, value: preview != nil)
+            .onChange(of: workspace.tabs.map(\.id)) { _, ids in
+              let liveIDs = Set(ids)
+              frames = frames.filter { liveIDs.contains($0.key) }
+              drag = nil
+              dropTarget = nil
+            }
+          #endif
           .padding(.horizontal, 8)
           .padding(.vertical, 5)
+          #if os(macOS)
+            .onGeometryChange(for: Clipping.self) { [stripSpace, viewport] proxy in
+              let bounds = proxy.frame(in: .named(stripSpace))
+              return Clipping(
+                left: bounds.minX < -1, right: viewport > 0 && bounds.maxX > viewport + 1)
+            } action: { edges in
+              clipping = edges
+            }
+          #endif
         }
         #if os(macOS)
+          .coordinateSpace(name: stripSpace)
+          .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+          } action: { width in
+            viewport = width
+          }
+          .onChange(of: viewport) { old, width in
+            if width < old { scroll.scrollTo(workspace.selection) }
+          }
           .mask {
             HStack(spacing: 0) {
-              LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-              .frame(width: 8)
+              if clipping.left {
+                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 18)
+              }
               Rectangle().fill(.black)
-              LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-              .frame(width: 12)
+              if clipping.right {
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 18)
+              }
             }
           }
         #endif
@@ -144,6 +284,17 @@ struct TerminalTabBar: View {
   }
 
   #if os(macOS)
+    private func setTabHover(_ hovering: Bool) {
+      guard let window = workspace.workspaceWindow else { return }
+      if hovering && window.isMovable {
+        suppressesWindowDrag = true
+        window.isMovable = false
+      } else if !hovering && suppressesWindowDrag {
+        suppressesWindowDrag = false
+        window.isMovable = true
+      }
+    }
+
     private func beginRename(_ tab: WorkspaceTab) {
       guard let session = workspace.session(for: tab.id) else { return }
       proposedTitle = tab.title ?? session.target.title
@@ -151,7 +302,8 @@ struct TerminalTabBar: View {
     }
 
     private var tabSwitcher: some View {
-      Button {
+      let overflow = clipping.left || clipping.right
+      return Button {
         guard workspace.acceptsWorkspaceCommands else { return }
         showsTabList.toggle()
       } label: {
@@ -160,9 +312,9 @@ struct TerminalTabBar: View {
           Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
         }
         .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(overflow ? WorkspacePalette(scheme: scheme).accentForeground : .secondary)
         .padding(.horizontal, 7).frame(height: 26)
-        .modifier(SidebarHighlight())
+        .modifier(SidebarHighlight(selected: overflow))
       }
       .buttonStyle(.plain).fixedSize()
       .keyboardShortcut("t", modifiers: [.command, .shift])
@@ -173,8 +325,11 @@ struct TerminalTabBar: View {
         }
       }
       .accessibilityLabel(preferences.text("terminal.tab.list"))
+      .accessibilityValue(
+        preferences.text(overflow ? "terminal.tab.overflow" : "terminal.tab.list")
+      )
       .accessibilityIdentifier("terminalTabList")
-      .help(preferences.text("terminal.tab.list"))
+      .help(preferences.text(overflow ? "terminal.tab.overflow" : "terminal.tab.list"))
     }
   #endif
 
@@ -213,6 +368,8 @@ private struct TerminalTabItem<ContextContent: View>: View {
   @Environment(WorkspaceState.self) private var workspace
   @Environment(\.colorScheme) private var scheme
   let tab: WorkspaceTab
+  let itemWidth: CGFloat?
+  let selectionIndicator: Namespace.ID
   let toolbarCompact: Bool
   let rename: () -> Void
   @ViewBuilder let contextActions: () -> ContextContent
@@ -237,9 +394,13 @@ private struct TerminalTabItem<ContextContent: View>: View {
         HStack(spacing: 6) {
           if tab.isPinned {
             Image(systemName: "pin.fill").font(.system(size: 10))
+              .fixedSize()
               .accessibilityLabel(preferences.text("terminal.tab.pinned"))
           }
-          if session?.hasUnreadOutput == true {
+          if let session, session.isActive && !session.isConnected {
+            ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+              .accessibilityLabel(preferences.text(session.statusKey))
+          } else if session?.hasUnreadOutput == true {
             Image(systemName: "waveform")
               .font(.system(size: 12, weight: .semibold))
               .foregroundStyle(palette.accentForeground)
@@ -247,6 +408,7 @@ private struct TerminalTabItem<ContextContent: View>: View {
               .help(preferences.text("terminal.tab.unread"))
           } else {
             Circle().fill(dotColor).frame(width: 6, height: 6)
+              .animation(WorkspaceMotion.selection, value: dotColor)
           }
           if let title = tab.title {
             Text(verbatim: title)
@@ -261,9 +423,12 @@ private struct TerminalTabItem<ContextContent: View>: View {
           }
         }
         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+        .lineLimit(1)
+        .frame(maxWidth: itemWidth == nil ? nil : .infinity, alignment: .leading)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .accessibilityIdentifier("terminalTab.\(tab.ordinal)")
       .accessibilityAddTraits(isSelected ? .isSelected : [])
       #if os(macOS)
         .simultaneousGesture(TapGesture(count: 2).onEnded { rename() })
@@ -279,6 +444,7 @@ private struct TerminalTabItem<ContextContent: View>: View {
           workspace.requestSessionEnd(tab.id)
         }
         .font(.system(size: 9, weight: .semibold))
+        .fixedSize()
         #if os(macOS)
           .buttonStyle(SidebarButtonStyle())
         #else
@@ -288,6 +454,7 @@ private struct TerminalTabItem<ContextContent: View>: View {
         #if os(macOS)
           .opacity(isSelected || hovered ? 0.9 : 0)
           .allowsHitTesting(isSelected || hovered)
+          .animation(WorkspaceMotion.hover, value: hovered)
         #else
           .opacity(isSelected || hovered ? 0.9 : 0.45)
         #endif
@@ -295,21 +462,23 @@ private struct TerminalTabItem<ContextContent: View>: View {
     }
     .padding(.leading, 10)
     .padding(.trailing, (!tab.isWelcome || workspace.tabs.count > 1) ? 6 : 10)
-    .frame(minWidth: tab.isWelcome ? nil : 104, minHeight: 28, maxHeight: 28)
+    .frame(
+      minWidth: tab.isWelcome ? nil : (itemWidth ?? 104), maxWidth: itemWidth, minHeight: 28,
+      maxHeight: 28
+    )
     .background {
-      if isSelected {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .fill(palette.activeTab)
-      } else if hovered {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .fill(palette.hover)
-      }
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill(isSelected ? palette.activeTab : hovered ? palette.hover : Color.clear)
+        .animation(WorkspaceMotion.hover, value: hovered)
     }
     .overlay(alignment: .top) {
       if isSelected {
         Capsule()
           .fill(envBadge?.tintColor(in: scheme) ?? palette.accentForeground)
           .frame(height: 2)
+          #if os(macOS)
+            .matchedGeometryEffect(id: "activeTab", in: selectionIndicator)
+          #endif
           .padding(.horizontal, 8)
       }
     }

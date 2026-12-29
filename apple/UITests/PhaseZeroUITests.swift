@@ -52,7 +52,7 @@ final class PhaseZeroUITests: XCTestCase {
       // AX screen coordinates start at the top; AppKit screen coordinates at the bottom.
       let targetY = screen.frame.maxY - visible.maxY + max(0, (visible.height - frame.height) / 2)
       guard abs(frame.minX - targetX) > 2 || abs(frame.minY - targetY) > 2 else { return }
-      let title = window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.01))
+      let title = window.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.01))
       title.click(
         forDuration: 0.1,
         thenDragTo: title.withOffset(CGVector(dx: targetX - frame.minX, dy: targetY - frame.minY)))
@@ -440,7 +440,10 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(groupName.waitForExistence(timeout: 5))
       press(groupName)
       groupName.typeKey("a", modifierFlags: .command)
+      groupName.typeKey(.delete, modifierFlags: [])
+      XCTAssertEqual(groupName.value as? String, "")
       groupName.typeText("Renamed Group")
+      XCTAssertEqual(groupName.value as? String, "Renamed Group")
       press(app.buttons["groupSave"])
 
       let renamed = app.buttons["Renamed Group"]
@@ -721,6 +724,22 @@ final class PhaseZeroUITests: XCTestCase {
       else { throw SSHUIError.invalidConfiguration }
       launch(reset: true, placeOnPrimaryDisplay: false)
       openSettings(chinese: true)
+      if phase == "phase3" {
+        guard let directory = configuration.exportDirectoryPath else {
+          throw SSHUIError.invalidConfiguration
+        }
+        // Toolbar downloads use the saved destination. Keep them inside this fixture.
+        press(app.buttons["settings.chooseDownloadFolder"])
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        app.typeText(directory)
+        app.typeKey(.return, modifierFlags: [])
+        let chooseFolder = app.buttons["OKButton"]
+        XCTAssertTrue(chooseFolder.waitForExistence(timeout: 5))
+        press(chooseFolder)
+        XCTAssertTrue(app.buttons["settings.resetDownloadFolder"].waitForExistence(timeout: 5))
+        let suffix = URL(fileURLWithPath: directory).pathComponents.suffix(2).joined(separator: "/")
+        XCTAssertTrue(visibleText(suffix).waitForExistence(timeout: 5))
+      }
       choose("appearancePicker", "浅色")
       closeSettings(chinese: true)
       openDesktopCreationItem()
@@ -799,6 +818,9 @@ final class PhaseZeroUITests: XCTestCase {
         configuration: configuration, scheme: "dark", marker: "ui-reconnected-ready",
         usingCommandBar: true)
       press(app.buttons["terminalDisconnect"])
+      let confirm = app.sheets.buttons["Disconnect"]
+      XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+      press(confirm)
       XCTAssertTrue(visibleText("Disconnected").waitForExistence(timeout: 10))
     }
 
@@ -848,11 +870,22 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(app.descendants(matching: .any)["sftp.entry.README.txt"].firstMatch.exists)
       XCTAssertFalse(link.exists)
       press(app.buttons["sftp.filterToggle"])
+      XCTAssertTrue(link.waitForExistence(timeout: 5))
+      let readme = app.descendants(matching: .any)["sftp.entry.README.txt"].firstMatch
+      press(readme)
+      // Single-click selection can settle after the double-click gesture.
+      // Wait for the actual list state before sending the next command.
+      waitForUI { readme.isSelected && !link.isSelected }
+      app.typeKey("a", modifierFlags: .command)
+      let clearSelection = app.buttons["sftp.clearSelection"]
+      waitForUI { clearSelection.exists && readme.isSelected && link.isSelected }
+      capture("phase3-sftp-multi-selection")
+      press(clearSelection)
+      XCTAssertTrue(clearSelection.waitForNonExistence(timeout: 3))
       press(app.buttons["layout.toggleRightPanel"])
       let startMonitor = app.buttons["monitor.start"]
-      if startMonitor.waitForExistence(timeout: 5) {
-        press(startMonitor)
-      }
+      XCTAssertTrue(startMonitor.waitForExistence(timeout: 5))
+      press(startMonitor)
       if configuration.expectLinux != false {
         XCTAssertTrue(
           app.descendants(matching: .any)["monitor.value.cpu"].firstMatch.waitForExistence(
@@ -901,21 +934,25 @@ final class PhaseZeroUITests: XCTestCase {
       capture("sftp-zh-light-drop-upload")
       press(uploaded)
       press(app.buttons["sftp.download"])
-      XCTAssertTrue(app.buttons["sftp.showTransfers"].exists)
+      XCTAssertTrue(app.buttons["sftp.showTransfers"].waitForExistence(timeout: 5))
       press(app.buttons["sftp.tab.transfers"])
-      let save = app.buttons["sftp.saveLocal"]
-      XCTAssertTrue(save.waitForExistence(timeout: 15))
-      press(save)
-      app.typeKey("g", modifierFlags: [.command, .shift])
-      app.typeText(exportDirectory)
-      app.typeKey(.return, modifierFlags: [])
-      let confirm = app.buttons["OKButton"]
-      XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-      press(confirm)
       let exported = URL(fileURLWithPath: exportDirectory).appendingPathComponent(nameOnServer)
       waitForUI { FileManager.default.fileExists(atPath: exported.path) }
+      XCTAssertTrue(app.buttons["sftp.revealInFinder"].waitForExistence(timeout: 5))
+      XCTAssertFalse(visibleText("待保存").exists)
       XCTAssertEqual(
         try Data(contentsOf: exported), try Data(contentsOf: URL(fileURLWithPath: sourcePath)))
+      capture("sftp-zh-light-transfers")
+      let reveal = app.buttons["sftp.revealInFinder"]
+      if reveal.frame.maxX - app.buttons["sftp.tab.files"].frame.minX >= 620 {
+        let completed = app.staticTexts.matching(identifier: "sftp.transfer.completed")
+          .allElementsBoundByIndex
+        XCTAssertEqual(completed.count, 3)
+        let rightEdge = try XCTUnwrap(completed.first).frame.maxX
+        for status in completed.dropFirst() {
+          XCTAssertEqual(status.frame.maxX, rightEdge, accuracy: 1)
+        }
+      }
       press(app.buttons["sftp.tab.files"])
       let folder = app.descendants(matching: .any)["sftp.entry.UI-目录验收"].firstMatch
       XCTAssertTrue(folder.waitForExistence(timeout: 5))
@@ -931,6 +968,21 @@ final class PhaseZeroUITests: XCTestCase {
     }
 
     private func dragFileFromFinder(_ url: URL) throws {
+      let workspace = app.windows["workspace"]
+      let originalX = workspace.frame.minX
+      let blank = CGVector(dx: 0.68, dy: 0.01)
+      if let screen = NSScreen.screens.first {
+        let title = workspace.coordinate(withNormalizedOffset: blank)
+        let left = screen.visibleFrame.minX + 12
+        title.click(
+          forDuration: 0.1, thenDragTo: title.withOffset(CGVector(dx: left - originalX, dy: 0)))
+      }
+      defer {
+        app.activate()
+        let title = workspace.coordinate(withNormalizedOffset: blank)
+        let dx = originalX - workspace.frame.minX
+        title.click(forDuration: 0.1, thenDragTo: title.withOffset(CGVector(dx: dx, dy: 0)))
+      }
       NSWorkspace.shared.activateFileViewerSelecting([url])
       let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
       finder.activate()
@@ -953,10 +1005,13 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(file.waitForExistence(timeout: 5))
       let target = app.descendants(matching: .any)["sftp.directoryList"].firstMatch
       XCTAssertTrue(target.exists)
+      let destination = target.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.8))
+      // A wide Finder sidebar can cover the SFTP list and intercept the drop.
+      guard target.frame.contains(destination.screenPoint),
+        !window.frame.contains(destination.screenPoint)
+      else { return XCTFail("Finder obscures the SFTP drop target") }
       file.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click(
-        forDuration: 0.2,
-        thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.7)))
-      app.activate()
+        forDuration: 0.2, thenDragTo: destination)
     }
 
     private func waitForUI(_ condition: @escaping () -> Bool) {
@@ -1066,8 +1121,126 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(search.waitForExistence(timeout: 5))
       app.typeText("fixture")
       XCTAssertEqual(search.value as? String, "fixture")
+      let reset = app.links["sidebarResetFilter"]
+      XCTAssertTrue(reset.waitForExistence(timeout: 3))
+      press(reset)
+      XCTAssertTrue(reset.waitForNonExistence(timeout: 3))
+      XCTAssertEqual(search.value as? String, "")
       app.typeKey("n", modifierFlags: .command)
       XCTAssertTrue(app.textFields["connectionHost"].waitForExistence(timeout: 5))
+    }
+
+    func testCrowdedTabStripCanRevealFirstTabFromPicker() {
+      launch(reset: true)
+      let window = app.windows["workspace"]
+      XCTAssertTrue(window.waitForExistence(timeout: 5))
+      let count = Int(window.frame.width / 104) + 1
+      press(app.buttons["newTerminalTab"])
+      for _ in 1..<count { app.typeKey("t", modifierFlags: .command) }
+      let last = app.buttons["terminalTab.\(count)"]
+      XCTAssertTrue(last.waitForExistence(timeout: 5))
+      XCTAssertTrue(last.isSelected)
+      let picker = app.buttons["terminalTabList"]
+      XCTAssertTrue(picker.isHittable)
+      capture("crowded-tabs")
+      press(picker)
+      let search = app.textFields["terminalTabSearch"]
+      XCTAssertTrue(search.waitForExistence(timeout: 5))
+      press(search)
+      // Exercise the empty state without switching the system input source
+      // while the transient popover owns keyboard focus.
+      search.typeText("no-match")
+      XCTAssertEqual(search.value as? String, "no-match")
+      XCTAssertEqual(app.state, .runningForeground)
+      search.typeKey(.escape, modifierFlags: [])
+      XCTAssertEqual(search.value as? String, "")
+      // The selection is the last tab. Down wraps to the offscreen first tab.
+      search.typeKey(.downArrow, modifierFlags: [])
+      search.typeKey(.return, modifierFlags: [])
+      XCTAssertTrue(search.waitForNonExistence(timeout: 3))
+      let first = app.buttons["terminalTab.0"]
+      waitForUI { first.isSelected && first.isHittable }
+    }
+
+    func testTabDragReordersBothWaysAndCancelsOutsideStrip() {
+      launch(reset: true, placeOnPrimaryDisplay: false)
+      let add = app.buttons["newTerminalTab"]
+      XCTAssertTrue(add.waitForExistence(timeout: 5))
+      press(add)
+      press(add)
+      let first = app.buttons["terminalTab.1"]
+      let second = app.buttons["terminalTab.2"]
+      XCTAssertTrue(second.waitForExistence(timeout: 5))
+      XCTAssertLessThan(first.frame.midX, second.frame.midX)
+      let center = CGVector(dx: 0.5, dy: 0.5)
+      let from = first.coordinate(withNormalizedOffset: center)
+      let to = second.coordinate(withNormalizedOffset: center)
+      let window = app.windows["workspace"]
+      let origin = window.frame.origin
+      from.click(forDuration: 0.2, thenDragTo: to.withOffset(CGVector(dx: 22, dy: 0)))
+      XCTAssertEqual(window.frame.origin, origin)
+      waitForUI { first.frame.midX > second.frame.midX }
+      XCTAssertTrue(second.isSelected)
+      first.coordinate(withNormalizedOffset: center).click(
+        forDuration: 0.2,
+        thenDragTo: second.coordinate(withNormalizedOffset: center)
+          .withOffset(CGVector(dx: -14, dy: 0)))
+      waitForUI { first.frame.midX < second.frame.midX }
+      first.coordinate(withNormalizedOffset: center).click(
+        forDuration: 0.2,
+        thenDragTo: second.coordinate(withNormalizedOffset: center)
+          .withOffset(CGVector(dx: 25, dy: 85)))
+      XCTAssertLessThan(first.frame.midX, second.frame.midX)
+      XCTAssertTrue(second.isSelected)
+      press(first)
+      XCTAssertTrue(first.isSelected)
+      XCTAssertEqual(window.frame.origin, origin)
+
+      // The empty part of the title bar must still move the window after a cancelled drag.
+      let blank = CGVector(dx: 0.70, dy: 0.01)
+      let title = window.coordinate(withNormalizedOffset: blank)
+      title.click(forDuration: 0.1, thenDragTo: title.withOffset(CGVector(dx: -36, dy: 0)))
+      let offset = origin.x - window.frame.minX
+      XCTAssertGreaterThan(offset, 15)
+      let moved = window.coordinate(withNormalizedOffset: blank)
+      moved.click(forDuration: 0.1, thenDragTo: moved.withOffset(CGVector(dx: offset, dy: 0)))
+    }
+
+    func testSavedHostDragBetweenGroupAndUngrouped() {
+      launch(reset: true, placeOnPrimaryDisplay: false)
+      openNewGroup(chinese: true)
+      let name = app.textFields["groupName"]
+      XCTAssertTrue(name.waitForExistence(timeout: 5))
+      press(name)
+      name.typeText("Drag Group")
+      press(app.buttons["groupSave"])
+      openDesktopCreationItem()
+      for (key, value) in [("connectionHost", "drag.invalid"), ("connectionUsername", "fixture")] {
+        let field = app.textFields[key]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        press(field)
+        field.typeText(value)
+      }
+      press(app.buttons["connectionSave"])
+      let host = app.buttons.matching(
+        NSPredicate(format: "identifier BEGINSWITH %@", "savedHost.")
+      ).firstMatch
+      let group = app.buttons["Drag Group"]
+      let tray = app.descendants(matching: .any)["sidebarUngrouped"].firstMatch
+      XCTAssertTrue(host.waitForExistence(timeout: 5))
+      XCTAssertTrue(tray.waitForExistence(timeout: 5))
+      XCTAssertGreaterThan(host.frame.midY, tray.frame.midY)
+      let center = CGVector(dx: 0.5, dy: 0.5)
+      host.coordinate(withNormalizedOffset: center).click(
+        forDuration: 0.2, thenDragTo: group.coordinate(withNormalizedOffset: center))
+      waitForUI { host.frame.midY < tray.frame.midY }
+      press(group)
+      XCTAssertTrue(host.waitForNonExistence(timeout: 3))
+      press(group)
+      XCTAssertTrue(host.waitForExistence(timeout: 3))
+      host.coordinate(withNormalizedOffset: center).click(
+        forDuration: 0.2, thenDragTo: tray.coordinate(withNormalizedOffset: center))
+      waitForUI { host.frame.midY > tray.frame.midY }
     }
 
     func testLayoutResizeAndVisibilityPersist() {

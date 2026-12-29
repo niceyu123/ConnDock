@@ -85,6 +85,11 @@ targets:
         NSLocalNetworkUsageDescription: 连接你选择的局域网 SSH 服务器，用于终端、文件传输和资源监控。
         LSApplicationCategoryType: public.app-category.developer-tools
         ConnDockMCPUseAppGroup: '$(CONNDOCK_MCP_USE_APP_GROUP)'
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.ruohai.conndock.terminal-tab
+            UTTypeConformsTo: [public.data]
+          - UTTypeIdentifier: com.ruohai.conndock.saved-host
+            UTTypeConformsTo: [public.data]
   ConnDockTests-macOS:
     type: bundle.unit-test
     platform: macOS

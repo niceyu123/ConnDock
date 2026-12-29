@@ -44,6 +44,26 @@ struct HostEnvironmentLabel: View {
   }
 }
 
+#if os(macOS)
+  struct EmptyStateSymbol: View {
+    @Environment(\.colorScheme) private var scheme
+    let symbol: String
+    let size: CGFloat
+
+    var body: some View {
+      let palette = WorkspacePalette(scheme: scheme)
+      Image(systemName: symbol)
+        .font(.system(size: size, weight: .medium))
+        .foregroundStyle(palette.accentForeground)
+        .frame(width: size * 1.95, height: size * 1.95)
+        .background(
+          palette.accentForeground.opacity(0.08), in: RoundedRectangle(cornerRadius: size * 0.52)
+        )
+        .accessibilityHidden(true)
+    }
+  }
+#endif
+
 struct EmptyPanel: View {
   let symbol: String
   let title: String
@@ -53,10 +73,14 @@ struct EmptyPanel: View {
   var body: some View {
     ViewThatFits(in: .vertical) {
       VStack(spacing: compact ? 8 : 12) {
-        Image(systemName: symbol)
-          .font(.system(size: compact ? 24 : 36, weight: .regular))
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
+        #if os(macOS)
+          EmptyStateSymbol(symbol: symbol, size: compact ? 19 : 27)
+        #else
+          Image(systemName: symbol)
+            .font(.system(size: compact ? 24 : 36, weight: .regular))
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+        #endif
         message
       }
       .padding(.vertical, compact ? 12 : 24)
@@ -179,7 +203,12 @@ struct IconButton: View {
         .scaleEffect(isEnabled && pressed && !reduceMotion ? 0.96 : 1)
         .opacity(isEnabled ? 1 : (contrast == .increased ? 0.65 : 0.48))
         .contentShape(Rectangle())
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: pressed)
+        .animation(reduceMotion ? nil : WorkspaceMotion.hover, value: hovered)
+        .animation(reduceMotion ? nil : WorkspaceMotion.selection, value: selected)
+        .animation(
+          reduceMotion ? nil : (pressed ? WorkspaceMotion.press : WorkspaceMotion.release),
+          value: pressed
+        )
         .onHover { hovered = $0 }
     }
   }
@@ -243,7 +272,13 @@ struct WorkspaceActionButtonStyle: ButtonStyle {
         .scaleEffect(isEnabled && configuration.isPressed && !reduceMotion ? 0.97 : 1)
         .opacity(isEnabled ? 1 : 0.48)
         .contentShape(shape)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
+        .animation(reduceMotion ? nil : WorkspaceMotion.hover, value: hovered)
+        .animation(
+          reduceMotion
+            ? nil
+            : (configuration.isPressed ? WorkspaceMotion.press : WorkspaceMotion.release),
+          value: configuration.isPressed
+        )
         .onHover { hovered = $0 }
     }
   }
@@ -328,7 +363,7 @@ struct FilterEmptyState: View {
   }
 
   private var label: some View {
-    SymbolLabel(key: message, symbol: "line.3.horizontal.decrease.circle")
+    SymbolLabel(key: message, symbol: "magnifyingglass")
       .font(.callout).foregroundStyle(.secondary)
   }
   private var resetButton: some View {

@@ -394,7 +394,12 @@ final class RemoteServicesTests: XCTestCase {
     XCTAssertEqual(model.listing(request)?.rows.count, 512)
     await model.prepareListing(request)
     XCTAssertFalse(model.needsListing(request))
-    XCTAssertEqual(model.listing(request)?.rows.first?.name, "file512")
+    let visible = try XCTUnwrap(model.listing(request)).rows
+    XCTAssertEqual(visible.map(\.name), ["file512"])
+    model.selectAll(visible)
+    XCTAssertEqual(model.selectedNames, [RemoteNameID("file512")])
+    model.selectedName = nil
+    XCTAssertTrue(model.selectedNames.isEmpty)
     model.pauseBrowser()
     model.resumeBrowser()
     XCTAssertEqual(model.fileFilter, "file512")
@@ -418,6 +423,11 @@ final class RemoteServicesTests: XCTestCase {
           receiveBytesPerSecond: rx, transmitBytesPerSecond: tx))
     }
     let history = [sample(nil, nil, nil), sample(60, 10, 20)]
+    let hovered = history[1].id
+    XCTAssertEqual(MonitorChartCache.index(of: hovered, in: history, limit: 2), 1)
+    let shifted = history + [sample(75, 30, 40)]
+    XCTAssertEqual(MonitorChartCache.index(of: hovered, in: shifted, limit: 2), 0)
+    XCTAssertNil(MonitorChartCache.index(of: hovered, in: shifted, limit: 1))
     cache.update(history: history, limit: 2)
     XCTAssertEqual(cache.cpu.map(\.id), [1])
     XCTAssertEqual(cache.network.map(\.index), [1, 1])
@@ -490,6 +500,23 @@ final class RemoteServicesTests: XCTestCase {
     XCTAssertThrowsError(
       try FileUploadSource(url: XCTUnwrap(URL(string: "https://example.invalid/file"))))
     XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+  }
+
+  func testTransferFeedbackDistinguishesPendingExportFromSavedDownload() {
+    let transfer = FileTransfer(
+      direction: .download, name: "progress.bin", remotePath: "/progress.bin", source: nil,
+      overwrite: false)
+    XCTAssertEqual(transfer.indicatorSymbol, "clock")
+    transfer.status = .running
+    XCTAssertNil(transfer.fractionCompleted)
+    XCTAssertEqual(transfer.indicatorSymbol, "arrow.down.circle.fill")
+    transfer.downloadedURL = URL(fileURLWithPath: "/cache/progress.bin")
+    transfer.status = .completed
+    XCTAssertTrue(transfer.needsExport)
+    XCTAssertEqual(transfer.indicatorSymbol, "square.and.arrow.down")
+    transfer.didExport(to: URL(fileURLWithPath: "/exports/progress.bin"))
+    XCTAssertFalse(transfer.needsExport)
+    XCTAssertEqual(transfer.indicatorSymbol, "checkmark.circle.fill")
   }
 
   func testTransferProgressHandlesUnknownZeroAndChangedSizes() {
