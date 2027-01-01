@@ -296,6 +296,25 @@ pub fn connect_advanced(
     allow_interactive: bool,
     jump: Option<Arc<SshConnection>>,
 ) -> Result<Arc<SshConnection>, SshError> {
+    connect_with_keepalive(
+        request,
+        authentication,
+        transport_only,
+        allow_interactive,
+        jump,
+        15,
+    )
+}
+
+#[uniffi::export]
+pub fn connect_with_keepalive(
+    request: ConnectionRequest,
+    authentication: AuthenticationRequest,
+    transport_only: bool,
+    allow_interactive: bool,
+    jump: Option<Arc<SshConnection>>,
+    keepalive_seconds: u32,
+) -> Result<Arc<SshConnection>, SshError> {
     let auth = match authentication {
         AuthenticationRequest::KeyboardInteractive => core::Authentication::KeyboardInteractive,
         AuthenticationRequest::Agent {
@@ -326,6 +345,11 @@ pub fn connect_advanced(
         core::SessionMode::Terminal
     };
     options.allow_interactive = allow_interactive;
+    options.keepalive = match keepalive_seconds {
+        0 => None,
+        15 | 30 | 60 | 120 => Some(Duration::from_secs(keepalive_seconds.into())),
+        _ => Some(Duration::from_secs(15)),
+    };
     let session = match jump {
         Some(parent) => core::SshSession::start_via(options, auth, parent.inner.clone())?,
         None => core::SshSession::start(options, auth)?,

@@ -29,11 +29,12 @@ private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
       ]
     case .appearance:
       [
-        "settings.mode", "layout.title", "layout.sidebar", "layout.inspector", "layout.files",
+        "settings.mode", "appearance.accent", "layout.title", "layout.sidebar", "layout.inspector",
+        "layout.files",
         "layout.pinCommandBar",
         "layout.reset", "hosts.compactRows", "sftp.showTree", "settings.panelSizes",
         "settings.treeWidth",
-      ] + AppAppearance.allCases.map(\.titleKey)
+      ] + AppAppearance.allCases.map(\.titleKey) + WorkspaceAccent.allCases.map(\.titleKey)
     case .terminal:
       [
         "settings.terminalFont", "settings.terminalFontSize", "settings.terminalColors",
@@ -45,7 +46,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
         "settings.credentials", "settings.recording", "privacy.title", "privacy.telemetry",
         "settings.keychainLocal",
       ]
-    case .mcp: ["mcp.audit", "mcp.commandPolicy", "privacy.mcpDetail"]
+    case .mcp: ["mcp.connectTimeout", "mcp.audit", "mcp.commandPolicy", "privacy.mcpDetail"]
     case .about: ["settings.release", "settings.buildType", "settings.rustBridge"]
     }
   }
@@ -95,10 +96,15 @@ public struct SettingsScreen: View {
         }
       #endif
     }
-    .background(WorkspacePalette(scheme: scheme).shell)
+    .background(palette.shell)
     .environment(\.locale, preferences.language.locale)
+    .environment(\.workspaceAccent, preferences.workspaceAccent)
     .preferredColorScheme(preferences.appearance.colorScheme)
-    .tint(WorkspacePalette(scheme: scheme).accent)
+    .tint(palette.accent)
+  }
+
+  private var palette: WorkspacePalette {
+    WorkspacePalette(scheme: scheme, accentStyle: preferences.workspaceAccent)
   }
 
   private var matchingCategories: [SettingsCategory] {
@@ -111,7 +117,6 @@ public struct SettingsScreen: View {
   }
 
   private var splitSettings: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     return HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: WorkspaceMetrics.sectionGap) {
         Copy("settings.title")
@@ -243,7 +248,6 @@ public struct SettingsScreen: View {
   #endif
 
   private func detail(_ category: SettingsCategory, showHeading: Bool) -> some View {
-    let palette = WorkspacePalette(scheme: scheme)
     return VStack(alignment: .leading, spacing: 0) {
       if showHeading {
         Copy(category.titleKey)
@@ -336,6 +340,13 @@ public struct SettingsScreen: View {
         Section {
           Toggle(
             preferences.text("sftp.followTerminal"), isOn: $preferences.followTerminalDirectory)
+          Picker(preferences.text("jms.fileStartup"), selection: $preferences.jumpFileStartup) {
+            Copy("jms.manual").tag(AppPreferences.JumpFileStartup.manual)
+            Copy("jms.afterLogin").tag(AppPreferences.JumpFileStartup.afterLogin)
+            Copy("jms.previous").tag(AppPreferences.JumpFileStartup.previous)
+          }
+          Toggle(preferences.text("jms.rememberPath"), isOn: $preferences.rememberJumpPath)
+          Copy("jms.filePrivacy").font(.caption).foregroundStyle(.secondary)
           Picker(
             preferences.text("settings.monitorInterval"), selection: $preferences.monitorInterval
           ) {
@@ -360,6 +371,20 @@ public struct SettingsScreen: View {
           .accessibilityElement(children: .contain)
           .accessibilityLabel(preferences.text("settings.mode"))
           .accessibilityIdentifier("appearancePicker")
+          Picker(preferences.text("appearance.accent"), selection: $preferences.workspaceAccent) {
+            ForEach(WorkspaceAccent.allCases, id: \.self) { accent in
+              HStack {
+                Circle().fill(
+                  WorkspacePalette(scheme: scheme, accentStyle: accent).accentForeground
+                )
+                .frame(width: 10, height: 10)
+                Copy(accent.titleKey)
+              }.tag(accent)
+            }
+          }
+          .pickerStyle(.radioGroup)
+          .horizontalRadioGroupLayout()
+          .accessibilityIdentifier("workspaceAccentPicker")
         #else
           Picker(preferences.text("settings.mode"), selection: $preferences.appearance) {
             ForEach(AppAppearance.allCases) { mode in Copy(mode.titleKey).tag(mode) }
@@ -673,7 +698,6 @@ public struct SettingsScreen: View {
 
     private func appearanceChoice(_ mode: AppAppearance) -> some View {
       let selected = preferences.appearance == mode
-      let palette = WorkspacePalette(scheme: scheme)
       return Button {
         preferences.appearance = mode
       } label: {
@@ -714,7 +738,7 @@ public struct SettingsScreen: View {
     }
 
     private func appearanceSample(_ appearance: ColorScheme) -> some View {
-      let colors = WorkspacePalette(scheme: appearance)
+      let colors = WorkspacePalette(scheme: appearance, accentStyle: preferences.workspaceAccent)
       return VStack(alignment: .leading, spacing: 5) {
         HStack(spacing: 3) {
           ForEach(0..<3, id: \.self) { _ in
@@ -807,7 +831,7 @@ public struct SettingsScreen: View {
       .background(bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
       .overlay {
         RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .strokeBorder(WorkspacePalette(scheme: scheme).border, lineWidth: 0.75)
+          .strokeBorder(palette.border, lineWidth: 0.75)
       }
     }
   #endif

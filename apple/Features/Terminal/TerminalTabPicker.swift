@@ -20,13 +20,10 @@
     private var matches: [Row] {
       let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
       var statuses: [String: String] = [:]
+      let titles = workspace.distinctSessionTitles
       return workspace.tabs.enumerated().compactMap { index, tab in
         let session = workspace.session(for: tab.id)
-        let title =
-          tab.title
-          ?? (tab.isWelcome
-            ? preferences.text("terminal.start")
-            : "\(preferences.text("terminal.tab")) \(tab.ordinal)")
+        let title = titles[tab.id] ?? tab.displayTitle(preferences)
         let endpoint = session.map { "\($0.target.username)@\($0.target.host):\($0.target.port)" }
         let status = session.map { session in
           let key = session.statusKey
@@ -57,7 +54,7 @@
     private struct PickerContent: View {
       @Environment(AppPreferences.self) private var preferences
       @Environment(WorkspaceState.self) private var workspace
-      @Environment(\.colorScheme) private var scheme
+      @Environment(\.workspacePalette) private var palette
       @Environment(\.dismiss) private var dismiss
       @State private var highlighted: UUID?
       @FocusState private var focused: Bool
@@ -120,7 +117,6 @@
       }
 
       private func rowButton(_ row: Row) -> some View {
-        let palette = WorkspacePalette(scheme: scheme)
         let current = row.id == workspace.selection
         return Button {
           activate(row.id)

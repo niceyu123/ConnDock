@@ -11,22 +11,31 @@ import UniformTypeIdentifiers
 struct FilesPanel: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
-  @Environment(\.colorScheme) private var scheme
-  @State private var selected = "files"
+  @Environment(\.workspacePalette) private var palette
+  @State private var fallbackTool = "files"
+  private var selected: String {
+    get { workspace.selectedSession?.selectedTool ?? fallbackTool }
+    nonmutating set {
+      if let session = workspace.selectedSession {
+        session.selectedTool = newValue
+      } else {
+        fallbackTool = newValue
+      }
+    }
+  }
   #if os(macOS)
     @Namespace private var tabSelection
   #endif
 
   private var isExpanded: Bool {
     #if os(macOS)
-      preferences.filesVisible
+      preferences.filesVisible && workspace.selectedTab?.isMonitor != true
     #else
       true
     #endif
   }
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     VStack(spacing: 0) {
       HStack(spacing: 4) {
         #if os(macOS)
@@ -141,7 +150,6 @@ struct FilesPanel: View {
   }
 
   private func panelTabs(_ labels: PanelLabels) -> some View {
-    let palette = WorkspacePalette(scheme: scheme)
     return HStack(spacing: 4) {
       ForEach(["files", "transfers", "commands", "tunnels"], id: \.self) { tab in
         let active = selected == tab && isExpanded
@@ -174,10 +182,23 @@ struct FilesPanel: View {
                     .id(running.first?.id)
                 }
               }
-              if model.transfers.contains(where: { $0.status == .failed || $0.needsExport }) {
-                Image(systemName: "exclamationmark.circle.fill")
-                  .foregroundStyle(palette.warning)
-                  .accessibilityLabel(preferences.text("sftp.queue.attention"))
+              let failed = model.transfers.filter { $0.status == .failed }.count
+              let pending = model.transfers.filter(\.needsExport).count
+              if failed + pending > 0 {
+                let tint = failed > 0 ? palette.critical : palette.warning
+                let detail = String(
+                  format: preferences.text("sftp.queue.summary"), Int32(failed), Int32(pending))
+                HStack(spacing: 3) {
+                  Image(
+                    systemName: failed > 0 ? "exclamationmark.circle.fill" : "square.and.arrow.down"
+                  )
+                  Text(failed + pending, format: .number).monospacedDigit()
+                }
+                .font(.caption.weight(.semibold)).foregroundStyle(tint)
+                .padding(.horizontal, 5).padding(.vertical, 2).background(
+                  tint.opacity(0.12), in: Capsule()
+                )
+                .accessibilityElement(children: .ignore).accessibilityLabel(detail).help(detail)
               }
             } else if tab == "tunnels",
               let count = workspace.selectedSession?.tunnels?.activeCount,
@@ -357,7 +378,7 @@ struct UploadCollisionRequest {
 private struct RemoteFileBrowser: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @Bindable var model: RemoteFilesModel
   let target: ConnectionTarget
   var terminalDirectory: String? = nil
@@ -390,6 +411,7 @@ private struct RemoteFileBrowser: View {
     @State private var deletionBatch: RemoteFilesModel.Batch?
   #endif
   #if os(macOS)
+    @State private var topRow: RemoteNameID?
     @State private var treePreview: Double?
     @State private var browserWidth: CGFloat = 800
     private var treeLimit: Double { min(320, max(140, Double(browserWidth) - 406)) }
@@ -403,9 +425,13 @@ private struct RemoteFileBrowser: View {
   #endif
   @FocusState private var field: BrowserField?
 
+  private var directAddress: String? {
+    bastionMode ? QuickConnectSpec.assetParts(target.username)?.address : nil
+  }
+  private var locationKey: String { directAddress == nil ? "jms.virtualRoot" : "jms.assetRoot" }
   private var usesSecondAddressRow: Bool {
     #if os(macOS)
-      browserWidth < 640
+      browserWidth < (bastionMode ? 740 : 640)
     #else
       false
     #endif
@@ -450,7 +476,6 @@ private struct RemoteFileBrowser: View {
   }
 
   private var browserContent: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     let destination = model.uploadDestination
     let request = ListingRequest(
       revision: model.listingRevision, sort: model.listingSort, ascending: model.listingAscending,
@@ -642,7 +667,13 @@ private struct RemoteFileBrowser: View {
       if let error = model.errorKey {
         Group {
           if model.failedBrowsePath != nil && model.isConnected {
-            PanelNotice(key: error, retry: { model.retryBrowse() })
+            let key =
+              bastionMode && model.channelIssue != nil
+                && [
+                  "remote.error.unsupported", "remote.error.remoteFailure",
+                  "remote.error.malformedData",
+                ].contains(error) ? "route.sftpUnavailable" : error
+            PanelNotice(key: key, retry: { model.retryBrowse() })
           } else {
             PanelNotice(key: error, close: { model.errorKey = nil })
           }
@@ -654,9 +685,14 @@ private struct RemoteFileBrowser: View {
         @Bindable var preferences = preferences
         HStack(spacing: 0) {
           if showsTree, model.isConnected, model.path != nil {
-            RemoteDirectoryTree(model: model, expandedPaths: $model.expandedTreePaths)
-              .frame(width: min(treePreview ?? preferences.sftpTreeWidth, treeLimit))
-              .transition(.move(edge: .leading))
+            RemoteDirectoryTree(
+              model: model, expandedPaths: $model.expandedTreePaths,
+              shortcuts: Array(
+                preferences.remoteBookmarks.items(for: target).filter { $0.selectedName == nil }
+                  .prefix(3))
+            )
+            .frame(width: min(treePreview ?? preferences.sftpTreeWidth, treeLimit))
+            .transition(.move(edge: .leading))
             ResizableDivider(
               dimension: $preferences.sftpTreeWidth, preview: $treePreview, axis: .horizontal,
               range: 140...treeLimit, labelKey: "sftp.resizeTree")
@@ -772,7 +808,6 @@ private struct RemoteFileBrowser: View {
       }
       .overlay {
         if isDropTargeted, let destination, uploadCollision == nil, !model.isLoading {
-          let palette = WorkspacePalette(scheme: scheme)
           RoundedRectangle(cornerRadius: 8, style: .continuous)
             .fill(palette.accent.opacity(0.11))
             .overlay {
@@ -800,7 +835,9 @@ private struct RemoteFileBrowser: View {
                   .strokeBorder(palette.activeTabBorder, lineWidth: 0.75)
                   .allowsHitTesting(false)
               }
-              .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.12), radius: 10, y: 3)
+              .shadow(
+                color: Color.black.opacity(palette.scheme == .dark ? 0.35 : 0.12), radius: 10, y: 3
+              )
               .padding(12)
             }
             .transition(.opacity)
@@ -996,6 +1033,25 @@ private struct RemoteFileBrowser: View {
       }
     } else {
       HStack(spacing: 4) {
+        if bastionMode {
+          Button {
+            model.browse("/")
+          } label: {
+            HStack(spacing: 4) {
+              Image(systemName: directAddress == nil ? "square.stack.3d.up" : "server.rack")
+              if let directAddress {
+                Text(verbatim: directAddress).lineLimit(1).truncationMode(.middle).frame(
+                  maxWidth: 110)
+              } else {
+                Copy(locationKey).lineLimit(1)
+              }
+            }.font(.caption).foregroundStyle(palette.accentForeground)
+          }.buttonStyle(.plain)
+            .disabled(model.path == nil || model.path == "/")
+            .help(preferences.text(locationKey))
+            .accessibilityIdentifier("sftp.jumpRoot")
+          Divider().frame(height: 12)
+        }
         breadcrumbs
         Color.clear
           .frame(minWidth: 12, maxWidth: .infinity, maxHeight: .infinity)
@@ -1288,21 +1344,27 @@ private struct RemoteFileBrowser: View {
 
   private func fileIcon(_ entry: RemoteFileEntry) -> (symbol: String, color: Color) {
     switch entry.kind {
-    case .directory: return ("folder.fill", WorkspacePalette(scheme: scheme).folder)
+    case .directory: return ("folder.fill", palette.folder)
     case .symlink: return ("link", .cyan)
     case .other: return ("doc.questionmark", .secondary)
     case .regular:
+      if entry.name == ".env" || entry.name.hasPrefix(".env.") {
+        return ("slider.horizontal.3", palette.violet)
+      }
       let ext = fileExtension(of: entry.name)
       switch ext {
-      case "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar":
-        return ("doc.zipper", .orange)
-      case "sh", "zsh", "bash", "py", "rb", "js", "ts", "rs", "swift", "go", "c", "h":
-        return ("chevron.left.forwardslash.chevron.right", .green)
-      case "json", "yaml", "yml", "toml", "xml", "ini", "conf", "env":
-        return ("doc.badge.gearshape", .purple)
+      case "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "war", "jar":
+        return ("doc.zipper", palette.warning)
+      case "sh", "zsh", "bash", "fish", "lua", "py", "rb", "js", "ts", "rs", "swift", "go", "c",
+        "h":
+        return ("chevron.left.forwardslash.chevron.right", palette.success)
+      case "json", "yaml", "yml", "toml", "xml", "ini", "conf", "env", "cfg", "config",
+        "properties", "plist", "service":
+        return ("slider.horizontal.3", palette.violet)
       case "png", "jpg", "jpeg", "gif", "webp", "svg":
         return ("photo", .pink)
-      case "log", "txt", "md":
+      case "log", "out": return ("list.bullet.rectangle", palette.accentForeground)
+      case "txt", "md":
         return ("doc.text", .secondary)
       default:
         return ("doc", .secondary)
@@ -1319,11 +1381,21 @@ private struct RemoteFileBrowser: View {
         .frame(width: 16)
         .accessibilityHidden(true)
       Text(verbatim: entry.name)
-        .help(Text(verbatim: entry.name))
+
         .font(.system(size: 12))
         .lineLimit(1).truncationMode(.middle)
     }
   }
+
+  #if os(macOS)
+    private func fileHelp(_ entry: RemoteFileEntry) -> Text {
+      let info = [
+        preferences.text(fileTypeKey(entry.kind)), fileSize(entry), modificationDate(entry),
+        entry.permissions.map { symbolicPermissions($0) },
+      ].compactMap { $0 }
+      return Text(verbatim: entry.name + "\n" + info.joined(separator: " · "))
+    }
+  #endif
 
   private func fileSize(_ entry: RemoteFileEntry) -> String? {
     guard let size = entry.size, entry.kind != .directory else { return nil }
@@ -1341,7 +1413,7 @@ private struct RemoteFileBrowser: View {
 
     private func columnLayout(width: CGFloat) -> FileColumnLayout {
       // Reserve the filename, horizontal insets, size and each six-point resize handle.
-      let modified = 150 + 24 + sizeColWidth + modifiedColWidth + 12
+      let modified = 110 + 24 + sizeColWidth + modifiedColWidth + 12
       let permissions = modified + permissionsColWidth + 6
       let type = permissions + typeColWidth + 6
       return FileColumnLayout(
@@ -1382,12 +1454,12 @@ private struct RemoteFileBrowser: View {
       let connect = Button(preferences.text("sftp.connectNow")) { model.browse() }
         .buttonStyle(.bordered).controlSize(.small).fixedSize()
         .accessibilityIdentifier("sftp.bastionConnect")
-      let title = SymbolLabel(key: "sftp.bastionDeferred", symbol: "shield.lefthalf.filled")
+      let title = SymbolLabel(key: locationKey, symbol: "shield.lefthalf.filled")
         .font(.callout.weight(.semibold))
       return ViewThatFits(in: .vertical) {
         VStack(spacing: 7) {
           title
-          Copy("sftp.bastionDeferredDetail")
+          Copy(directAddress == nil ? "jms.virtualHint" : "jms.assetHint")
             .font(.caption).foregroundStyle(.secondary)
             .multilineTextAlignment(.center).frame(maxWidth: 360)
           connect
@@ -1417,7 +1489,7 @@ private struct RemoteFileBrowser: View {
         // The error notice above owns the recovery action. An unread directory isn't empty.
         Color.clear.allowsHitTesting(false)
       } else if model.entries.isEmpty && (model.isLoading || model.path == nil) {
-        PanelLoading(key: "sftp.loading")
+        PanelLoading(key: bastionMode && model.openingChannel ? "jms.openingFiles" : "sftp.loading")
       } else if model.entries.isEmpty {
         EmptyPanel(
           symbol: "folder", title: "sftp.emptyDirectory", detail: "sftp.emptyDirectoryDetail",
@@ -1432,6 +1504,7 @@ private struct RemoteFileBrowser: View {
                 ForEach(visibleEntries, id: \.remoteNameID) { entry in
                   let isSelected = model.selectedNames.contains(entry.remoteNameID)
                   fileRow(entry, layout: layout, listing: listing)
+                    .help(fileHelp(entry))
                     .padding(.horizontal, 12)
                     .frame(height: FileDragRange.rowHeight)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1439,10 +1512,15 @@ private struct RemoteFileBrowser: View {
                       FileRowHighlight(
                         selected: isSelected, focused: field == .list, palette: palette)
                     )
+                    .background(
+                      (listing.position(of: entry.name) ?? 0).isMultiple(of: 2)
+                        ? Color.clear : palette.raised.opacity(0.32)
+                    )
                     .id(entry.remoteNameID)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
               }
+              .scrollTargetLayout()
               .frame(minHeight: max(0, viewport.size.height - 4), alignment: .top)
               .background {
                 Color.clear.contentShape(Rectangle()).onTapGesture {
@@ -1468,6 +1546,20 @@ private struct RemoteFileBrowser: View {
                 }
               )
               .padding(.vertical, 2)
+            }
+            .scrollPosition(id: $topRow, anchor: .top)
+            .onAppear {
+              if let top = model.topVisibleEntry, listing.position(of: top.name) != nil {
+                topRow = top
+              } else if let selected = model.selectedName {
+                scroll.scrollTo(RemoteNameID(selected))
+              }
+            }
+            .onChange(of: topRow) { _, row in
+              if let row, request.revision == model.listingRevision { model.topVisibleEntry = row }
+            }
+            .onChange(of: model.path.map { RemoteNameID($0) }) { _, _ in
+              topRow = visibleEntries.first?.remoteNameID
             }
             .disabled(model.isLoading)
             .focusable(true, interactions: .edit)
@@ -1538,7 +1630,7 @@ private struct RemoteFileBrowser: View {
               openEntry(entry, directory: model.path)
               return .handled
             }
-            .onChange(of: model.selectedName.map { RemoteNameID($0) }, initial: true) { _, name in
+            .onChange(of: model.selectedName.map { RemoteNameID($0) }) { _, name in
               if let name { scroll.scrollTo(name) }
             }
             .accessibilityIdentifier("sftp.directoryList")
@@ -1577,7 +1669,6 @@ private struct RemoteFileBrowser: View {
     }
 
     private func selectionBar(_ entries: [RemoteFileEntry], downloadable: Bool) -> some View {
-      let palette = WorkspacePalette(scheme: scheme)
       return HStack(spacing: 6) {
         Image(systemName: "checkmark.circle.fill")
           .foregroundStyle(palette.accentForeground).accessibilityHidden(true)
@@ -2103,7 +2194,7 @@ private func symbolicPermissions(_ mode: UInt32) -> String {
 
 private struct FilePermissionsSheet: View {
   @Environment(AppPreferences.self) private var preferences
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @Environment(\.dismiss) private var dismiss
   let request: EntryRequest
   let submit: (UInt32) -> Void
@@ -2120,7 +2211,6 @@ private struct FilePermissionsSheet: View {
   }
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     NavigationStack {
       Form {
         Section {

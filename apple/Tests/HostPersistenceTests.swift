@@ -42,6 +42,21 @@ private actor TestCredentialStorage: CredentialStorage {
 @MainActor
 final class HostPersistenceTests: XCTestCase {
   #if os(macOS)
+    func testStartPagePrefersFavoritesThenRecentHostsWithoutDuplicates() {
+      let hosts = (0..<5).map { index in
+        StoredHost(
+          displayName: "h\(index)", hostname: "fixture.invalid", port: 22,
+          username: "test", authMethod: .password)
+      }
+      hosts[3].favorite = true
+      let result = DesktopStartView.frequentHosts(hosts: hosts, recent: [hosts[3], hosts[2]])
+      XCTAssertEqual(result.map(\.id), [hosts[3].id, hosts[2].id, hosts[0].id])
+      let pinned = DesktopStartView.frequentHosts(
+        hosts: hosts, recent: [hosts[2]], pins: [UUID(), hosts[4].id, hosts[4].id, hosts[1].id])
+      XCTAssertEqual(pinned.map(\.id), [hosts[4].id, hosts[1].id, hosts[3].id])
+      XCTAssertTrue(DesktopStartView.frequentHosts(hosts: [], recent: []).isEmpty)
+    }
+
     func testQuickConnectRanksExactAndPrefixBeforeRecentWithoutChangingLibraryOrder() {
       func host(_ name: String) -> StoredHost {
         StoredHost(

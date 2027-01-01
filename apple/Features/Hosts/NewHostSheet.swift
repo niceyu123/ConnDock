@@ -33,6 +33,11 @@ struct NewHostSheet: View {
   @State private var showOrganizationOptions = false
   @State private var filesOnly = false
   @State private var jumpHostID: UUID?
+  @State private var additionalJumps: [UUID] = []
+  @State private var keepalive = 15
+  @State private var routePickerVisible = false
+  @State private var portEdited = false
+  private enum Kind { case direct, gateway, route }
   @State private var allowInteractive = false
   @State private var bastionMode = false
   @State private var environmentBadge: HostEnvironmentBadge?
@@ -88,12 +93,11 @@ struct NewHostSheet: View {
       _username = State(initialValue: target.username)
       _port = State(initialValue: String(target.port))
       _authentication = State(initialValue: target.resolvedAuthenticationMethod)
-      let parts = target.username.split(
-        separator: "@", maxSplits: 2, omittingEmptySubsequences: false)
-      if parts.count == 3, !parts[0].isEmpty, !parts[1].isEmpty, !parts[2].isEmpty {
-        _jumpServerUser = State(initialValue: String(parts[0]))
-        _jumpServerAssetAccount = State(initialValue: String(parts[1]))
-        _jumpServerAssetHost = State(initialValue: String(parts[2]))
+      _portEdited = State(initialValue: true)
+      if let parts = QuickConnectSpec.assetParts(target.username) {
+        _jumpServerUser = State(initialValue: parts.login)
+        _jumpServerAssetAccount = State(initialValue: parts.account)
+        _jumpServerAssetHost = State(initialValue: parts.address)
         _showJumpServerHelper = State(initialValue: true)
       }
     }
@@ -109,6 +113,8 @@ struct NewHostSheet: View {
       _showAdvancedOptions = State(initialValue: connectionOptions.hasAdvancedConnectionSettings)
       _filesOnly = State(initialValue: connectionOptions.filesOnly)
       _jumpHostID = State(initialValue: connectionOptions.jumpHostID)
+      _additionalJumps = State(initialValue: connectionOptions.additionalJumps)
+      _keepalive = State(initialValue: connectionOptions.keepaliveSeconds)
       _allowInteractive = State(initialValue: connectionOptions.allowInteractive)
       _bastionMode = State(initialValue: connectionOptions.bastionMode)
       _environmentBadge = State(initialValue: connectionOptions.environmentBadge)
@@ -130,10 +136,14 @@ struct NewHostSheet: View {
     return workspace.library?.isJumpHost(savedID) == true
   }
   private var validJump: Bool {
-    guard let jumpHostID else { return true }
-    guard !usedAsJump, jumpHostID != savedID, let library = workspace.library else { return false }
-    return library.host(jumpHostID) != nil
-      && library.connectionOptions(for: jumpHostID).jumpHostID == nil
+    let ids = route
+    if ids.isEmpty { return !routePickerVisible }
+    guard !usedAsJump, Set(ids).count == ids.count, let library = workspace.library else {
+      return false
+    }
+    return ids.allSatisfy {
+      $0 != savedID && library.host($0) != nil && library.connectionOptions(for: $0).route.isEmpty
+    }
   }
 
   private var normalizedHost: String {
@@ -145,11 +155,13 @@ struct NewHostSheet: View {
     // Only offer a fill action for an empty new configuration. Never replace an existing identity.
     private var pastedEndpoint: QuickConnectSpec? {
       guard savedID == nil, !testOnly, normalizedUsername.isEmpty,
-        normalizedPort.isEmpty || normalizedPort == "22", password.isEmpty, privateKey.isEmpty,
+        normalizedPort.isEmpty
+          || (!portEdited && (normalizedPort == "22" || normalizedPort == "2222")),
+        password.isEmpty, privateKey.isEmpty,
         passphrase.isEmpty,
         socketPath.isEmpty,
         let spec = QuickConnectSpec.parse(normalizedHost),
-        !spec.username.contains(":"), !spec.isJumpServerFormat
+        !spec.username.contains(":") || spec.isJumpServerFormat
       else { return nil }
       return spec
     }
@@ -159,8 +171,15 @@ struct NewHostSheet: View {
     username.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  private var hasSavedAssets: Bool {
+    savedID.map { workspace.library?.connectionOptions(for: $0).assets.isEmpty == false } ?? false
+  }
+  private var incompatibleLogin: Bool {
+    hasSavedAssets && normalizedUsername.filter { $0 == "@" }.count > 1
+  }
   private var draft: HostDraft? {
-    guard keyImportTask == nil, validJump, HostDraft.validLabel(displayName, limit: 256),
+    guard keyImportTask == nil, validJump, !incompatibleLogin,
+      HostDraft.validLabel(displayName, limit: 256),
       let port = UInt16(normalizedPort), port > 0,
       HostDraft.validHostname(normalizedHost), HostDraft.validUsername(normalizedUsername)
     else { return nil }
@@ -180,6 +199,11 @@ struct NewHostSheet: View {
       allowInteractive: allowInteractive || authentication == .keyboardInteractive,
       agentFingerprint: authentication == .agent ? fingerprint : nil,
       bastionMode: bastionMode, environmentBadge: environmentBadge)
+    value.connectionOptions?.additionalJumps = additionalJumps
+    value.connectionOptions?.keepaliveSeconds = keepalive
+    if let savedID, let options = workspace.library?.connectionOptions(for: savedID) {
+      value.connectionOptions?.assets = options.assets
+    }
     return value
   }
 
@@ -215,6 +239,17 @@ struct NewHostSheet: View {
   var body: some View {
     NavigationStack {
       Form {
+        #if os(macOS)
+          Section {
+            Picker(preferences.text("route.kind"), selection: kind) {
+              Copy("host.direct").tag(Kind.direct)
+              Text(verbatim: "JumpServer").tag(Kind.gateway)
+              Copy("route.chain").tag(Kind.route)
+            }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("route.kind")
+            if bastionMode { Copy("route.gatewayHint").font(.caption).foregroundStyle(.secondary) }
+            if routePickerVisible || jumpHostID != nil { routeEditor }
+          }
+        #endif
         Section {
           TextField(preferences.text("host.name"), text: $displayName).accessibilityIdentifier(
             "connectionName")
@@ -239,6 +274,16 @@ struct NewHostSheet: View {
                     username = spec.username
                     hostname = spec.host
                     port = String(spec.port)
+                    portEdited = true
+                    if let parts = QuickConnectSpec.assetParts(spec.username) {
+                      bastionMode = true
+                      allowInteractive = true
+                      showAdvancedOptions = true
+                      showJumpServerHelper = true
+                      jumpServerUser = parts.login
+                      jumpServerAssetAccount = parts.account
+                      jumpServerAssetHost = parts.address
+                    }
                   }.controlSize(.small)
                 }
               } else {
@@ -248,14 +293,24 @@ struct NewHostSheet: View {
               fieldWarning("host.invalidAddress")
             #endif
           }
-          TextField(preferences.text("host.port"), text: $port).accessibilityIdentifier(
+          TextField(
+            preferences.text("host.port"),
+            text: Binding(
+              get: { port },
+              set: {
+                port = $0
+                portEdited = true
+              })
+          ).accessibilityIdentifier(
             "connectionPort")
           if (UInt16(normalizedPort) ?? 0) == 0 {
             fieldWarning("host.invalidPort")
           }
           TextField(preferences.text("host.username"), text: $username).autocorrectionDisabled()
             .accessibilityIdentifier("connectionUsername")
-          if !username.isEmpty && !HostDraft.validUsername(normalizedUsername) {
+          if incompatibleLogin {
+            fieldWarning("route.linked")
+          } else if !username.isEmpty && !HostDraft.validUsername(normalizedUsername) {
             fieldWarning("host.invalidUsername")
           }
           Picker(preferences.text("host.environment"), selection: $environmentBadge) {
@@ -346,12 +401,20 @@ struct NewHostSheet: View {
           disclosureButton("host.advanced", isExpanded: $showAdvancedOptions)
             .accessibilityIdentifier("advancedConnectionOptions")
           if showAdvancedOptions {
+            Picker(preferences.text("route.keepalive"), selection: $keepalive) {
+              Copy("route.keepaliveOff").tag(0)
+              ForEach([15, 30, 60, 120], id: \.self) { seconds in
+                Text(verbatim: String(format: preferences.text("route.seconds"), Int32(seconds)))
+                  .tag(seconds)
+              }
+            }
             Toggle(preferences.text("host.bastionMode"), isOn: $bastionMode)
+              .disabled(hasSavedAssets)
               .accessibilityIdentifier("connectionBastionMode")
             Copy("host.bastionModeNotice").font(.caption).foregroundStyle(.secondary)
             disclosureButton("host.jumpserver.helper", isExpanded: $showJumpServerHelper)
-              .accessibilityIdentifier("jumpServerHelperToggle")
-            if showJumpServerHelper {
+              .disabled(hasSavedAssets).accessibilityIdentifier("jumpServerHelperToggle")
+            if showJumpServerHelper && !hasSavedAssets {
               TextField(preferences.text("host.jumpserver.user"), text: $jumpServerUser)
                 .autocorrectionDisabled()
                 .onChange(of: jumpServerUser) { _, _ in syncJumpServerUsernameIfReady() }
@@ -377,24 +440,8 @@ struct NewHostSheet: View {
               .accessibilityIdentifier("connectionFilesOnly")
             Toggle(preferences.text("host.allowInteractive"), isOn: $allowInteractive)
               .accessibilityIdentifier("connectionAllowInteractive")
-            Picker(preferences.text("host.jump"), selection: $jumpHostID) {
-              Copy("host.direct").tag(UUID?.none)
-              ForEach(
-                (usedAsJump ? [] : workspace.library?.hosts ?? []).filter {
-                  $0.id != savedID
-                    && workspace.library?.connectionOptions(for: $0.id).jumpHostID == nil
-                }
-              ) { host in
-                Text(verbatim: host.title).tag(Optional(host.id))
-              }
-            }.accessibilityIdentifier("connectionJumpHost")
-              .disabled(usedAsJump && jumpHostID == nil)
             if usedAsJump {
               Copy("storage.error.jumpInUse").font(.caption).foregroundStyle(.secondary)
-            } else if !validJump {
-              fieldWarning("storage.error.invalidHost")
-            } else {
-              Copy("host.jumpNotice").font(.caption).foregroundStyle(.secondary)
             }
           }
         }
@@ -532,6 +579,8 @@ struct NewHostSheet: View {
         showAdvancedOptions = options.hasAdvancedConnectionSettings
         filesOnly = options.filesOnly
         jumpHostID = options.jumpHostID
+        additionalJumps = options.additionalJumps
+        keepalive = options.keepaliveSeconds
         allowInteractive = options.allowInteractive
         bastionMode = options.bastionMode
         environmentBadge = options.environmentBadge
@@ -726,15 +775,8 @@ struct NewHostSheet: View {
 
   private func resolveInlineTrust(challenge: HostKeyChallenge, accept: Bool) {
     inlineHostKeyChallenge = nil
-    let targetSession: TerminalSession? =
-      if inlineTestSession?.id == challenge.id {
-        inlineTestSession
-      } else if inlineTestSession?.jumpSession?.id == challenge.id {
-        inlineTestSession?.jumpSession
-      } else {
-        nil
-      }
-    guard let targetSession else { return }
+    guard let targetSession = inlineTestSession?.chain.first(where: { $0.id == challenge.id })
+    else { return }
     if accept {
       do {
         try workspace.rememberTrustedHostKey(challenge)
@@ -899,10 +941,29 @@ struct NewHostSheet: View {
           workspace.selection == originatingTab,
           workspace.tabs.contains(where: { $0.id == originatingTab })
         else { throw HostLibraryError.conflict }
+        var connectionOptions = draft.connectionOptions ?? HostConnectionOptions()
+        var directAsset: JumpAsset?
+        var withFiles = false
+        if hostID == nil, let pending = workspace.credentialAsset,
+          let original = workspace.reconnectTarget,
+          original.hasSameIdentity(as: draft.target), draft.connectionOptions?.bastionMode == true
+        {
+          guard let library = workspace.library, let gateway = library.host(pending.host),
+            gateway.syncRevision == pending.revision,
+            pending.asset.target(via: gateway.target)?.hasSameIdentity(as: draft.target) == true,
+            draft.connectionOptions?.sameSession(as: library.connectionOptions(for: gateway.id))
+              == true
+          else { throw HostLibraryError.conflict }
+          hostID = pending.host
+          connectionOptions = library.connectionOptions(for: gateway.id)
+          directAsset = pending.asset
+          withFiles = pending.withFiles
+        }
         try await workspace.connectPrepared(
           target: draft.target, authentication: authentication, sourceHostID: hostID,
-          testOnly: testOnly || asTest, options: draft.connectionOptions ?? HostConnectionOptions(),
-          agentDirectory: agentDirectory)
+          testOnly: testOnly || asTest, options: connectionOptions,
+          newTab: workspace.editorOpensNewTab, agentDirectory: agentDirectory, asset: directAsset,
+          withFiles: withFiles)
       }
       password = ""
       privateKey = ""
@@ -913,33 +974,112 @@ struct NewHostSheet: View {
     }
   }
 
-  private var canApplyJumpServerHelper: Bool {
-    !jumpServerUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && !jumpServerAssetAccount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && !jumpServerAssetHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  private var route: [UUID] {
+    get { (jumpHostID.map { [$0] } ?? []) + additionalJumps }
+    nonmutating set {
+      jumpHostID = newValue.first
+      additionalJumps = Array(newValue.dropFirst())
+      routePickerVisible = true
+    }
   }
 
+  private var kind: Binding<Kind> {
+    Binding(
+      get: { routePickerVisible || jumpHostID != nil ? .route : bastionMode ? .gateway : .direct },
+      set: { choice in
+        if choice == .route {
+          routePickerVisible = true
+          return
+        }
+        if choice == .direct, let savedID,
+          workspace.library?.connectionOptions(for: savedID).assets.isEmpty == false
+        {
+          errorKey = "route.linked"
+          return
+        }
+        route = []
+        routePickerVisible = false
+        bastionMode = choice == .gateway
+        if bastionMode {
+          allowInteractive = true
+          showAdvancedOptions = true
+          if !portEdited && normalizedPort == "22" { port = "2222" }
+        } else if !portEdited && normalizedPort == "2222" {
+          port = "22"
+        }
+      })
+  }
+
+  @ViewBuilder private var routeEditor: some View {
+    ForEach(Array(route.enumerated()), id: \.element) { index, id in
+      HStack {
+        Text(
+          verbatim:
+            "\(index+1). \(workspace.library?.host(id)?.title ?? preferences.text("storage.error.notFound"))"
+        )
+        Spacer()
+        if index > 0 {
+          Button {
+            var ids = route
+            ids.swapAt(index, index - 1)
+            route = ids
+          } label: {
+            Image(systemName: "arrow.up")
+          }
+          .help(preferences.text("route.moveUp"))
+        }
+        Button {
+          route = route.filter { $0 != id }
+        } label: {
+          Image(systemName: "minus.circle")
+        }
+        .help(preferences.text("route.remove"))
+      }.buttonStyle(.borderless)
+    }
+    let available = (workspace.library?.hosts ?? []).filter {
+      $0.id != savedID && !route.contains($0.id)
+        && workspace.library?.connectionOptions(for: $0.id).route.isEmpty == true
+    }
+    Menu(preferences.text("route.add")) {
+      ForEach(available) { host in
+        Button {
+          route = route + [host.id]
+        } label: {
+          Text(verbatim: "\(host.title) · \(host.target.compactEndpoint)")
+        }
+      }
+    }.disabled(available.isEmpty || usedAsJump).accessibilityIdentifier("connectionJumpHost")
+    Copy(usedAsJump ? "storage.error.jumpInUse" : "route.order").font(.caption).foregroundStyle(
+      .secondary)
+    if !validJump && !route.isEmpty { fieldWarning("storage.error.invalidHost") }
+  }
+
+  private var helperUsername: String? {
+    let login = jumpServerUser.trimmingCharacters(in: .whitespacesAndNewlines)
+    let account = jumpServerAssetAccount.trimmingCharacters(in: .whitespacesAndNewlines)
+    let address = jumpServerAssetHost.replacingOccurrences(of: "。", with: ".").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    let value = "\(login)@\(account)@\(address)"
+    guard !hasSavedAssets, HostDraft.validUsername(value),
+      QuickConnectSpec.assetParts(value)?.login == login
+    else { return nil }
+    return value
+  }
+  private var canApplyJumpServerHelper: Bool { helperUsername != nil }
+
   private func syncJumpServerUsernameIfReady() {
-    let user = jumpServerUser.trimmingCharacters(in: .whitespacesAndNewlines)
-    let assetAccount = jumpServerAssetAccount.trimmingCharacters(in: .whitespacesAndNewlines)
-    let assetHost =
-      jumpServerAssetHost
-      .replacingOccurrences(of: "。", with: ".")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !user.isEmpty, !assetAccount.isEmpty, !assetHost.isEmpty else { return }
-    username = "\(user)@\(assetAccount)@\(assetHost)"
+    guard let helperUsername else { return }
+    username = helperUsername
+    if !portEdited && normalizedPort == "22" { port = "2222" }
+    allowInteractive = true
+    bastionMode = true
   }
 
   private func applyJumpServerDirectFormat() {
-    let user = jumpServerUser.trimmingCharacters(in: .whitespacesAndNewlines)
-    let assetAccount = jumpServerAssetAccount.trimmingCharacters(in: .whitespacesAndNewlines)
-    let assetHost =
-      jumpServerAssetHost
-      .replacingOccurrences(of: "。", with: ".")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !user.isEmpty, !assetAccount.isEmpty, !assetHost.isEmpty else { return }
-    username = "\(user)@\(assetAccount)@\(assetHost)"
-    if normalizedPort.isEmpty || normalizedPort == "22" {
+    guard let helperUsername, let assetHost = QuickConnectSpec.assetParts(helperUsername)?.address
+    else { return }
+    username = helperUsername
+    if normalizedPort.isEmpty || (normalizedPort == "22" && !portEdited) {
       port = "2222"
     }
     if displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

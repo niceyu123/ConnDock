@@ -20,6 +20,8 @@ private final class TestRemoteFile: RemoteFile, @unchecked Sendable {
 private final class TestDirectory: RemoteFiles, @unchecked Sendable {
   private let lock = NSLock()
   private var closed = false
+  private var loseChannel = false
+  func interruptNextListing() { lock.withLock { loseChannel = true } }
   var wasClosed: Bool { lock.withLock { closed } }
   private var pending: CheckedContinuation<Void, Never>?
   var isWaiting: Bool { lock.withLock { pending != nil } }
@@ -35,6 +37,14 @@ private final class TestDirectory: RemoteFiles, @unchecked Sendable {
   override func remove(path: String) async throws {}
   override func rename(source: String, destination: String) async throws {}
   override func listDirectory(path: String) async throws -> RemoteDirectoryListing {
+    if lock.withLock({
+      defer { loseChannel = false }
+      return loseChannel
+    }) {
+      throw RemoteFailure.Failure(code: .connectionLost)
+    }
+    if path == "/gone" { throw RemoteFailure.Failure(code: .notFound) }
+    if path == "/blocked" { throw RemoteFailure.Failure(code: .permissionDenied) }
     if path == "/large" {
       let rows = (1...512).map {
         RemoteFileEntry(
@@ -180,6 +190,96 @@ final class RemoteServicesTests: XCTestCase {
     RemoteFileEntry(
       name: name, kind: kind, size: nil, modifiedSeconds: nil, permissions: nil,
       uid: nil, gid: nil, ownerName: nil, groupName: nil)
+  }
+
+  func testRememberedAssetDirectoryFallsBackOnce() async throws {
+    for start in ["/large", "/gone", "/blocked"] {
+      let connection = TestServiceConnection(noHandle: .init())
+      let files = RemoteFilesModel(connection: connection, directAsset: true)
+      files.initialAssetPath = start
+      var visited = [String]()
+      files.onAssetDirectory = { visited.append($0) }
+      files.setConnected(true)
+      files.browse()
+      try await waitFor { !files.isLoading }
+      XCTAssertEqual(visited, [start == "/large" ? "/large" : "."])
+      XCTAssertNil(files.errorKey)
+      XCTAssertEqual(connection.clients.count, 1)
+      files.endSession(userInitiated: true)
+      XCTAssertNil(files.onAssetDirectory)
+    }
+  }
+
+  func testDirectAssetFirstListingCanFinishWhenCollapsedAndReusesChannel() async throws {
+    let connection = TestServiceConnection(noHandle: .init())
+    let files = RemoteFilesModel(connection: connection, directAsset: true)
+    files.setConnected(true)
+    files.browse("/large")
+    files.pauseBrowser()
+    XCTAssertTrue(files.isLoading)
+    try await waitFor { !files.isLoading }
+    XCTAssertEqual(files.entries.count, 512)
+    XCTAssertNotNil(files.firstOpenMilliseconds)
+    XCTAssertNotNil(files.firstListMilliseconds)
+    let client = try XCTUnwrap(connection.clients.first)
+    files.resumeBrowser()
+    XCTAssertFalse(files.isLoading)
+    files.browse("/large")
+    try await waitFor { !files.isLoading }
+    XCTAssertEqual(connection.clients.count, 1)
+    XCTAssertFalse(client.wasClosed)
+    files.setConnected(false)
+    XCTAssertTrue(client.wasClosed)
+  }
+
+  func testSFTPChannelRetryRetainsListingAndMultipleSelection() async throws {
+    let connection = TestServiceConnection(noHandle: .init())
+    let files = RemoteFilesModel(connection: connection)
+    files.setConnected(true)
+    defer { files.setConnected(false) }
+    files.browse("/large")
+    try await waitFor { !files.isLoading }
+    files.selectAll(Array(files.entries.prefix(3)))
+    let selection = files.selectedNames
+    XCTAssertEqual(selection.count, 3)
+    let client = try XCTUnwrap(connection.clients.first)
+    client.interruptNextListing()
+    files.browse("/large")
+    try await waitFor { !files.isLoading }
+    XCTAssertNotNil(files.channelIssue)
+    XCTAssertTrue(client.wasClosed)
+    XCTAssertEqual(files.selectedNames, selection)
+    XCTAssertEqual(files.entries.count, 512)
+    files.retryBrowse()
+    try await waitFor { !files.isLoading }
+    XCTAssertNil(files.channelIssue)
+    XCTAssertNil(files.errorKey)
+    XCTAssertEqual(files.path, "/large")
+    XCTAssertEqual(files.selectedNames, selection)
+    XCTAssertEqual(connection.clients.count, 2)
+  }
+
+  func testReturningToFileBrowserRestoresPositionAndSelectionAfterReopeningChannel() async throws {
+    let files = RemoteFilesModel(connection: TestServiceConnection(noHandle: .init()))
+    files.setConnected(true)
+    defer { files.setConnected(false) }
+    files.browse("/large")
+    try await waitFor { !files.isLoading }
+    files.selectAll(Array(files.entries.prefix(3)))
+    let names = files.selectedNames
+    XCTAssertEqual(names.count, 3)
+    let top = RemoteNameID("file250")
+    files.topVisibleEntry = top
+    files.browse("/large")
+    files.pauseBrowser()
+    files.resumeBrowser()
+    try await waitFor { !files.isLoading }
+    XCTAssertEqual(files.selectedNames, names)
+    XCTAssertEqual(files.topVisibleEntry, top)
+    files.browse("/other")
+    try await waitFor { !files.isLoading }
+    XCTAssertTrue(files.selectedNames.isEmpty)
+    XCTAssertNil(files.topVisibleEntry)
   }
 
   func testSharedTreeOpeningAndLateCancelledFailureRespectReplacement() async throws {
@@ -411,6 +511,49 @@ final class RemoteServicesTests: XCTestCase {
   }
 
   #if os(macOS)
+    func testOverviewTrendRetentionRangesAndWorkload() async throws {
+      let model = ServerMonitorModel(connection: TestServiceConnection(noHandle: .init()))
+      model.intervalSeconds = 0
+      model.setConnected(true)
+      defer { model.setConnected(false) }
+      model.setVisible(true, on: .overview)
+      model.start()
+      try await waitFor { model.trendHistory.count == 451 }
+      model.togglePaused()
+      XCTAssertEqual(model.trendHistory.count, 451)
+      XCTAssertEqual(model.history.count, 120)
+      let end = Date()
+      var metrics = try XCTUnwrap(model.history.last?.metrics)
+      metrics.receiveBytesPerSecond = 1024
+      metrics.transmitBytesPerSecond = 2048
+      let samples = (0...450).map { index in
+        metrics.cpuPercent = Double(index % 100)
+        let point = MonitorPoint(
+          date: end.addingTimeInterval(Double(index - 450) * 2), metrics: metrics)
+        return TrendSample(point, segment: index < 300 ? 1 : 2)
+      }
+      let minute = MonitorUsage.readings(samples, kind: .cpu, minutes: 1, endingAt: end)
+      XCTAssertEqual(minute.count, 31)
+      XCTAssertEqual(minute.map(\.value).max(), 50)
+      XCTAssertEqual(minute.map(\.value).reduce(0, +) / Double(minute.count), 35)
+      XCTAssertEqual(
+        MonitorUsage.readings(samples, kind: .memory, minutes: 5, endingAt: end).count, 151)
+      let full = MonitorUsage.readings(samples, kind: .network, minutes: 15, endingAt: end)
+      XCTAssertEqual(Set(full.map(\.segment)), [1, 2])
+      XCTAssertEqual(full.last?.value, 3072)
+      var times: [Double] = []
+      for _ in 0..<21 {
+        let start = ProcessInfo.processInfo.systemUptime
+        var count = 0
+        for _ in 0..<8 {
+          count += MonitorUsage.readings(samples, kind: .cpu, minutes: 15, endingAt: end).count
+        }
+        times.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        XCTAssertEqual(count, 8 * 451)
+      }
+      print("WorkspaceOverview eight_series_451_points_ms=\(times.sorted()[10])")
+    }
+
     func testMonitorRedrawAtChangingPanelWidths() async throws {
       let model = ServerMonitorModel(connection: TestServiceConnection(noHandle: .init()))
       model.intervalSeconds = 0
@@ -446,6 +589,35 @@ final class RemoteServicesTests: XCTestCase {
       print("WorkspaceData chartResize median_ms=\(times.sorted()[15])")
     }
   #endif
+
+  func testMonitorSwitchesSurfacesWithoutStartingOrDuplicatingCollection() async throws {
+    let model = ServerMonitorModel(connection: TestServiceConnection(noHandle: .init()))
+    model.setConnected(true)
+    defer { model.setConnected(false) }
+    model.setVisible(true, on: .overview)
+    XCTAssertTrue(model.isPaused)
+    XCTAssertFalse(model.isCollecting)
+    model.start()
+    try await waitFor { model.history.count == 1 }
+    model.setVisible(true, on: .inspector)
+    model.setVisible(false, on: .overview)
+    XCTAssertTrue(model.isCollecting)
+    XCTAssertTrue(model.hasCurrentSample)
+    XCTAssertEqual(model.history.count, 1)
+    model.setForeground(false)
+    XCTAssertFalse(model.isCollecting)
+    XCTAssertFalse(model.hasCurrentSample)
+    model.setForeground(true)
+    XCTAssertTrue(model.isCollecting)
+    model.setVisible(false, on: .inspector)
+    XCTAssertFalse(model.isCollecting)
+    model.togglePaused()
+    model.setVisible(true, on: .overview)
+    XCTAssertFalse(model.isCollecting)
+    model.setConnected(false)
+    XCTAssertNil(model.latest)
+    XCTAssertTrue(model.history.isEmpty)
+  }
 
   func testIntervalChangeWakesLongSleep() async throws {
     let model = ServerMonitorModel(connection: TestServiceConnection(noHandle: .init()))
@@ -555,6 +727,32 @@ final class RemoteServicesTests: XCTestCase {
     XCTAssertEqual(cache.cpu.map(\.id), [1])
     XCTAssertEqual(cache.network.map(\.index), [1, 1])
     XCTAssertEqual(cache.memory.map(\.value), [40, 40])
+    XCTAssertTrue(cache.disk.isEmpty)
+    var fullDisk = history[1].metrics
+    fullDisk.diskTotal = 100
+    fullDisk.diskPercent = 93
+    let diskPoint = MonitorPoint(date: Date(), metrics: fullDisk)
+    cache.update(history: history + [diskPoint], limit: 3)
+    XCTAssertEqual(cache.disk.map(\.value), [93])
+    #if os(macOS)
+      XCTAssertNil(MonitorUsage(metrics: nil).highest)
+      XCTAssertEqual(MonitorUsage(metrics: fullDisk).highest?.kind, .disk)
+      XCTAssertEqual(MonitorUsage(metrics: history[0].metrics).highest?.kind, .memory)
+      XCTAssertEqual(MonitorUsage(metrics: history[1].metrics).highest?.kind, .cpu)
+      let now = Date()
+      let old = MonitorPoint(date: now.addingTimeInterval(-61), metrics: history[1].metrics)
+      let data = ([old] + history + [sample(.nan, nil, nil)]).map { TrendSample($0, segment: 0) }
+      let points = MonitorUsage.readings(data, kind: .cpu, minutes: 1, endingAt: Date())
+      XCTAssertEqual(
+        MonitorUsage.readings(data, kind: .network, minutes: 1, endingAt: Date()).map(\.value), [30]
+      )
+      XCTAssertEqual(MonitorUsage.readings(data, kind: .cpu, minutes: 5, endingAt: Date()).count, 2)
+      XCTAssertEqual(points.map(\.value), [60])
+      let palette = WorkspacePalette(scheme: .dark)
+      XCTAssertNil(MetricKind.cpu.alertColor(for: 74.9, palette: palette))
+      XCTAssertEqual(MetricKind.memory.alertColor(for: 75, palette: palette), palette.warning)
+      XCTAssertEqual(MetricKind.disk.alertColor(for: 90, palette: palette), palette.critical)
+    #endif
     cache.update(history: history, limit: 1)
     XCTAssertEqual(cache.cpu.map(\.id), [0])
     cache.update(history: [sample(120, .nan, nil)], limit: 1)
@@ -562,6 +760,7 @@ final class RemoteServicesTests: XCTestCase {
     XCTAssertTrue(cache.network.isEmpty)
     cache.update(history: [], limit: 1)
     XCTAssertTrue(cache.cpu.isEmpty)
+    XCTAssertTrue(cache.disk.isEmpty)
   }
 
   func testLargeListingReusesOnlyMatchingDirectoryAndOrder() async throws {

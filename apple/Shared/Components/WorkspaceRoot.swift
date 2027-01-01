@@ -7,10 +7,57 @@ public struct WorkspaceRoot: View {
   @State private var hostEditorDismissed = true
   @State private var quickConnectDismissed = true
   @State private var afterQuickConnect: (() -> Void)?
+  @State private var afterAssets: (() -> Void)?
   @State private var groupEditorDismissed = true
   public init() {}
 
   #if os(macOS)
+    private func bulkCloseSheet(_ request: WorkspaceState.BulkClose) -> some View {
+      VStack(alignment: .leading, spacing: 14) {
+        Text(
+          verbatim: String(
+            format: preferences.text("terminal.tab.closeCount"), request.entries.count)
+        )
+        .font(.headline)
+        Copy("terminal.tab.closeDetail").foregroundStyle(.secondary).fixedSize(
+          horizontal: false, vertical: true)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(request.entries) { entry in
+              VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: entry.tab.displayTitle(preferences)).fontWeight(.medium)
+                if let endpoint = entry.endpoint {
+                  Text(verbatim: endpoint).foregroundStyle(.secondary)
+                }
+                if !entry.transfers.isEmpty {
+                  Text(
+                    verbatim: String(
+                      format: preferences.text("terminal.end.transfers"), entry.transfers.count))
+                }
+                if !entry.forwards.isEmpty {
+                  Text(
+                    verbatim: String(
+                      format: preferences.text("terminal.end.forwards"), entry.forwards.count))
+                }
+                if !entry.unsaved.isEmpty {
+                  Copy("terminal.end.unsavedDownloads").foregroundStyle(.red)
+                }
+              }
+              Divider()
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(height: min(280, CGFloat(request.entries.count) * 82 + 40))
+        HStack {
+          Spacer()
+          Button(preferences.text("action.cancel")) { workspace.pendingBulkClose = nil }
+            .keyboardShortcut(.cancelAction)
+          Button(preferences.text("terminal.tab.closeConfirm"), role: .destructive) {
+            workspace.confirmBulkClose(request)
+          }.accessibilityIdentifier("terminal.confirmBulkClose")
+        }
+      }.padding(20).frame(width: 460)
+    }
+
     private func sessionEndMessage(_ request: WorkspaceState.SessionEndRequest) -> String {
       var lines = [
         request.endpoint,
@@ -36,6 +83,39 @@ public struct WorkspaceRoot: View {
     Group {
       #if os(macOS)
         DesktopWorkspace()
+          .sheet(item: $workspace.detailTab) { item in
+            if let session = workspace.session(for: item.id) { RouteDetails(session: session) }
+          }
+          .sheet(
+            item: $workspace.assetBrowser,
+            onDismiss: {
+              let action = afterAssets
+              afterAssets = nil
+              action?()
+            }
+          ) { browser in
+            if let host = workspace.library?.host(browser.id) {
+              JumpServerAssets(
+                gateway: host, listing: workspace.library?.jumpDirectory.listing(for: host),
+                selection: browser.selection,
+                local: browser.selection.flatMap { id in
+                  workspace.library?.connectionOptions(for: browser.id).assets.first { $0.id == id }
+                }
+              ) { asset in
+                let revision = host.syncRevision
+                let origin = workspace.selectionRevision
+                afterAssets = {
+                  Task { @MainActor in
+                    guard workspace.selectionRevision == origin,
+                      workspace.library?.host(browser.id)?.syncRevision == revision
+                    else { return }
+                    await workspace.connectSavedHost(browser.id, newTab: true, asset: asset)
+                  }
+                }
+              }
+            }
+          }
+          .sheet(item: $workspace.pendingBulkClose) { request in bulkCloseSheet(request) }
           .alert(
             preferences.text(
               workspace.pendingSessionEnd?.unsavedDownloads.isEmpty == false
@@ -56,6 +136,9 @@ public struct WorkspaceRoot: View {
             }
           } message: { request in
             Text(verbatim: sessionEndMessage(request))
+          }
+          .onChange(of: preferences.rememberJumpPath) { _, enabled in
+            if !enabled { workspace.library?.jumpDirectory.clearPaths() }
           }
           .task { await workspace.observeNetwork() }
           .onReceive(
@@ -145,11 +228,13 @@ public struct WorkspaceRoot: View {
     }
     .task {
       #if os(macOS)
+        workspace.sessionPreferences = preferences
         workspace.configureMCP(preferences: preferences)
       #endif
       await workspace.library?.retryCredentialCleanup()
     }
     .environment(\.locale, preferences.language.locale)
+    .environment(\.workspaceAccent, preferences.workspaceAccent)
     .preferredColorScheme(preferences.appearance.colorScheme)
   }
 }
@@ -166,6 +251,7 @@ public struct WorkspaceRoot: View {
   }
 
   struct DesktopWorkspace: View {
+    @Environment(\.workspacePalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var activeState
     @State private var sidebarPreview: Double?
@@ -175,12 +261,11 @@ public struct WorkspaceRoot: View {
 
     @Environment(AppPreferences.self) private var preferences
     @Environment(WorkspaceState.self) private var workspace
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
       @Bindable var preferences = preferences
       @Bindable var workspace = workspace
-      let palette = WorkspacePalette(scheme: scheme)
+      let overview = workspace.selectedTab?.isMonitor == true
       let sideLimit = max(200, min(340, (Double(windowSize.width) - 640) / 2))
       let inspectorLimit = max(240, min(360, (Double(windowSize.width) - 600) / 2))
       let bottomLimit = max(160, min(420, Double(windowSize.height) - 410))
@@ -212,7 +297,11 @@ public struct WorkspaceRoot: View {
             )
             .accessibilityIdentifier("toggleSidebar")
 
-            BrandIcon(size: 18)
+            if let service = workspace.mcp, !service.activities.isEmpty {
+              MCPActivityButton(service: service)
+            } else {
+              BrandIcon(size: 18)
+            }
             Spacer(minLength: 0)
           }
           .frame(width: leftClusterWidth)
@@ -244,7 +333,8 @@ public struct WorkspaceRoot: View {
                   .foregroundStyle(preferences.inspectorVisible ? .primary : .secondary)
                   .frame(width: 26, height: 26)
               }
-              .buttonStyle(SidebarButtonStyle())
+              .buttonStyle(SidebarButtonStyle(selected: preferences.inspectorVisible && !overview))
+              .disabled(overview)
               .accessibilityLabel(
                 preferences.text(
                   preferences.inspectorVisible ? "layout.hideInspector" : "layout.showInspector")
@@ -278,7 +368,7 @@ public struct WorkspaceRoot: View {
               TerminalWorkspace(showTabs: false)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-              if preferences.filesVisible {
+              if preferences.filesVisible && !overview {
                 ResizableDivider(
                   dimension: $preferences.filesHeight, preview: $filesPreview, axis: .vertical,
                   range: 160...bottomLimit, direction: -1,
@@ -286,18 +376,18 @@ public struct WorkspaceRoot: View {
               }
               FilesPanel()
                 .frame(
-                  height: preferences.focusMode
+                  height: preferences.focusMode || overview
                     ? 0
                     : (preferences.filesVisible
                       ? min(filesPreview ?? preferences.filesHeight, bottomLimit) : 34)
                 )
                 .clipped()
-                .allowsHitTesting(!preferences.focusMode)
-                .accessibilityHidden(preferences.focusMode)
+                .allowsHitTesting(!preferences.focusMode && !overview)
+                .accessibilityHidden(preferences.focusMode || overview)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if preferences.inspectorVisible {
+            if preferences.inspectorVisible && !overview {
               ResizableDivider(
                 dimension: $preferences.inspectorWidth, preview: $inspectorPreview,
                 axis: .horizontal,
@@ -376,6 +466,20 @@ public struct WorkspaceRoot: View {
         window.styleMask.insert(.fullSizeContentView)
       }
 
+      override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // AppKit can resolve the window's Close item before the SwiftUI tab command.
+        // Handle only this workspace, leaving sheets and Settings to their own windows.
+        if event.type == .keyDown, event.charactersIgnoringModifiers == "w",
+          event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+          let workspace, workspace.acceptsWorkspaceCommands, window === workspace.workspaceWindow,
+          workspace.tabs.count > 1 || workspace.selectedTab?.isWelcome != true
+        {
+          if !event.isARepeat { workspace.requestSessionEnd(workspace.selection) }
+          return true
+        }
+        return super.performKeyEquivalent(with: event)
+      }
+
       override func mouseDown(with event: NSEvent) {
         guard let window else { return }
         // Even a full strip leaves a separate background beside the brand.
@@ -435,7 +539,7 @@ public struct WorkspaceRoot: View {
         SettingsLink { Text(verbatim: preferences.text("settings.menu")) }.keyboardShortcut(",")
       }
       CommandGroup(after: .newItem) {
-        if enabled {
+        if enabled, workspace.tabs.count > 1 || workspace.selectedTab?.isWelcome != true {
           Button(preferences.text("action.closeTab")) {
             guard enabled else { return }
             workspace.requestSessionEnd(workspace.selection)
@@ -457,10 +561,12 @@ public struct WorkspaceRoot: View {
             guard enabled else { return }
             workspace.splitSelected(axis: .horizontal)
           }.keyboardShortcut("d")
+            .disabled(workspace.selectedTab?.isMonitor == true)
           Button(preferences.text("terminal.split.vertical")) {
             guard enabled else { return }
             workspace.splitSelected(axis: .vertical)
           }.keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(workspace.selectedTab?.isMonitor == true)
           Button(preferences.text("terminal.split.other")) {
             guard enabled else { return }
             workspace.focusOtherPane()
@@ -473,9 +579,18 @@ public struct WorkspaceRoot: View {
           }
           .keyboardShortcut("s", modifiers: [.command, .option])
           .disabled(workspace.selectedSplit == nil)
+          Button(
+            preferences.text(
+              workspace.isPaneZoomed ? "terminal.split.restore" : "terminal.split.zoom")
+          ) {
+            guard enabled else { return }
+            workspace.togglePaneZoom(workspace.selection)
+          }.keyboardShortcut(.return, modifiers: [.command, .shift])
+            .disabled(workspace.selectedSplit == nil)
           Menu(preferences.text("terminal.split.title")) {
             TerminalSplitMenu().environment(preferences).environment(workspace)
           }
+          .disabled(workspace.selectedTab?.isMonitor == true)
           Divider()
           Button(preferences.text(preferences.focusMode ? "layout.exitFocus" : "layout.enterFocus"))
           {
@@ -485,9 +600,10 @@ public struct WorkspaceRoot: View {
             .keyboardShortcut("b")
           Toggle(preferences.text("layout.inspector"), isOn: $preferences.inspectorVisible)
             .keyboardShortcut("i")
+            .disabled(workspace.selectedTab?.isMonitor == true)
           Toggle(preferences.text("layout.files"), isOn: $preferences.filesVisible)
-            .keyboardShortcut(
-              "j")
+            .keyboardShortcut("j")
+            .disabled(workspace.selectedTab?.isMonitor == true)
           Divider()
           Button(preferences.text("terminal.commandInput.title")) {
             guard enabled, let session = workspace.commandBarSession else { return }

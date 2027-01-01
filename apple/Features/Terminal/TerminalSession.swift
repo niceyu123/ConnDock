@@ -14,7 +14,9 @@ struct ConnectionTarget: Equatable, Sendable {
     authenticationMethod ?? (usesPrivateKey ? .ed25519 : .password)
   }
 
-  var title: String { displayName.isEmpty ? host : displayName }
+  var title: String {
+    displayName.isEmpty ? (QuickConnectSpec.assetParts(username)?.address ?? host) : displayName
+  }
   var compactEndpoint: String {
     let address = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
     return "\(username)@\(address)" + (port == 22 ? "" : ":\(port)")
@@ -42,6 +44,154 @@ final class TerminalSession {
   let isConnectionTest: Bool
   let connectionOptions: HostConnectionOptions
   private(set) var jumpSession: TerminalSession?
+  var jumpAsset: JumpAsset?
+  var openFilesOnConnect = false
+  var preloadFiles = false
+  var initialAssetPath: String?
+  var onAssetDirectory: ((String) -> Void)?
+  enum AssetStage { case waiting, unconfirmed, ready, rejected }
+  private(set) var assetStage: AssetStage?
+  var terminalReady: Bool { isConnected && (assetStage == nil || assetStage == .ready) }
+  @ObservationIgnored private(set) var lastTerminalOutputAt: Date?
+  private(set) var endedAt: Date?
+  private(set) var assetReadyMilliseconds: Int?
+  nonisolated static func looksLikePrompt(_ greeting: String) -> Bool {
+    let normalized = greeting.replacingOccurrences(
+      of: #"\x1B\][^\x07\r\n]*(?:\x07|\x1B\\)|\x1B\[[0-?]*[ -/]*[@-~]"#, with: "",
+      options: .regularExpression)
+    let line =
+      normalized.split(whereSeparator: \.isNewline).last?.trimmingCharacters(in: .whitespaces) ?? ""
+    guard let last = line.last, ["$", "#", "%", "❯", "➜"].contains(last) else { return false }
+    guard line.count <= 512, !line.localizedCaseInsensitiveContains("jumpserver") else {
+      return false
+    }
+    if last == "%", line.dropLast().last?.isNumber == true { return false }
+    if last == "#", line.count > 1, line.allSatisfy({ $0 == "#" }) { return false }
+    return true
+  }
+  var assetLogin: String? {
+    jumpAsset?.account
+      ?? (connectionOptions.bastionMode
+        ? QuickConnectSpec.assetParts(target.username)?.account : nil)
+  }
+  var displayEndpoint: String {
+    guard let address = assetAddress, let login = assetLogin else { return target.compactEndpoint }
+    return "\(login)@\(address)"
+  }
+  @ObservationIgnored private var assetReadyTask: Task<Void, Never>?
+  @ObservationIgnored private var earlyMessage = Data()
+  @ObservationIgnored private var assetIssue: String?
+  private func inspectAssetGreeting(_ bytes: Data) {
+    guard connectedAt != nil, assetStage == .waiting || assetStage == .unconfirmed else { return }
+    let limit = 4096
+    if bytes.count >= limit {
+      earlyMessage = Data(bytes.suffix(limit))
+    } else {
+      if earlyMessage.count + bytes.count > limit {
+        earlyMessage.removeFirst(earlyMessage.count + bytes.count - limit)
+      }
+      earlyMessage.append(bytes)
+    }
+    let raw = String(decoding: earlyMessage, as: UTF8.self)
+    let greeting = raw.lowercased()
+    if [
+      "account not found", "no matching account", "invalid account", "账号不存在", "未找到账号", "账号不唯一",
+      "没有匹配的账号", "no matched account", "no account found", "no available account", "无法找到账号",
+      "账号未找到", "没有可用的账号",
+    ].contains(where: greeting.contains) {
+      assetIssue = "jms.wrongAccount"
+    } else if [
+      "asset not found", "no matching asset", "no matched asset", "no asset found",
+      "no available asset", "资产未找到", "资产不存在", "未找到资产", "资产不唯一", "没有匹配的资产",
+    ]
+    .contains(where: greeting.contains) {
+      assetIssue = "jms.missingAsset"
+    } else if ["authentication failed", "unable to authenticate", "认证失败", "验证失败"].contains(
+      where: greeting.contains)
+    {
+      assetIssue = "jms.authentication"
+    } else if [
+      "permission denied", "no permission", "not authorized", "无权访问", "没有权限", "无权限", "未授权",
+    ].contains(where: greeting.contains) {
+      assetIssue = "jms.accessDenied"
+    }
+    if let assetIssue {
+      assetStage = .rejected
+      earlyMessage.removeAll()
+      localErrorKey = assetIssue
+      failureStage = "jms.assetLogin"
+      if isConnectionTest { disconnect() }
+    } else if Self.looksLikePrompt(raw) {
+      assetStage = .ready
+      assetReadyTask?.cancel()
+      assetReadyTask = nil
+      earlyMessage.removeAll()
+      if let startedAt { assetReadyMilliseconds = Self.elapsedMilliseconds(from: startedAt) }
+      if preloadFiles, !isConnectionTest, canSendInput, let files, !files.isLoading,
+        files.path == nil, files.errorKey == nil
+      {
+        files.browse()
+      }
+      publishConnection()
+    } else if assetStage == .unconfirmed || sentBytes > 0 {
+      earlyMessage.removeAll()
+    }
+  }
+  private func publishConnection() {
+    onConnected?()
+    onConnected = nil
+    testSucceeded = isConnectionTest
+    if isConnectionTest { disconnect() }
+  }
+  private func transportReady() {
+    guard assetAddress != nil, !connectionOptions.filesOnly else {
+      publishConnection()
+      return
+    }
+    guard assetStage == nil else { return }
+    assetStage = .waiting
+    assetReadyTask = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(10)) } catch { return }
+      guard let self, self.isConnected, self.assetStage == .waiting else { return }
+      self.assetStage = .unconfirmed
+      self.earlyMessage.removeAll()
+      self.assetReadyTask = nil
+      if self.isConnectionTest {
+        self.localErrorKey = "jms.unconfirmed"
+        self.failureStage = "jms.assetLogin"
+        self.disconnect()
+      }
+    }
+  }
+  private(set) var failedHop: ConnectionTarget?
+  private(set) var failureStage: String?
+  var routeTargets: [ConnectionTarget] = []
+  func matchesSource(_ source: ConnectionTarget) -> Bool {
+    guard let jumpAsset else { return target.hasSameIdentity(as: source) }
+    return jumpAsset.target(via: source)?.hasSameIdentity(as: target) == true
+  }
+  var assetAddress: String? {
+    jumpAsset?.address
+      ?? (connectionOptions.bastionMode
+        ? QuickConnectSpec.assetParts(target.username)?.address : nil)
+  }
+  var endpointDescription: String {
+    let current = activeStage
+    return current === self ? target.compactEndpoint : current.target.compactEndpoint
+  }
+  var chain: [TerminalSession] {
+    var result = [self]
+    while let parent = result.last?.jumpSession { result.append(parent) }
+    return result
+  }
+  var activeStage: TerminalSession {
+    chain.reversed().first { !$0.isConnected } ?? self
+  }
+  private func recordJumpError(_ jump: TerminalSession) {
+    failedHop = jump.failedHop ?? jump.target
+    failureStage = jump.failureStage ?? jump.statusKey
+    localErrorKey = jump.localErrorKey ?? jump.failure?.localizationKey ?? "ssh.error.jumpFailed"
+  }
   private(set) var authenticationChallenge: InteractiveChallenge?
   var agentAccess: AgentSocketAccess?
   var authenticatedConnection: SshConnection? { isConnected ? connection : nil }
@@ -74,6 +224,29 @@ final class TerminalSession {
     }
     private(set) var health: Health = .idle
     private(set) var checkedAt: Date?
+    private(set) var needsManualCheck = false
+    private var networkInputPaused = false
+    func noteNetworkChange(available: Bool) {
+      cancelProbe()
+      needsManualCheck =
+        isConnected && (connectionOptions.bastionMode || connectionOptions.filesOnly)
+      let shouldPause = !available && connectionOptions.bastionMode
+      guard networkInputPaused != shouldPause else { return }
+      networkInputPaused = shouldPause
+      updateInputAvailability()
+    }
+
+    private func updateInputAvailability() {
+      guard state == .connected else { return }
+      let paused = sleeping || networkInputPaused || isSuspended
+      connection?.setInputSuspended(suspended: paused)
+      if paused {
+        pendingInput.removeAll(keepingCapacity: false)
+        pasteReview = nil
+        inputRetry?.cancel()
+        inputRetry = nil
+      }
+    }
     @ObservationIgnored private var probeTask: Task<Void, Never>?
     @ObservationIgnored private var probeOperation: RemoteOperation?
     var autoReconnect = false
@@ -102,12 +275,14 @@ final class TerminalSession {
   #endif
   @ObservationIgnored private var feedBuffer: [UInt8] = []
   @ObservationIgnored private(set) var receivedBytes = 0
+  @ObservationIgnored private(set) var sentBytes = 0
   private(set) var hasOutput = false
   private(set) var columns: UInt32 = 80
   private(set) var rows: UInt32 = 24
   @ObservationIgnored private var resizePending = false
   private(set) var remoteTitle: String?
   private(set) var remoteDirectory: String?
+  var selectedTool = "files"
   var commandDraft = "" {
     didSet {
       #if os(macOS)
@@ -211,7 +386,7 @@ final class TerminalSession {
   }
   var canSendInput: Bool {
     #if os(macOS)
-      if sleeping { return false }
+      if sleeping || networkInputPaused { return false }
     #endif
     return isConnected && !connectionOptions.filesOnly
   }
@@ -222,8 +397,19 @@ final class TerminalSession {
     }
   }
   var statusKey: String {
+    if state == .connecting, let jumpSession, !jumpSession.isConnected {
+      return "ssh.jump.connecting"
+    }
     if isCheckingConnection { return "ssh.state.checkingConnection" }
     if isSuspended { return "ssh.state.background" }
+    if state == .connected, let assetStage {
+      switch assetStage {
+      case .waiting: return "jms.waitingShell"
+      case .ready: return "jms.shellReady"
+      case .unconfirmed: return "jms.quiet"
+      case .rejected: return "jms.rejected"
+      }
+    }
     if isConnectionTest && testSucceeded && state == .disconnected { return "hosts.testSucceeded" }
     return switch state {
     case .connecting: "ssh.state.connecting"
@@ -251,6 +437,7 @@ final class TerminalSession {
   ) {
     startedAt = .now
     jumpSession = jump
+    routeTargets = (jump?.routeTargets ?? []) + (jump.map { [$0.target] } ?? [])
     if let jump {
       if let transport = jump.authenticatedConnection {
         startConnection(
@@ -258,7 +445,7 @@ final class TerminalSession {
         return
       }
       guard jump.canAwaitTransport else {
-        localErrorKey = "ssh.error.jumpFailed"
+        recordJumpError(jump)
         close()
         return
       }
@@ -275,7 +462,11 @@ final class TerminalSession {
         _ = await iterator.next()
         guard !Task.isCancelled, let self, !self.receivedEnd else { return }
         guard let transport = jump?.authenticatedConnection else {
-          self.localErrorKey = "ssh.error.jumpFailed"
+          if let jump {
+            self.recordJumpError(jump)
+          } else {
+            self.localErrorKey = "ssh.error.jumpFailed"
+          }
           self.close()
           return
         }
@@ -292,17 +483,21 @@ final class TerminalSession {
     authentication: AuthenticationRequest, trustedFingerprint: String?, jump: SshConnection?
   ) {
     do {
-      let connection = try connectAdvanced(
+      let connection = try connectWithKeepalive(
         request: ConnectionRequest(
           host: target.host, port: target.port, username: target.username,
           trustedFingerprint: trustedFingerprint, columns: columns, rows: rows, timeoutSeconds: 20),
         authentication: authentication, transportOnly: connectionOptions.filesOnly,
         allowInteractive: connectionOptions.allowInteractive
-          || target.resolvedAuthenticationMethod == .keyboardInteractive, jump: jump)
+          || target.resolvedAuthenticationMethod == .keyboardInteractive, jump: jump,
+        keepaliveSeconds: UInt32(connectionOptions.keepaliveSeconds))
       self.connection = connection
       resizePending = false
       if !isConnectionTest {
-        files = RemoteFilesModel(connection: connection, target: target)
+        files = RemoteFilesModel(
+          connection: connection, target: target, directAsset: assetAddress != nil)
+        files?.initialAssetPath = initialAssetPath
+        files?.onAssetDirectory = onAssetDirectory
         monitor = ServerMonitorModel(connection: connection)
         tunnels = TunnelSessionModel(connection: connection)
       }
@@ -410,6 +605,7 @@ final class TerminalSession {
       guard isConnected, !isConnectionTest, let connection, probeTask == nil else { return }
       let operation = RemoteOperation()
       probeOperation = operation
+      needsManualCheck = false
       health = .checking
       probeTask = Task { [weak self] in
         let start = ContinuousClock.now
@@ -440,21 +636,17 @@ final class TerminalSession {
 
     func prepareForSleep() {
       cancelProbe()
-      guard state == .connected else { return }
+      guard isActive else { return }
+      needsManualCheck =
+        isConnected && (connectionOptions.bastionMode || connectionOptions.filesOnly)
       sleeping = true
-      connection?.setInputSuspended(suspended: true)
-      pendingInput.removeAll(keepingCapacity: false)
-      pasteReview = nil
-      inputRetry?.cancel()
-      inputRetry = nil
+      updateInputAvailability()
     }
 
     func resumeAfterSleep() {
       guard sleeping else { return }
       sleeping = false
-      if state == .connected && !isSuspended {
-        connection?.setInputSuspended(suspended: false)
-      }
+      updateInputAvailability()
     }
 
     func cancelReconnect() {
@@ -558,6 +750,9 @@ final class TerminalSession {
       case .stateChanged(let state):
         if self.state != .disconnecting && failure == nil { self.state = state }
         if state == .connected && self.state == .connected {
+          #if os(macOS)
+            if networkInputPaused || sleeping { updateInputAvailability() }
+          #endif
           sendPendingResize()
           guard self.state == .connected else { continue }
           if connectedAt == nil { connectedAt = Date() }
@@ -567,11 +762,12 @@ final class TerminalSession {
           files?.setConnected(true)
           monitor?.setConnected(true)
           tunnels?.setConnected(true)
-          testSucceeded = isConnectionTest
+          if openFilesOnConnect && !isConnectionTest {
+            openFilesOnConnect = false
+            files?.browse()
+          }
           notifyJumpStateWatchers()
-          onConnected?()
-          onConnected = nil
-          if isConnectionTest { disconnect() }
+          transportReady()
         }
       case .hostKey(let algorithm, let fingerprint):
         if state != .disconnecting {
@@ -581,13 +777,39 @@ final class TerminalSession {
         }
       case .output(let data):
         guard !data.isEmpty else { continue }
+        #if os(macOS)
+          if needsManualCheck && !networkInputPaused && !sleeping { needsManualCheck = false }
+        #endif
+        lastTerminalOutputAt = Date()
         receivedBytes += data.count
         if !hasOutput { hasOutput = true }
+        if assetStage == .waiting || assetStage == .unconfirmed { inspectAssetGreeting(data) }
         if !hasUnreadOutput { onOutput?() }
         feedBuffer.append(contentsOf: data)
         surface.view.feed(byteArray: feedBuffer[...])
         feedBuffer.removeAll(keepingCapacity: true)
       case .ended(let reason, let error, let status):
+        if assetAddress != nil, state != .disconnecting, localErrorKey == nil, reason != .user {
+          if error == .authenticationFailed, connectedAt != nil {
+            localErrorKey = "jms.authentication"
+            failureStage = "jms.assetLogin"
+          } else if assetStage != .ready, let connectedAt,
+            Date().timeIntervalSince(connectedAt) < 10, sentBytes == 0,
+            reason == .remote || (error != nil && assetIssue != nil)
+          {
+            localErrorKey = assetIssue ?? "jms.earlyClose"
+            failureStage = "jms.assetLogin"
+          }
+        }
+        if connectionOptions.bastionMode, error == .connectionLost, connectedAt != nil,
+          localErrorKey == nil, reason != .user
+        {
+          localErrorKey = "jms.transportLost"
+        }
+        if error != nil || failure != nil {
+          failureStage =
+            failureStage ?? (state == .connected ? "route.transportInterrupted" : statusKey)
+        }
         failure = error ?? failure
         endReason = failure == nil ? reason : .failure
         exitStatus = status
@@ -667,6 +889,7 @@ final class TerminalSession {
       let chunk = pendingInput.prefix(16 * 1024)
       do {
         try connection.sendInput(bytes: chunk)
+        sentBytes += chunk.count
         pendingInput.removeFirst(chunk.count)
       } catch SshError.Failure(let code) where code == .inputBackpressure {
         scheduleInputRetry()
@@ -753,6 +976,12 @@ final class TerminalSession {
 
   // Keep scrollback and pending local exports available on a disconnected tab.
   private func finishSession(userInitiated: Bool) {
+    endedAt = endedAt ?? Date()
+    onAssetDirectory = nil
+    assetReadyTask?.cancel()
+    assetReadyTask = nil
+    earlyMessage.removeAll()
+    assetIssue = nil
     agentAccess = nil
     authenticationChallenge = nil
     startup?.cancel()
@@ -788,6 +1017,7 @@ final class TerminalSession {
   }
 
   private func fail(_ error: Error) {
+    failureStage = failureStage ?? (state == .connected ? "route.transportInterrupted" : statusKey)
     if case SshError.Failure(let code) = error { failure = code } else { failure = .internal }
     state = .failed
   }
@@ -799,6 +1029,7 @@ final class TerminalSession {
     else { return }
     authenticationChallenge = nil
     guard let responses else {
+      localErrorKey = "route.mfaCancelled"
       disconnect()
       return
     }

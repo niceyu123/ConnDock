@@ -465,6 +465,17 @@ final class RemoteFilesModel {
       }.map(\.id))
   }
   private(set) var failedBrowsePath: String?
+  private(set) var channelIssue: String?
+  private(set) var firstOpenMilliseconds: Int?
+  private(set) var firstListMilliseconds: Int?
+  @ObservationIgnored var initialAssetPath: String?
+  @ObservationIgnored var onAssetDirectory: ((String) -> Void)?
+  var openingChannel: Bool { isLoading && browser == nil }
+  private static func elapsed(_ start: ContinuousClock.Instant) -> Int {
+    let elapsed = start.duration(to: .now).components
+    return max(1, Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))
+  }
+  private(set) var openedBrowser = false
   private(set) var subdirectoriesByPath: [RemoteNameID: [String]] = [:] {
     didSet { treeCache = nil }
   }
@@ -483,6 +494,7 @@ final class RemoteFilesModel {
   private(set) var loadedTreePaths: Set<RemoteNameID> = []
   private(set) var loadingTreePaths: Set<RemoteNameID> = []
   private(set) var selectedNames: Set<RemoteNameID> = []
+  @ObservationIgnored var topVisibleEntry: RemoteNameID?
   private var selectionAnchor: String?
   private var cursor: String?
   var selectedName: String? {
@@ -570,8 +582,10 @@ final class RemoteFilesModel {
   @ObservationIgnored private var locationRevision = 0
 
   private let server: RemoteServerIdentity?
+  private let allowsBackgroundFirstListing: Bool
 
-  init(connection: SshConnection, target: ConnectionTarget? = nil) {
+  init(connection: SshConnection, target: ConnectionTarget? = nil, directAsset: Bool = false) {
+    allowsBackgroundFirstListing = directAsset
     self.connection = connection
     server = target.map(RemoteServerIdentity.init)
   }
@@ -599,6 +613,7 @@ final class RemoteFilesModel {
   func endSession(userInitiated: Bool) {
     setConnected(false, userInitiated: userInitiated)
     connection = nil
+    onAssetDirectory = nil
     for transfer in transfers where transfer.task == nil { transfer.releaseAccess() }
   }
 
@@ -639,6 +654,9 @@ final class RemoteFilesModel {
     if uploadRefresh != nil, let path { pendingRefresh.insert(RemoteNameID(path)) }
     cancelUploadRefresh()
     cancelTreeLoads()
+    // Let an explicitly requested first asset listing finish across a quick
+    // collapse or tab switch. Suspension and closing still invalidate it.
+    if path == nil && isLoading && allowsBackgroundFirstListing { return }
     if browsing != nil {
       generation += 1
       opening?.cancel()
@@ -654,6 +672,7 @@ final class RemoteFilesModel {
   func suspendBrowser() {
     browserSuspended = true
     treeCache = nil
+    topVisibleEntry = nil
     lastListingTime = nil
     cancelUploadRefresh()
     pendingRefresh.removeAll()
@@ -843,7 +862,9 @@ final class RemoteFilesModel {
   }
 
   func retryBrowse() {
-    browse(failedBrowsePath, selecting: nil, historyIndex: failedLocationIndex)
+    browse(
+      failedBrowsePath, selecting: selectedName, historyIndex: failedLocationIndex,
+      keepListingOnError: channelIssue != nil)
   }
 
   // Prepare the sorted listing and folder index off MainActor before publishing
@@ -888,7 +909,9 @@ final class RemoteFilesModel {
     guard isConnected else { return }
     if let requestedPath, path?.utf8.elementsEqual(requestedPath.utf8) != true {
       locationRevision += 1
-    } else if let name, entries.contains(where: { $0.name.utf8.elementsEqual(name.utf8) }) {
+    } else if !keepListingOnError, let name,
+      entries.contains(where: { $0.name.utf8.elementsEqual(name.utf8) })
+    {
       selectedName = name
     }
     cancelUploadRefresh()
@@ -896,7 +919,9 @@ final class RemoteFilesModel {
     generation += 1
     let revision = generation
     cancelTreeLoads()
-    let destination = requestedPath ?? path ?? "."
+    let restored = requestedPath == nil && path == nil ? initialAssetPath : nil
+    initialAssetPath = nil
+    let destination = requestedPath ?? path ?? restored ?? "."
     opening?.cancel()
     let operation = RemoteOperation()
     opening = operation
@@ -914,15 +939,28 @@ final class RemoteFilesModel {
         if let existing = browser {
           client = existing
         } else {
+          let began = ContinuousClock.now
           client = try await openFiles(operation: operation)
           guard revision == generation, !Task.isCancelled else {
             client.close()
             return
           }
+          if firstOpenMilliseconds == nil { firstOpenMilliseconds = Self.elapsed(began) }
           browser = client
+          openedBrowser = true
+          channelIssue = nil
         }
-        let directory = try await client.listDirectory(path: destination)
+        let start = ContinuousClock.now
+        let directory: RemoteDirectoryListing
+        do { directory = try await client.listDirectory(path: destination) } catch {
+          guard restored != nil, revision == generation, !Task.isCancelled,
+            remoteCode(error) == .notFound || remoteCode(error) == .permissionDenied
+          else { throw error }
+          directory = try await client.listDirectory(path: ".")
+        }
         try Task.checkCancellation()
+        guard revision == generation else { return }
+        if firstListMilliseconds == nil { firstListMilliseconds = Self.elapsed(start) }
         let samePath = path?.utf8.elementsEqual(directory.path.utf8) == true
         let activeFilter = RemoteFileFilter(
           query: samePath ? fileFilter : "",
@@ -956,25 +994,44 @@ final class RemoteFilesModel {
           if locations.count > 50 { locations.removeFirst() }
           locationIndex = locations.count - 1
         }
+        channelIssue = nil
         lastListingTime = .now
+        onAssetDirectory?(directory.path)
         if !samePath {
+          topVisibleEntry = nil
           fileFilter = ""
           path = directory.path
         }
-        selectedName = name.flatMap { candidate in
-          directory.entries.contains { $0.name.utf8.elementsEqual(candidate.utf8) }
-            ? candidate : nil
+        if samePath && keepListingOnError {
+          // Returning to a session must keep the whole selection, except deleted entries.
+          if prepared.changed {
+            let surviving = Set(directory.entries.lazy.map(\.remoteNameID))
+            retainSelection { surviving.contains(RemoteNameID($0)) }
+            if let topVisibleEntry, !surviving.contains(topVisibleEntry) {
+              self.topVisibleEntry = nil
+            }
+          }
+        } else {
+          selectedName = name.flatMap { candidate in
+            directory.entries.contains { $0.name.utf8.elementsEqual(candidate.utf8) }
+              ? candidate : nil
+          }
         }
       } catch {
         guard revision == generation, !Task.isCancelled else { return }
-        if !keepListingOnError, path == nil || path?.utf8.elementsEqual(destination.utf8) == true {
+        let code = remoteCode(error)
+        let channelFailed =
+          browser == nil || code == .connectionLost || code == .timeout || code == .notConnected
+        if channelFailed { channelIssue = remoteErrorKey(error) }
+        if !keepListingOnError, !channelFailed,
+          path == nil || path?.utf8.elementsEqual(destination.utf8) == true
+        {
           entries = []
           selectedName = nil
         }
         errorKey = remoteErrorKey(error)
         failedBrowsePath = destination
         failedLocationIndex = historyIndex
-        let code = remoteCode(error)
         if code != .notFound && code != .permissionDenied && code != .invalidPath {
           browser?.close()
           browser = nil

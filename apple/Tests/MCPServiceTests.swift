@@ -1,4 +1,5 @@
 #if os(macOS)
+  import Darwin
   import Foundation
   import XCTest
 
@@ -26,6 +27,105 @@
 
   @MainActor
   final class MCPServiceTests: XCTestCase {
+    func testConnectionTimeoutPersistsIndependentlyOfGrants() async throws {
+      let domain = "ConnDock.MCPTimeoutTests.\(UUID())"
+      let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+      defer { defaults.removePersistentDomain(forName: domain) }
+      let library = try HostLibrary(memoryOnly: true, cleanupDefaults: defaults)
+      let service = MCPService(library: library, defaults: defaults, listens: false)
+      XCTAssertEqual(service.connectionTimeoutSeconds, 10)
+      service.setConnectionTimeout(30)
+      service.setConnectionTimeout(0)
+      service.setConnectionTimeout(31)
+      service.shutdown()
+      let restored = MCPService(library: library, defaults: defaults, listens: false)
+      XCTAssertEqual(restored.connectionTimeoutSeconds, 30)
+      XCTAssertFalse(restored.isEnabled)
+      XCTAssertTrue(restored.policy.grants.isEmpty)
+    }
+
+    func testSilentSSHPeerTimesOutAtOriginalDeadline() async throws {
+      // Complete TCP on loopback, but deliberately never send an SSH banner.
+      let fd = socket(AF_INET, SOCK_STREAM, 0)
+      try XCTSkipIf(fd < 0, "Loopback sockets unavailable")
+      defer { Darwin.close(fd) }
+      var address = sockaddr_in()
+      address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+      address.sin_family = sa_family_t(AF_INET)
+      address.sin_addr.s_addr = inet_addr("127.0.0.1")
+      var size = socklen_t(address.sin_len)
+      let bound = withUnsafeMutablePointer(to: &address) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          Darwin.bind(fd, $0, size) == 0 && listen(fd, 1) == 0 && getsockname(fd, $0, &size) == 0
+        }
+      }
+      try XCTSkipUnless(bound, "Cannot listen on loopback")
+      let domain = "ConnDock.MCPTimeoutTests.\(UUID())"
+      let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+      defer { defaults.removePersistentDomain(forName: domain) }
+      let library = try HostLibrary(
+        memoryOnly: true, vault: AutomationOnlyCredentialStorage(), cleanupDefaults: defaults)
+      let port = UInt16(bigEndian: address.sin_port)
+      let host = try await library.saveHost(
+        HostDraft(displayName: "Silent", hostname: "127.0.0.1", port: port, username: "tester"),
+        credential: .password(UUID().uuidString), rememberCredential: true)
+      let trust = HostTrustStore(defaults: defaults)
+      try trust.remember(
+        host: "127.0.0.1", port: port, algorithm: "ssh-ed25519",
+        fingerprint: "SHA256:" + String(repeating: "A", count: 43))
+      let service = MCPService(
+        library: library, defaults: defaults,
+        executor: MCPRemoteExecutor(trustStore: trust), listens: false)
+      defer { service.shutdown() }
+      service.setConnectionTimeout(5)
+      service.setEnabled(true)
+      service.setGrant(MCPHostGrant(host: host, tools: [.getServerMetrics]), for: host.id)
+      let start = ContinuousClock.now
+      let pending = Task {
+        await service.handle(
+          tool: "get_server_metrics",
+          arguments: ["host_id": .string(host.id.uuidString)], source: .init(pid: 1))
+      }
+      defer { pending.cancel() }
+      try await waiting { service.activities.first?.phase == .connecting }
+      let activity = try XCTUnwrap(service.activities.first)
+      XCTAssertEqual(activity.timeoutSeconds, 5)
+      XCTAssertEqual(activity.connectionDeadline, activity.phaseStart + .seconds(5))
+      service.setConnectionTimeout(20)
+      let result = await pending.value
+      let elapsed = start.duration(to: .now)
+      XCTAssertEqual(result.error?.code, "TIMEOUT")
+      XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(4800))
+      XCTAssertLessThan(elapsed, .seconds(9))
+      XCTAssertEqual(service.audit.first?.connectionTimeoutSeconds, 5)
+      XCTAssertEqual(service.connectionTimeoutSeconds, 20)
+      XCTAssertTrue(service.activities.isEmpty)
+      XCTAssertEqual(service.activeRequestCount, 0)
+    }
+
+    func testMultiHopCannotExecuteWithSingleJumpGrants() async throws {
+      let (service, library, host, executor) = try await fixture()
+      let first = try await library.saveHost(
+        HostDraft(displayName: "A", hostname: "a.invalid", username: "ops"))
+      let second = try await library.saveHost(
+        HostDraft(displayName: "B", hostname: "b.invalid", username: "ops"))
+      var draft = HostDraft(host: host)
+      draft.connectionOptions = HostConnectionOptions(jumpHostID: first.id)
+      draft.connectionOptions?.additionalJumps = [second.id]
+      _ = try await library.saveHost(draft)
+      for row in [host, first, second] {
+        service.setGrant(
+          MCPHostGrant(host: row, library: library, tools: [.getServerMetrics]), for: row.id)
+      }
+      service.setEnabled(true)
+      let result = await service.handle(
+        tool: "get_server_metrics", arguments: ["host_id": .string(host.id.uuidString)],
+        source: .init(pid: 1))
+      XCTAssertEqual(result.error?.code, "UNSUPPORTED_ROUTE")
+      XCTAssertTrue(executor.calls.isEmpty)
+      XCTAssertTrue(service.activities.isEmpty)
+    }
+
     func testJumpRequiresItsOwnGrantAndEditsCancelRunningTargetRequests() async throws {
       let (service, library, host, executor) = try await fixture()
       let jump = try await library.saveHost(
@@ -92,11 +192,14 @@
       }
       try await waiting { !service.approvals.isEmpty }
       let approval = try XCTUnwrap(service.approvals.first)
+      XCTAssertEqual(service.activities.first?.phase, .approval)
+      XCTAssertNil(service.activities.first?.connectionDeadline)
       XCTAssertEqual(approval.command, "pwd")
       XCTAssertEqual(approval.target.username, "tester")
       service.resolveApproval(approval.id, allow: false)
       let denial = await denied.value
       XCTAssertEqual(denial.error?.code, "APPROVAL_DENIED")
+      XCTAssertTrue(service.activities.isEmpty)
       XCTAssertTrue(executor.calls.isEmpty)
       let accepted = Task {
         await service.handle(tool: "ssh_exec", arguments: args, source: .init(pid: 7))
@@ -159,7 +262,9 @@
           source: .init(pid: 1))
       }
       try await waiting { !executor.calls.isEmpty }
+      XCTAssertEqual(service.activities.count, 1)
       service.setEnabled(false)
+      XCTAssertTrue(service.activities.isEmpty)
       let result = await running.value
       XCTAssertFalse(result.ok)
       XCTAssertEqual(service.activeRequestCount, 0)

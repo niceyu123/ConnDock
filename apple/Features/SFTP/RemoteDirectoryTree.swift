@@ -28,18 +28,35 @@ struct RemoteDirectoryTreeNode: Identifiable, Equatable, Sendable {
 #if os(macOS)
   struct RemoteDirectoryTree: View {
     @Environment(AppPreferences.self) private var preferences
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.workspacePalette) private var palette
     let model: RemoteFilesModel
     @Binding var expandedPaths: Set<RemoteNameID>
+    var shortcuts: [RemoteBookmark] = []
 
     var body: some View {
-      let palette = WorkspacePalette(scheme: scheme)
       let currentPath = model.path.map { RemoteNameID(RemoteFilesModel.normalizeTreePath($0)) }
       let nodes = model.treeNodes(expanded: expandedPaths)
 
       ScrollViewReader { scroll in
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 1) {
+            if !shortcuts.isEmpty {
+              ForEach(shortcuts) { item in
+                Button {
+                  model.browse(item.path)
+                } label: {
+                  HStack(spacing: 5) {
+                    Image(systemName: "star.fill").font(.caption2).foregroundStyle(palette.warning)
+                    Text(verbatim: item.title).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 2)
+                  }.font(.callout).padding(.horizontal, 6).frame(height: 23)
+                }
+                .buttonStyle(SidebarButtonStyle(selected: currentPath == RemoteNameID(item.path)))
+                .disabled(model.isLoading || !model.isConnected)
+                .help(Text(verbatim: item.path))
+              }
+              Divider().padding(.vertical, 3)
+            }
             ForEach(nodes) { node in
               let isExpanded = expandedPaths.contains(node.id)
               let isCurrent = currentPath == node.id

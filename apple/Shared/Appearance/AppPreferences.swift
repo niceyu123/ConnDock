@@ -43,6 +43,35 @@ public enum TerminalColorPreset: String, CaseIterable, Identifiable, Sendable {
 @MainActor @Observable
 public final class AppPreferences {
   @ObservationIgnored private let defaults: UserDefaults
+  var pinnedHosts: [UUID] {
+    didSet { defaults.set(pinnedHosts.map(\.uuidString), forKey: "start.pins") }
+  }
+  var favoriteOrder: [UUID] {
+    didSet { defaults.set(favoriteOrder.map(\.uuidString), forKey: "hosts.favoriteOrder") }
+  }
+  var groupOrder: [UUID] {
+    didSet { defaults.set(groupOrder.map(\.uuidString), forKey: "hosts.groupOrder") }
+  }
+  var highUsageFirst: Bool {
+    didSet { defaults.set(highUsageFirst, forKey: "monitor.highUsageFirst") }
+  }
+  var trendMinutes: Int { didSet { defaults.set(trendMinutes, forKey: "monitor.minutes") } }
+  var trendKind: MetricKind { didSet { defaults.set(trendKind.rawValue, forKey: "monitor.trend") } }
+
+  // Order preferences contain only local IDs. New rows keep the library order.
+  static func ordered<T>(_ values: [T], by order: [UUID], id: KeyPath<T, UUID>) -> [T] {
+    guard !order.isEmpty else { return values }
+    var lookup = Dictionary(values.map { ($0[keyPath: id], $0) }, uniquingKeysWith: { a, _ in a })
+    let known = order.compactMap { lookup.removeValue(forKey: $0) }
+    return known + values.filter { lookup[$0[keyPath: id]] != nil }
+  }
+  static func moving(_ id: UUID, to target: UUID, in ids: [UUID]) -> [UUID] {
+    guard let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return ids }
+    var result = ids
+    result.insert(result.remove(at: from), at: to)
+    return result
+  }
+
   let remoteBookmarks: RemoteBookmarkStore
   let tunnelRules: TunnelRuleStore
   public var language: AppLanguage {
@@ -50,6 +79,9 @@ public final class AppPreferences {
   }
   public var appearance: AppAppearance {
     didSet { defaults.set(appearance.rawValue, forKey: "app.appearance") }
+  }
+  var workspaceAccent: WorkspaceAccent {
+    didSet { defaults.set(workspaceAccent.rawValue, forKey: "app.workspaceAccent") }
   }
   public var terminalTheme: TerminalTheme {
     didSet { defaults.set(terminalTheme.rawValue, forKey: "terminal.theme") }
@@ -128,6 +160,13 @@ public final class AppPreferences {
   public var sftpTreeWidth: Double {
     didSet { defaults.set(sftpTreeWidth, forKey: "layout.sftpTreeWidth") }
   }
+  enum JumpFileStartup: String, CaseIterable { case manual, afterLogin, previous }
+  var jumpFileStartup: JumpFileStartup {
+    didSet { defaults.set(jumpFileStartup.rawValue, forKey: "jump.fileStartup") }
+  }
+  var rememberJumpPath: Bool {
+    didSet { defaults.set(rememberJumpPath, forKey: "jump.rememberPath") }
+  }
   public var followTerminalDirectory: Bool {
     didSet { defaults.set(followTerminalDirectory, forKey: "sftp.followTerminalDirectory") }
   }
@@ -138,6 +177,20 @@ public final class AppPreferences {
 
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
+    func ids(_ key: String) -> [UUID] {
+      var seen = Set<UUID>()
+      return (defaults.stringArray(forKey: key) ?? []).compactMap(UUID.init(uuidString:)).filter {
+        seen.insert($0).inserted
+      }
+    }
+    pinnedHosts = Array(ids("start.pins").prefix(3))
+    groupOrder = ids("hosts.groupOrder")
+    favoriteOrder = ids("hosts.favoriteOrder")
+    highUsageFirst = defaults.object(forKey: "monitor.highUsageFirst") as? Bool ?? true
+    let minutes = defaults.integer(forKey: "monitor.minutes")
+    trendMinutes = [1, 5, 15].contains(minutes) ? minutes : 1
+    let metric = MetricKind(rawValue: defaults.string(forKey: "monitor.trend") ?? "")
+    trendKind = metric == .disk ? .cpu : metric ?? .cpu
     compactHostRows = defaults.object(forKey: "hosts.compactRows") as? Bool ?? true
     commandBarPinned = defaults.bool(forKey: "layout.commandBarPinned")
     let interval = defaults.integer(forKey: "monitor.interval")
@@ -147,6 +200,8 @@ public final class AppPreferences {
     language =
       AppLanguage(rawValue: defaults.string(forKey: "app.language") ?? "") ?? .simplifiedChinese
     appearance = AppAppearance(rawValue: defaults.string(forKey: "app.appearance") ?? "") ?? .system
+    workspaceAccent =
+      WorkspaceAccent(rawValue: defaults.string(forKey: "app.workspaceAccent") ?? "") ?? .blue
     terminalTheme =
       TerminalTheme(rawValue: defaults.string(forKey: "terminal.theme") ?? "") ?? .followApp
     terminalFont = TerminalFont(rawValue: defaults.string(forKey: "terminal.font") ?? "") ?? .system
@@ -168,6 +223,9 @@ public final class AppPreferences {
     sftpTreeVisible = defaults.object(forKey: "layout.sftpTreeVisible") as? Bool ?? true
     sftpTreeWidth = Self.dimension(
       defaults.double(forKey: "layout.sftpTreeWidth"), fallback: 196, range: 140...320)
+    jumpFileStartup =
+      JumpFileStartup(rawValue: defaults.string(forKey: "jump.fileStartup") ?? "") ?? .manual
+    rememberJumpPath = defaults.bool(forKey: "jump.rememberPath")
     followTerminalDirectory =
       defaults.object(forKey: "sftp.followTerminalDirectory") as? Bool ?? false
     #if os(macOS)

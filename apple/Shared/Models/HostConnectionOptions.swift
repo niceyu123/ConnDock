@@ -13,9 +13,61 @@ enum HostEnvironmentBadge: String, CaseIterable, Codable, Identifiable, Sendable
   var shortKey: String { "host.env.\(rawValue).short" }
 }
 
+struct JumpAsset: Codable, Equatable, Sendable, Identifiable {
+  var id = UUID()
+  var name: String
+  var address: String
+  var account: String
+  var group = ""
+  // The managed label can differ from the actual SSH login.
+  var accountName: String?
+  var remoteID: UUID?
+  var note: String?
+  var favorite: Bool?
+  var pinned: Bool?
+  var searchableText: String {
+    [title, address, account, accountName ?? "", group, note ?? ""].joined(separator: "\n")
+  }
+  var title: String { name.isEmpty ? address : name }
+  func accountLabel(_ format: String) -> String {
+    JumpAccount(username: account, name: accountName).label(format)
+  }
+  func matches(_ other: Self) -> Bool {
+    account == other.account && address.caseInsensitiveCompare(other.address) == .orderedSame
+  }
+  func matches(search: String) -> Bool {
+    let fields = [name, address, account, accountName ?? "", group, note ?? ""]
+    return search.split(whereSeparator: \.isWhitespace).allSatisfy { term in
+      fields.contains { $0.localizedStandardContains(String(term)) }
+    }
+  }
+  var valid: Bool {
+    HostDraft.validHostname(address) && HostDraft.validLabel(address, limit: 253)
+      && HostDraft.validUsername(account) && !account.contains("@")
+      && !account.contains(where: \.isWhitespace)
+      && HostDraft.validLabel(account, limit: 256) && HostDraft.validLabel(name, limit: 256)
+      && HostDraft.validLabel(group, limit: 256)
+      && HostDraft.validLabel(accountName ?? "", limit: 256)
+      && HostDraft.validLabel(note ?? "", limit: 256)
+  }
+  func target(via gateway: ConnectionTarget) -> ConnectionTarget? {
+    guard valid, !gateway.username.isEmpty, gateway.username.filter({ $0 == "@" }).count <= 1 else {
+      return nil
+    }
+    var target = gateway
+    target.displayName = title
+    target.username = "\(gateway.username)@\(account)@\(address)"
+    return HostDraft.validUsername(target.username) ? target : nil
+  }
+}
+
 struct HostConnectionOptions: Codable, Equatable, Sendable {
   var filesOnly = false
   var jumpHostID: UUID?
+  var additionalJumps: [UUID] = []
+  var route: [UUID] { (jumpHostID.map { [$0] } ?? []) + additionalJumps }
+  var keepaliveSeconds = 15
+  var assets: [JumpAsset] = []
   var allowInteractive = false
   var agentFingerprint: String?
   var bastionMode = false
@@ -35,6 +87,7 @@ struct HostConnectionOptions: Codable, Equatable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
+    case additionalJumps, keepaliveSeconds, assets
     case filesOnly, jumpHostID, allowInteractive, agentFingerprint, bastionMode, environmentBadge
   }
 
@@ -42,6 +95,9 @@ struct HostConnectionOptions: Codable, Equatable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     filesOnly = try container.decodeIfPresent(Bool.self, forKey: .filesOnly) ?? false
     jumpHostID = try container.decodeIfPresent(UUID.self, forKey: .jumpHostID)
+    additionalJumps = try container.decodeIfPresent([UUID].self, forKey: .additionalJumps) ?? []
+    keepaliveSeconds = try container.decodeIfPresent(Int.self, forKey: .keepaliveSeconds) ?? 15
+    assets = try container.decodeIfPresent([JumpAsset].self, forKey: .assets) ?? []
     allowInteractive = try container.decodeIfPresent(Bool.self, forKey: .allowInteractive) ?? false
     agentFingerprint = try container.decodeIfPresent(String.self, forKey: .agentFingerprint)
     bastionMode = try container.decodeIfPresent(Bool.self, forKey: .bastionMode) ?? false
@@ -49,11 +105,26 @@ struct HostConnectionOptions: Codable, Equatable, Sendable {
       HostEnvironmentBadge.self, forKey: .environmentBadge)
   }
 
+  func sameSession(as other: Self) -> Bool {
+    var a = self
+    var b = other
+    a.assets = []
+    b.assets = []
+    return a == b
+  }
   var isAdvanced: Bool { self != Self() }
   var hasAdvancedConnectionSettings: Bool {
     filesOnly || jumpHostID != nil || allowInteractive || agentFingerprint != nil || bastionMode
+      || keepaliveSeconds != 15
   }
-  func validate() throws {
+  func validate(gatewayLogin: String? = nil) throws {
+    guard [0, 15, 30, 60, 120].contains(keepaliveSeconds),
+      additionalJumps.isEmpty || jumpHostID != nil,
+      Set(route).count == route.count,
+      assets.isEmpty || (bastionMode && (gatewayLogin ?? "").filter { $0 == "@" }.count <= 1),
+      assets.allSatisfy(\.valid),
+      Set(assets.map(\.id)).count == assets.count
+    else { throw HostLibraryError.invalidHost }
     if let fingerprint = agentFingerprint {
       let suffix = fingerprint.dropFirst(7)
       guard fingerprint.hasPrefix("SHA256:"), suffix.utf8.count == 43,

@@ -40,7 +40,7 @@ final class KeychainTests: XCTestCase {
   }
 }
 
-private actor AutomationOnlyCredentialStorage: CredentialStorage {
+actor AutomationOnlyCredentialStorage: CredentialStorage {
   var interactiveCalls = 0
   var automationCalls = 0
   var value: SavedCredential?

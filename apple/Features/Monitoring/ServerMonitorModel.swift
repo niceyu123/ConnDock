@@ -8,24 +8,55 @@ struct MonitorPoint: Identifiable {
   let metrics: ServerMetrics
 }
 
+// Retain only chart values for the longer ranges, not mount/interface lists.
+struct TrendSample {
+  let date: Date
+  let cpu: Double?
+  let memory: Double?
+  let network: Double?
+  let segment: Int
+
+  init(_ point: MonitorPoint, segment: Int) {
+    date = point.date
+    self.segment = segment
+    cpu = MetricKind.cpu.percent(point.metrics)
+    memory = MetricKind.memory.percent(point.metrics)
+    if let rx = point.metrics.receiveBytesPerSecond, let tx = point.metrics.transmitBytesPerSecond,
+      rx >= 0, tx >= 0, (rx + tx).isFinite
+    {
+      network = rx + tx
+    } else {
+      network = nil
+    }
+  }
+}
+
 @MainActor @Observable
 final class ServerMonitorModel {
+  enum Surface { case inspector, overview }
   private(set) var latest: ServerMetrics?
+  private(set) var isStale = false
+  @ObservationIgnored private(set) var trendHistory: [TrendSample] = []
+  @ObservationIgnored private var expiration: Task<Void, Never>?
   private(set) var history: [MonitorPoint] = []
   var intervalSeconds = 5 {
     didSet {
-      if oldValue != intervalSeconds { delay?.cancel() }
+      if oldValue != intervalSeconds {
+        delay?.cancel()
+        if hasCurrentSample { scheduleExpiry() }
+      }
     }
   }
   @ObservationIgnored private var delay: Task<Void, Never>?
   private(set) var isPaused = true
   private(set) var isCollecting = false
+  private(set) var hasCurrentSample = false
   private(set) var sampledAt: Date?
   private(set) var lastSampleDurationMs: Int?
   private(set) var errorKey: String?
   @ObservationIgnored private let connection: SshConnection
   @ObservationIgnored private var connected = false
-  @ObservationIgnored private var visible = false
+  @ObservationIgnored private var visibleSurfaces = Set<Surface>()
   @ObservationIgnored private var foreground = true
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var collector: RemoteMonitor?
@@ -38,6 +69,7 @@ final class ServerMonitorModel {
 
   deinit {
     delay?.cancel()
+    expiration?.cancel()
     collector?.stop()
     task?.cancel()
   }
@@ -53,11 +85,18 @@ final class ServerMonitorModel {
       sampledAt = nil
       lastSampleDurationMs = nil
       history = []
+      trendHistory = []
     }
   }
-  func setVisible(_ visible: Bool) {
-    self.visible = visible
-    if visible { startIfNeeded() } else { stopTask() }
+  func setVisible(_ visible: Bool, on surface: Surface = .inspector) {
+    // SwiftUI can attach the destination before detaching the source.
+    if visible {
+      visibleSurfaces.insert(surface)
+      startIfNeeded()
+    } else {
+      visibleSurfaces.remove(surface)
+      if visibleSurfaces.isEmpty { stopTask() }
+    }
   }
   func setForeground(_ foreground: Bool) {
     self.foreground = foreground
@@ -86,6 +125,9 @@ final class ServerMonitorModel {
   }
   private func stopTask() {
     generation += 1
+    expiration?.cancel()
+    expiration = nil
+    isStale = false
     delay?.cancel()
     delay = nil
     collector?.stop()
@@ -93,9 +135,11 @@ final class ServerMonitorModel {
     task?.cancel()
     task = nil
     isCollecting = false
+    hasCurrentSample = false
   }
   private func startIfNeeded() {
-    guard connected, visible, foreground, !isPaused, task == nil, errorKey == nil else { return }
+    guard connected, !visibleSurfaces.isEmpty, foreground, !isPaused, task == nil, errorKey == nil
+    else { return }
     let revision = generation
     do {
       let monitor = try connection.startLinuxMonitor()
@@ -140,12 +184,29 @@ final class ServerMonitorModel {
       isCollecting = false
     }
   }
+  private func scheduleExpiry() {
+    expiration?.cancel()
+    guard intervalSeconds > 0 else { return }
+    let timeout = max(12, intervalSeconds * 2 + 2)
+    expiration = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
+      guard let self, isCollecting, hasCurrentSample else { return }
+      isStale = true
+    }
+  }
   private func accept(_ metrics: ServerMetrics, durationMs: Int) {
     let date = Date()
     latest = metrics
+    hasCurrentSample = true
     sampledAt = date
     lastSampleDurationMs = durationMs
-    history.append(MonitorPoint(date: date, metrics: metrics))
+    isStale = false
+    scheduleExpiry()
+    let point = MonitorPoint(date: date, metrics: metrics)
+    history.append(point)
+    trendHistory.append(TrendSample(point, segment: generation))
+    // At the fastest supported interval (2 s), 451 points span fifteen minutes.
+    if trendHistory.count > 451 { trendHistory.removeFirst(trendHistory.count - 451) }
     if history.count > 120 { history.removeFirst(history.count - 120) }
   }
 }

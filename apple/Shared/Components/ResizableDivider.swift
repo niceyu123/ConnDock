@@ -6,7 +6,7 @@
     static let handleThickness: CGFloat = 6
 
     @Environment(AppPreferences.self) private var preferences
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.workspacePalette) private var palette
     @Binding var dimension: Double
     @Binding var preview: Double?
     let axis: Axis
@@ -18,7 +18,6 @@
     @State private var hovered = false
 
     var body: some View {
-      let palette = WorkspacePalette(scheme: scheme)
       let highlighted = hovered || preview != nil
       NativeResizeHandle(
         dimension: $dimension, preview: $preview, axis: axis, range: range, direction: direction,

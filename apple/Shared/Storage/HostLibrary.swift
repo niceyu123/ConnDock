@@ -23,6 +23,7 @@ enum HostLibraryError: Error {
 
 @MainActor @Observable
 final class HostLibrary {
+  let jumpDirectory: JumpAssetDirectory
   private(set) var duplicateTitles = Set<String>()
   private(set) var hosts: [StoredHost] = []
   private(set) var groups: [StoredHostGroup] = []
@@ -46,6 +47,7 @@ final class HostLibrary {
   ) throws {
     self.vault = vault
     self.cleanupDefaults = cleanupDefaults
+    jumpDirectory = JumpAssetDirectory(defaults: cleanupDefaults)
     let schema = Schema(versionedSchema: HostSchemaV5.self)
     let configuration: ModelConfiguration
     if memoryOnly {
@@ -147,7 +149,29 @@ final class HostLibrary {
 
   func isJumpHost(_ id: UUID) -> Bool {
     hosts.contains {
-      $0.id != id && $0.deletedAt == nil && connectionProfiles[$0.id]?.jumpHostID == id
+      $0.id != id && $0.deletedAt == nil && connectionProfiles[$0.id]?.route.contains(id) == true
+    }
+  }
+
+  func updateAssets(_ assets: [JumpAsset], for host: StoredHost, revision: Int64) throws {
+    try beginConfigurationOperation()
+    defer { endConfigurationOperation() }
+    guard self.host(host.id) === host, host.syncRevision == revision else {
+      throw HostLibraryError.conflict
+    }
+    var options = connectionOptions(for: host.id)
+    let previous = options.assets
+    options.assets = assets
+    try options.validate(gatewayLogin: host.username)
+    do {
+      try setConnectionOptions(options, for: host.id)
+      host.syncRevision += 1
+      host.updatedAt = Date()
+      try commit()
+      jumpDirectory.prune(host.id, previous: previous, updated: assets)
+    } catch {
+      context.rollback()
+      throw error
     }
   }
 
@@ -216,8 +240,8 @@ final class HostLibrary {
     draft.displayName = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
     try validate(draft)
     if let options = draft.connectionOptions {
-      try options.validate()
-      if let jumpID = options.jumpHostID {
+      try options.validate(gatewayLogin: draft.username)
+      for jumpID in options.route {
         if let id = draft.id, isJumpHost(id) { throw HostLibraryError.jumpInUse }
         guard jumpID != draft.id, let jump = host(jumpID),
           connectionOptions(for: jump.id).jumpHostID == nil
@@ -284,6 +308,9 @@ final class HostLibrary {
       if let createdReference { await retire(createdReference) }
       throw error
     }
+    if !identityUnchanged || !connectionOptions(for: row.id).bastionMode {
+      jumpDirectory.forget(row.id)
+    }
     if leavingAgent { clearAgentPreferences(row.id) }
     onHostConfigurationChanged?()
     if let oldReference, oldReference != newReference { await retire(oldReference) }
@@ -338,6 +365,7 @@ final class HostLibrary {
       context.rollback()
       throw error
     }
+    jumpDirectory.forget(id)
     clearAgentPreferences(id)
     onHostConfigurationChanged?()
     if let reference { await retire(reference) }
@@ -499,7 +527,7 @@ final class HostLibrary {
         }
       }
       for (item, _) in newHosts {
-        if let jumpID = item.configuration.connectionOptions?.jumpHostID {
+        for jumpID in item.configuration.connectionOptions?.route ?? [] {
           // Neither local nor intra-archive duplicates may introduce an extra hop.
           guard let mappedID = mapping[jumpID], let route = routes[mappedID],
             route.jump == nil, route.auth == sourceByID[jumpID]?.authMethod
@@ -543,8 +571,15 @@ final class HostLibrary {
         context.insert(row)
         row.groupID = item.configuration.groupID.flatMap { groupMapping[$0] }
         var options = item.configuration.connectionOptions ?? HostConnectionOptions()
-        options.jumpHostID = options.jumpHostID.flatMap { mapping[$0] }
-        guard options.jumpHostID != row.id else { throw ConfigurationArchiveError.route }
+        let mapped = try options.route.map { id in
+          guard let newID = mapping[id], newID != row.id else {
+            throw ConfigurationArchiveError.route
+          }
+          return newID
+        }
+        guard Set(mapped).count == mapped.count else { throw ConfigurationArchiveError.route }
+        options.jumpHostID = mapped.first
+        options.additionalJumps = Array(mapped.dropFirst())
         // Imported rows have fresh IDs. No existing option or label row can belong to them.
         try options.validate()
         if options.isAdvanced {

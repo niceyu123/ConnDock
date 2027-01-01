@@ -200,14 +200,13 @@ extension FileTransfer {
 }
 
 private struct CapsuleProgressBar: View {
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let progress: Double?
   let tint: Color
   var height: CGFloat = 3.5
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     if let progress {
       let clamped = min(max(progress, 0), 1)
       GeometryReader { geo in
@@ -232,7 +231,7 @@ private struct CapsuleProgressBar: View {
 
 struct FloatingTransferToast: View {
   @Environment(AppPreferences.self) private var preferences
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   let model: RemoteFilesModel
   let transfer: FileTransfer
   let activeCount: Int
@@ -243,7 +242,6 @@ struct FloatingTransferToast: View {
   private var isRunning: Bool { transfer.status.isActive }
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     let statusColor = transfer.indicatorColor(palette)
     VStack(alignment: .leading, spacing: 7) {
       HStack(spacing: 8) {
@@ -381,7 +379,7 @@ struct FloatingTransferToast: View {
         .strokeBorder(palette.border, lineWidth: 0.85)
     }
     .shadow(
-      color: Color.black.opacity(scheme == .dark ? 0.42 : 0.12),
+      color: Color.black.opacity(palette.scheme == .dark ? 0.42 : 0.12),
       radius: 10, x: 0, y: 4
     )
     .opacity(dismissed ? 0 : 1)
@@ -414,7 +412,7 @@ private func formatTransferBytes(_ bytes: UInt64, locale: Locale) -> String {
 
 private struct TransferRow: View {
   @Environment(AppPreferences.self) private var preferences
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   let model: RemoteFilesModel
   let transfer: FileTransfer
   let alignColumns: Bool
@@ -423,7 +421,6 @@ private struct TransferRow: View {
   private var isRunning: Bool { transfer.status.isActive }
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     let barTint = transfer.indicatorColor(palette)
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 10) {

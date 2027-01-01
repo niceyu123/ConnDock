@@ -115,6 +115,126 @@ final class TerminalSplitTests: XCTestCase {
   }
 
   #if os(macOS)
+    func testMonitorOverviewIsUniqueAndPreservesSplitAndFocusedPane() throws {
+      let workspace = try workspace()
+      let first = workspace.selection
+      workspace.splitSelected(axis: .horizontal)
+      let second = workspace.selection
+      workspace.selection = first
+      let split = try XCTUnwrap(workspace.selectedSplit)
+      workspace.showMonitorOverview()
+      let overview = workspace.selection
+      workspace.showMonitorOverview()
+      XCTAssertEqual(workspace.selection, overview)
+      XCTAssertTrue(workspace.selectedTab?.isMonitor == true)
+      XCTAssertTrue(workspace.connectedTabs.isEmpty)
+      XCTAssertTrue(workspace.visibleTerminalTabs.isEmpty)
+      workspace.focusTerminal(second)
+      XCTAssertEqual(workspace.selection, overview)
+      workspace.splitSelected(axis: .vertical)
+      workspace.splitSelected(with: first, axis: .horizontal)
+      XCTAssertEqual(workspace.tabs.count, 3)
+      XCTAssertEqual(workspace.terminalSplits, [split])
+      workspace.closeTab(overview)
+      XCTAssertEqual(workspace.selection, first)
+      XCTAssertEqual(workspace.visibleTerminalTabs.map(\.id), [first, second])
+      XCTAssertEqual(workspace.selectedSplit, split)
+    }
+
+    func testConnectionFromOverviewAndStartPageHaveIndependentTabs() throws {
+      let workspace = try workspace()
+      let initial = workspace.selection
+      workspace.showMonitorOverview()
+      let overview = workspace.selection
+      workspace.closeTab(initial)
+      workspace.connect(
+        target: ConnectionTarget(
+          displayName: "Test", host: "example.invalid", port: 22, username: "test",
+          usesPrivateKey: false), authentication: .password(password: ""))
+      let terminal = workspace.selection
+      let session = try XCTUnwrap(workspace.selectedSession)
+      defer { session.close() }
+      XCTAssertNotEqual(overview, terminal)
+      XCTAssertNil(workspace.session(for: overview))
+      workspace.splitSelected(with: overview, axis: .vertical)
+      XCTAssertNil(workspace.selectedSplit)
+      workspace.showStart()
+      let start = workspace.selection
+      workspace.showStart()
+      XCTAssertEqual(workspace.selection, start)
+      XCTAssertTrue(workspace.selectedTab?.isWelcome == true)
+      XCTAssertEqual(workspace.tabs.count, 3)
+      XCTAssertTrue(workspace.session(for: terminal) === session)
+    }
+
+    func testDuplicateUnsavedSessionPrefillsNewTabAndRejectsStaleIdentity() async throws {
+      let workspace = try workspace()
+      let target = ConnectionTarget(
+        displayName: "Fixture", host: "example.invalid", port: 2222, username: "test",
+        usesPrivateKey: false)
+      workspace.connect(target: target, authentication: .password(password: ""))
+      let session = try XCTUnwrap(workspace.selectedSession)
+      defer { session.close() }
+      await workspace.duplicateSession(workspace.selection, sessionID: UUID())
+      XCTAssertFalse(workspace.showNewHost)
+      await workspace.duplicateSession(workspace.selection, sessionID: session.id)
+      XCTAssertTrue(workspace.showNewHost)
+      XCTAssertEqual(workspace.reconnectTarget, target)
+      XCTAssertTrue(workspace.editorOpensNewTab)
+      XCTAssertEqual(workspace.tabs.count, 1)
+      workspace.finishHostEditing()
+      XCTAssertFalse(workspace.editorOpensNewTab)
+    }
+
+    func testZoomKeepsSplitAndSwitchingPanesRestoresBoth() throws {
+      let workspace = try workspace()
+      let first = workspace.selection
+      workspace.splitSelected(axis: .vertical)
+      let split = try XCTUnwrap(workspace.selectedSplit)
+      workspace.togglePaneZoom(first)
+      XCTAssertTrue(workspace.isPaneZoomed)
+      XCTAssertEqual(workspace.visibleTerminalTabs.map(\.id), [first])
+      workspace.togglePaneZoom(first)
+      XCTAssertEqual(workspace.visibleTerminalTabs.count, 2)
+      workspace.togglePaneZoom(split.second)
+      workspace.focusOtherPane()
+      XCTAssertFalse(workspace.isPaneZoomed)
+      XCTAssertEqual(workspace.selectedSplit, split)
+      XCTAssertEqual(workspace.selection, first)
+    }
+
+    func testBulkCloseRechecksSnapshotAndSkipsPinnedTabs() throws {
+      let workspace = try workspace()
+      let start = workspace.selection
+      workspace.togglePin(start)
+      workspace.addTerminal()
+      let anchor = workspace.selection
+      workspace.addTerminal()
+      let right = workspace.selection
+      workspace.addTerminal()
+      let last = workspace.selection
+      workspace.requestBulkClose(relativeTo: anchor, rightOnly: true)
+      let cancelled = try XCTUnwrap(workspace.pendingBulkClose)
+      XCTAssertEqual(cancelled.entries.map(\.id), [right, last])
+      workspace.pendingBulkClose = nil
+      workspace.confirmBulkClose(cancelled)
+      XCTAssertEqual(workspace.tabs.count, 4)
+      workspace.requestBulkClose(relativeTo: anchor, rightOnly: false)
+      let changed = try XCTUnwrap(workspace.pendingBulkClose)
+      workspace.togglePin(last)
+      workspace.confirmBulkClose(changed)
+      XCTAssertEqual(workspace.tabs.count, 4)
+      XCTAssertEqual(workspace.operationErrorKey, "terminal.tab.closeChanged")
+      workspace.operationErrorKey = nil
+      workspace.selection = right
+      workspace.requestBulkClose(relativeTo: anchor, rightOnly: false)
+      let confirmed = try XCTUnwrap(workspace.pendingBulkClose)
+      XCTAssertEqual(confirmed.entries.map(\.id), [right])
+      workspace.confirmBulkClose(confirmed)
+      XCTAssertEqual(workspace.tabs.map(\.id), [start, last, anchor])
+      XCTAssertEqual(workspace.selection, anchor)
+    }
+
     func testTabStripKeepsNaturalShortRowsAndClampsLongRows() {
       XCTAssertNil(TabStripLayout.edge(at: 20, width: 0))
       XCTAssertNil(TabStripLayout.edge(at: -1, width: 300))

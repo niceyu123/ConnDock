@@ -60,6 +60,51 @@ final class FoundationTests: XCTestCase {
     XCTAssertFalse(restored.filesVisible)
   }
 
+  func testWorkspaceOrderAndTrendPreferences() {
+    let (preferences, defaults, domain) = isolatedPreferences()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let ids = [UUID(), UUID(), UUID(), UUID()]
+    preferences.pinnedHosts = Array(ids.prefix(3))
+    preferences.favoriteOrder = AppPreferences.moving(ids[0], to: ids[2], in: ids)
+    preferences.groupOrder = AppPreferences.moving(ids[3], to: ids[0], in: ids)
+    preferences.trendKind = .network
+    preferences.trendMinutes = 15
+    preferences.highUsageFirst = false
+    let restored = AppPreferences(defaults: defaults)
+    XCTAssertEqual(restored.pinnedHosts, Array(ids.prefix(3)))
+    XCTAssertEqual(restored.favoriteOrder, [ids[1], ids[2], ids[0], ids[3]])
+    XCTAssertEqual(restored.groupOrder, [ids[3], ids[0], ids[1], ids[2]])
+    XCTAssertEqual(
+      AppPreferences.ordered(ids, by: [ids[3], UUID(), ids[3]], id: \.self), restored.groupOrder)
+    XCTAssertEqual(restored.trendKind, .network)
+    XCTAssertEqual(restored.trendMinutes, 15)
+    XCTAssertFalse(restored.highUsageFirst)
+    defaults.set(["bad", ids[0].uuidString] + ids.map(\.uuidString), forKey: "start.pins")
+    defaults.set(3, forKey: "monitor.minutes")
+    defaults.set("disk", forKey: "monitor.trend")
+    let recovered = AppPreferences(defaults: defaults)
+    XCTAssertEqual(recovered.pinnedHosts, Array(ids.prefix(3)))
+    XCTAssertEqual(recovered.trendMinutes, 1)
+    XCTAssertEqual(recovered.trendKind, .cpu)
+  }
+
+  func testWorkspaceAccentDoesNotChangeTerminalOrLayoutPreferences() {
+    let (preferences, defaults, domain) = isolatedPreferences()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    XCTAssertEqual(preferences.workspaceAccent, .blue)
+    preferences.terminalColorPreset = .nord
+    preferences.inspectorVisible = true
+    preferences.filesVisible = false
+    preferences.workspaceAccent = .teal
+    let restored = AppPreferences(defaults: defaults)
+    XCTAssertEqual(restored.workspaceAccent, .teal)
+    XCTAssertEqual(restored.terminalColorPreset, .nord)
+    XCTAssertTrue(restored.inspectorVisible)
+    XCTAssertFalse(restored.filesVisible)
+    defaults.set("unknown", forKey: "app.workspaceAccent")
+    XCTAssertEqual(AppPreferences(defaults: defaults).workspaceAccent, .blue)
+  }
+
   func testPreferencesPersistIndependentlyAcrossInstances() {
     let (preferences, defaults, domain) = isolatedPreferences()
     defer { defaults.removePersistentDomain(forName: domain) }

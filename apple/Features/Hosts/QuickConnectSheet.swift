@@ -6,10 +6,17 @@ struct QuickConnectSpec: Equatable, Sendable {
   let host: String
   let port: UInt16
 
-  var isJumpServerFormat: Bool {
+  static func assetParts(_ username: String) -> (login: String, account: String, address: String)? {
     let parts = username.split(separator: "@", omittingEmptySubsequences: false)
-    return parts.count == 3 && parts.allSatisfy { !$0.isEmpty }
+    guard (3...4).contains(parts.count), parts.allSatisfy({ !$0.isEmpty }),
+      parts.count == 3 || parts[1].contains(".")
+    else { return nil }
+    let account = String(parts[parts.count - 2])
+    let address = String(parts[parts.count - 1])
+    guard JumpAsset(name: "", address: address, account: account).valid else { return nil }
+    return (parts.dropLast(2).joined(separator: "@"), account, address)
   }
+  var isJumpServerFormat: Bool { Self.assetParts(username) != nil }
 
   var target: ConnectionTarget {
     ConnectionTarget(
@@ -73,7 +80,7 @@ struct QuickConnectSpec: Equatable, Sendable {
     else { return nil }
 
     let host: String
-    var port = explicitPort ?? 22
+    var port: UInt16 = explicitPort ?? (assetParts(username) == nil ? 22 : 2222)
     if hostPort.hasPrefix("[") {
       guard let closeBracket = hostPort.firstIndex(of: "]") else { return nil }
       host = String(hostPort[hostPort.index(after: hostPort.startIndex)..<closeBracket])
@@ -134,7 +141,7 @@ struct QuickConnectSpec: Equatable, Sendable {
     @Binding var afterDismiss: (() -> Void)?
     @Environment(AppPreferences.self) private var preferences
     @Environment(WorkspaceState.self) private var workspace
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.workspacePalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var selectedID: String?
@@ -152,14 +159,23 @@ struct QuickConnectSpec: Equatable, Sendable {
 
     private enum PaletteItem: Identifiable {
       case direct(QuickConnectSpec)
-      case tab(WorkspaceTab)
+      case tab(WorkspaceTab, String)
       case host(StoredHost)
+      case asset(StoredHost, JumpAsset)
       case command(SavedCommand, UUID)
+      var canOpenTab: Bool {
+        switch self {
+        case .host: true
+        case .asset(_, let item): item.valid
+        default: false
+        }
+      }
 
       var id: String {
         switch self {
         case .direct(let spec): "direct.\(spec.username)@\(spec.host):\(spec.port)"
-        case .tab(let tab): "tab.\(tab.id.uuidString)"
+        case .tab(let tab, _): "tab.\(tab.id.uuidString)"
+        case .asset(let host, let asset): "asset.\(host.id).\(asset.rowID)"
         case .host(let host): "host.\(host.id.uuidString)"
         case .command(let cmd, let sessionID): "cmd.\(sessionID).\(cmd.id)"
         }
@@ -183,17 +199,20 @@ struct QuickConnectSpec: Equatable, Sendable {
       QuickConnectSpec.parse(trimmedQuery)
     }
 
-    private var matchingTabs: [WorkspaceTab] {
-      let candidates = workspace.tabs.filter {
-        !$0.isWelcome || workspace.session(for: $0.id) != nil
-      }
+    private var matchingTabs: [PaletteItem] {
       let terms = trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
-      guard !terms.isEmpty else { return candidates }
-      return candidates.filter { tab in
+      let titles = workspace.distinctSessionTitles
+      return workspace.tabs.compactMap { tab in
+        guard !tab.isWelcome else { return nil }
+        let title = titles[tab.id] ?? tab.displayTitle(preferences)
+        if terms.isEmpty { return .tab(tab, title) }
         let target = workspace.session(for: tab.id)?.target
         let endpoint = target.map { "\($0.username)@\($0.host):\($0.port)" } ?? ""
-        let fields = [tab.title ?? "", target?.title ?? "", endpoint]
-        return terms.allSatisfy { term in fields.contains { $0.localizedStandardContains(term) } }
+        let fields = [title, target?.title ?? "", endpoint]
+        let matches = terms.allSatisfy { term in
+          fields.contains { $0.localizedStandardContains(term) }
+        }
+        return matches ? .tab(tab, title) : nil
       }
     }
 
@@ -212,12 +231,30 @@ struct QuickConnectSpec: Equatable, Sendable {
 
     private var items: [PaletteItem] {
       var list: [PaletteItem] = []
-      if scope == .all, let directSpec { list.append(.direct(directSpec)) }
+      var assetMatches: [PaletteItem] = []
+      if scope == .recent {
+        return workspace.recentDestinations(search: trimmedQuery).map { recent in
+          if let item = recent.asset { return .asset(recent.host, item) }
+          return .host(recent.host)
+        }
+      }
+      if (!trimmedQuery.isEmpty && (scope == .all || scope == .hosts)) || scope == .favorites,
+        let library = workspace.library
+      {
+        for host in library.hosts {
+          let matches = workspace.assetRows(for: host, search: trimmedQuery)
+          for item in matches where scope != .favorites || item.favorite == true {
+            assetMatches.append(.asset(host, item))
+          }
+        }
+      }
+      if scope == .all, assetMatches.isEmpty, let directSpec { list.append(.direct(directSpec)) }
       if scope == .all || scope == .tabs {
-        list.append(contentsOf: matchingTabs.map(PaletteItem.tab))
+        list.append(contentsOf: matchingTabs)
       }
       if scope == .all || scope == .hosts || scope == .favorites || scope == .recent {
-        list.append(contentsOf: matchingHosts.map(PaletteItem.host))
+        list.append(contentsOf: assetMatches)
+        list.append(contentsOf: matchingHosts.map { .host($0) })
       }
       if scope == .all || scope == .snippets, let session = workspace.selectedSession {
         list.append(contentsOf: matchingCommands.map { .command($0, session.id) })
@@ -226,7 +263,6 @@ struct QuickConnectSpec: Equatable, Sendable {
     }
 
     var body: some View {
-      let palette = WorkspacePalette(scheme: scheme)
       let currentItems = items
       let selection =
         selectedID.flatMap { id in currentItems.first { $0.id == id } } ?? currentItems.first
@@ -243,7 +279,7 @@ struct QuickConnectSpec: Equatable, Sendable {
             .focused($searchFocused)
             .onKeyPress(keys: [.return], phases: .down) { press in
               guard press.modifiers == .option else { return .ignored }
-              if case .host(let host)? = selection { openInNewTab(host) }
+              if let selection, selection.canOpenTab { execute(selection, newTab: true) }
               return .handled
             }
             .onSubmit { if let selection { execute(selection) } }
@@ -295,12 +331,12 @@ struct QuickConnectSpec: Equatable, Sendable {
                     }
                     .buttonStyle(SidebarButtonStyle(selected: item.id == selection?.id))
                     .accessibilityAddTraits(item.id == selection?.id ? .isSelected : [])
-                    if case .host(let host) = item {
+                    if item.canOpenTab {
                       IconButton(
                         key: "hosts.openNewTab", symbol: "plus.rectangle.on.rectangle",
                         macSize: WorkspaceMetrics.iconButton
                       ) {
-                        openInNewTab(host)
+                        execute(item, newTab: true)
                       }
                       .buttonStyle(SidebarButtonStyle())
                       .foregroundStyle(.secondary)
@@ -320,7 +356,7 @@ struct QuickConnectSpec: Equatable, Sendable {
         Rectangle().fill(palette.border).frame(height: 1)
         HStack(spacing: 12) {
           Group {
-            if case .host? = selection {
+            if selection?.canOpenTab == true {
               Copy("quickConnect.hostHint")
             } else {
               Copy(scope == .all ? "quickConnect.footerHint" : "quickConnect.navigation")
@@ -420,21 +456,18 @@ struct QuickConnectSpec: Equatable, Sendable {
             .font(.caption)
             .foregroundStyle(.secondary)
 
-        case .tab(let tab):
+        case .tab(let tab, let title):
           let session = workspace.session(for: tab.id)
           if let badge = session?.connectionOptions.environmentBadge {
             HostEnvironmentLabel(badge: badge, compact: true)
           }
-          Image(systemName: "macwindow")
+          Image(systemName: tab.isMonitor ? "waveform.path.ecg" : "terminal")
             .foregroundStyle(session?.isConnected == true ? .green : .secondary)
             .frame(width: 18)
           VStack(alignment: .leading, spacing: 2) {
-            Text.highlighted(
-              tab.title ?? "\(preferences.text("terminal.tab")) \(tab.ordinal)", query: query,
-              palette: palette
-            )
-            .font(.system(size: 13, weight: .medium))
-            .lineLimit(1)
+            Text.highlighted(title, query: query, palette: palette)
+              .font(.system(size: 13, weight: .medium))
+              .lineLimit(1)
             if let session {
               Text(
                 verbatim: "\(session.target.username)@\(session.target.host):\(session.target.port)"
@@ -452,6 +485,19 @@ struct QuickConnectSpec: Equatable, Sendable {
             .font(.caption)
             .foregroundStyle(.secondary)
 
+        case .asset(let host, let asset):
+          Image(systemName: "server.rack").foregroundStyle(palette.accentForeground).frame(
+            width: 18)
+          VStack(alignment: .leading, spacing: 2) {
+            Text.highlighted(asset.title, query: query, palette: palette).font(
+              .system(size: 13, weight: .medium))
+            Text.highlighted(
+              [asset.accountLabel(preferences.text("jms.accountPair")), asset.address, host.title]
+                .filter { !$0.isEmpty }.joined(separator: " · "), query: query, palette: palette
+            ).font(.caption).foregroundStyle(.secondary)
+          }
+          Spacer()
+          Copy("jms.asset").font(.caption).foregroundStyle(.secondary)
         case .host(let host):
           let options = workspace.library?.connectionOptions(for: host.id)
           Image(systemName: "server.rack")
@@ -526,21 +572,17 @@ struct QuickConnectSpec: Equatable, Sendable {
       .contentShape(Rectangle())
     }
 
-    private func openInNewTab(_ host: StoredHost) {
-      let id = host.id
-      afterDismiss = { [workspace] in Task { await workspace.connectSavedHost(id, newTab: true) } }
-      dismiss()
-    }
-
-    private func execute(_ item: PaletteItem) {
+    private func execute(_ item: PaletteItem, newTab: Bool = false) {
       afterDismiss = { [workspace] in
         switch item {
         case .direct(let spec):
           workspace.requestQuickConnect(target: spec.target, options: spec.suggestedOptions)
-        case .tab(let tab):
+        case .tab(let tab, _):
           workspace.activateTerminal(tab.id)
+        case .asset(let host, let asset):
+          Task { await workspace.openAsset(asset, host: host, newTab: newTab) }
         case .host(let host):
-          Task { await workspace.connectSavedHost(host.id) }
+          Task { await workspace.connectSavedHost(host.id, newTab: newTab) }
         case .command(let cmd, let sessionID):
           workspace.chooseSnippet(cmd, for: sessionID)
         }

@@ -32,7 +32,7 @@ enum RemoteFileEditError: Error {
 
 struct RemoteFileEditorSheet: View {
   @Environment(AppPreferences.self) private var preferences
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @Environment(\.dismiss) private var dismiss
   let model: RemoteFilesModel
   let request: RemoteEditRequest
@@ -67,8 +67,7 @@ struct RemoteFileEditorSheet: View {
   private var endpoint: String { "\(target.username)@\(target.host):\(target.port)" }
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
-    let resolvedScheme = preferences.terminalTheme.resolvedScheme(appScheme: scheme)
+    let resolvedScheme = preferences.terminalTheme.resolvedScheme(appScheme: palette.scheme)
 
     VStack(spacing: 0) {
       HStack(spacing: 10) {

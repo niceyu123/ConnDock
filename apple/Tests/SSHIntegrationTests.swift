@@ -5,6 +5,13 @@ import XCTest
 
 @testable import ConnDockKit
 
+private actor RouteTestCredentials: CredentialStorage {
+  private var entries: [String: SavedCredential] = [:]
+  func store(_ value: SavedCredential, reference: String) { entries[reference] = value }
+  func load(reference: String) -> SavedCredential? { entries[reference] }
+  func delete(reference: String) { entries[reference] = nil }
+}
+
 /// Opt-in, real SSH → UniFFI → SwiftTerm tests. The temporary configuration is
 /// copied into the test host's Documents directory, never bundled or committed.
 @MainActor
@@ -71,6 +78,57 @@ final class SSHIntegrationTests: XCTestCase {
     let jumped = try await child.executeCommand(
       command: "printf apple-jump", timeoutSeconds: 5, operation: RemoteOperation())
     XCTAssertEqual(jumped.stdout, Data("apple-jump".utf8))
+    // Re-enter this isolated sshd from inside each preceding SSH transport.
+    guard configuration.isolatedFixture == true, configuration.host == "127.0.0.1" else {
+      throw IntegrationError.invalidConfiguration
+    }
+    let domain = "ConnDock.Route.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let library = try HostLibrary(
+      memoryOnly: true, vault: RouteTestCredentials(), cleanupDefaults: defaults)
+    let workspace = WorkspaceState(library: library, trustDefaults: defaults)
+    let port = configuration.targetPort ?? 22
+    var ids: [UUID] = []
+    for hopPort in [configuration.port, port] {
+      let saved = try await library.saveHost(
+        HostDraft(
+          displayName: "Hop \(ids.count+1)", hostname: "127.0.0.1", port: hopPort,
+          username: configuration.username, authMethod: .ed25519),
+        credential: .ed25519(privateKey: key, passphrase: configuration.passphrase),
+        rememberCredential: true)
+      ids.append(saved.id)
+    }
+    var route = HostConnectionOptions(filesOnly: true, jumpHostID: ids[0])
+    route.additionalJumps = [ids[1]]
+    route.keepaliveSeconds = 30
+    let destination = ConnectionTarget(
+      displayName: "Target", host: "127.0.0.1", port: port, username: configuration.username,
+      usesPrivateKey: true)
+    try await workspace.connectPrepared(
+      target: destination, authentication: auth, sourceHostID: nil, testOnly: false, options: route)
+    let session = try XCTUnwrap(workspace.selectedSession)
+    let chain = session.chain
+    defer { session.close() }
+    XCTAssertEqual(chain.count, 3)
+    for stage in chain.reversed() {
+      try await waitUntil { workspace.trustPrompt != nil || !stage.isActive }
+      let prompt = try XCTUnwrap(workspace.trustPrompt)
+      guard prompt.id == stage.id, prompt.fingerprint == configuration.fingerprint else {
+        throw IntegrationError.hostKeyMismatch
+      }
+      XCTAssertTrue(workspace.resolveTrust(challenge: prompt, accept: true))
+    }
+    try await waitUntil { session.isConnected || !session.isActive }
+    XCTAssertTrue(chain.allSatisfy(\.isConnected))
+    let connection = try XCTUnwrap(session.authenticatedConnection)
+    let result = try await connection.executeCommand(
+      command: "printf two-hops", timeoutSeconds: 5, operation: RemoteOperation())
+    XCTAssertEqual(result.stdout, Data("two-hops".utf8))
+    let targetFiles = try await connection.openFiles()
+    targetFiles.close()
+    workspace.closeTab(workspace.selection)
+    XCTAssertTrue(chain.allSatisfy { !$0.isActive })
   }
 
   func takeConfiguration() throws -> Configuration {
@@ -505,11 +563,16 @@ final class SSHIntegrationTests: XCTestCase {
         window.rootViewController = nil
       }
     #endif
-    workspace.connect(
-      target: ConnectionTarget(
-        displayName: "Linux OpenSSH", host: configuration.host,
-        port: configuration.port, username: configuration.username, usesPrivateKey: true),
-      authentication: .ed25519(privateKey: privateKey, passphrase: configuration.passphrase))
+    var draft = HostDraft(
+      displayName: "Linux OpenSSH", hostname: configuration.host, port: configuration.port,
+      username: configuration.username, authMethod: .ed25519)
+    draft.groupID = try library.createGroup(name: "OpenSSH Validation").id
+    draft.favorite = true
+    let saved = try await library.saveHost(draft)
+    let authentication = AuthenticationRequest.ed25519(
+      privateKey: privateKey, passphrase: configuration.passphrase)
+    workspace.selectedHostID = saved.id
+    workspace.connect(target: saved.target, authentication: authentication, sourceHostID: saved.id)
     let session = try XCTUnwrap(workspace.selectedSession)
     defer { session.close() }
     try await waitUntil { workspace.trustPrompt != nil || !session.isActive }
@@ -525,7 +588,30 @@ final class SSHIntegrationTests: XCTestCase {
     let monitor = try XCTUnwrap(session.monitor)
     session.surface.view.send(txt: "stty -echo; printf '\\n__PHASE3_PTY__\\n'\n")
     try await waitUntil { self.text(session.surface.view).contains("\n__PHASE3_PTY__\n") }
-    #if os(iOS)
+    #if os(macOS)
+      let originalTab = workspace.selection
+      try await waitUntil { self.matchesPalette(.dark, view: session.surface.view) }
+      XCTAssertFalse(preferences.filesVisible)
+      XCTAssertFalse(preferences.inspectorVisible)
+      if configuration.captureScreenshots {
+        try await Task.sleep(for: .milliseconds(300))
+        capture(window, variant: "zh-dark-folded", phase: "phase3")
+      }
+      workspace.showStart()
+      try await Task.sleep(for: .milliseconds(300))
+      XCTAssertTrue(workspace.selectedTab?.isWelcome == true)
+      XCTAssertEqual(library.matching(recentOnly: true).first?.id, saved.id)
+      if configuration.captureScreenshots {
+        capture(window, variant: "zh-dark-start", phase: "phase3")
+      }
+      workspace.showMonitorOverview()
+      try await Task.sleep(for: .milliseconds(300))
+      XCTAssertEqual(workspace.connectedTabs.map(\.id), [originalTab])
+      XCTAssertTrue(monitor.isPaused)
+      XCTAssertFalse(monitor.isCollecting)
+      workspace.activateTerminal(originalTab)
+      preferences.filesVisible = true
+    #else
       workspace.presentedTool = .files
     #endif
     try await waitUntil { files.path != nil && !files.isLoading }
@@ -598,7 +684,12 @@ final class SSHIntegrationTests: XCTestCase {
     files.upload(cancelledSource)
     let cancelled = try XCTUnwrap(files.transfers.last)
     files.cancel(cancelled)
-    try await waitUntil { cancelled.status == .cancelled }
+    // A finished upload can still be refreshing its directory. Like the UI, wait for
+    // the listing before submitting a mutation that would otherwise be rejected.
+    try await waitUntil {
+      cancelled.status == .cancelled && !files.isLoading
+        && files.entries.contains { $0.name == retrySource.lastPathComponent }
+    }
     await files.createDirectory(name: "目录验收")
     try await waitUntil { !files.isLoading && files.entries.contains { $0.name == "目录验收" } }
     if configuration.captureScreenshots {
@@ -606,7 +697,9 @@ final class SSHIntegrationTests: XCTestCase {
     }
     preferences.language = .english
     preferences.appearance = .light
-    #if os(iOS)
+    #if os(macOS)
+      try await waitUntil { self.matchesPalette(.light, view: session.surface.view) }
+    #else
       try await Task.sleep(for: .milliseconds(300))
       XCTAssertEqual(
         window.rootViewController?.presentedViewController?.traitCollection.userInterfaceStyle,
@@ -620,6 +713,10 @@ final class SSHIntegrationTests: XCTestCase {
       workspace.presentedTool = nil
       try await Task.sleep(for: .milliseconds(700))
       workspace.presentedTool = .monitor
+    #else
+      preferences.filesVisible = false
+      preferences.inspectorVisible = true
+      preferences.monitorInterval = 2
     #endif
     XCTAssertTrue(monitor.isPaused, "Monitor should remain idle until explicitly started")
     XCTAssertFalse(monitor.isCollecting)
@@ -648,6 +745,56 @@ final class SSHIntegrationTests: XCTestCase {
       if configuration.captureScreenshots {
         capture(window, variant: "zh-dark-monitor", phase: "phase3")
       }
+      #if os(macOS)
+        // Two sessions may share a saved host. Switching pages must keep their collectors separate.
+        workspace.showMonitorOverview()
+        workspace.connect(
+          target: saved.target, authentication: authentication, sourceHostID: saved.id)
+        let secondTab = workspace.selection
+        let second = try XCTUnwrap(workspace.selectedSession)
+        defer { second.close() }
+        try await waitUntil { second.isConnected || !second.isActive }
+        XCTAssertTrue(second.isConnected)
+        let secondMonitor = try XCTUnwrap(second.monitor)
+        XCTAssertTrue(secondMonitor.isPaused)
+        session.selectedTool = "transfers"
+        workspace.activateTerminal(originalTab)
+        workspace.activateTerminal(secondTab)
+        workspace.showStart()
+        await workspace.connectSavedHost(saved.id)
+        XCTAssertEqual(workspace.selection, secondTab)
+        XCTAssertEqual(workspace.selectedSession?.selectedTool, "files")
+        workspace.activateTerminal(originalTab)
+        workspace.showStart()
+        await workspace.connectSavedHost(saved.id)
+        XCTAssertEqual(workspace.selection, originalTab)
+        XCTAssertEqual(workspace.selectedSession?.selectedTool, "transfers")
+        session.selectedTool = "files"
+        workspace.showMonitorOverview()
+        XCTAssertEqual(workspace.connectedTabs.map(\.id), [originalTab, secondTab])
+        XCTAssertEqual(workspace.distinctSessionTitles[originalTab], "Linux OpenSSH · 1")
+        XCTAssertEqual(workspace.distinctSessionTitles[secondTab], "Linux OpenSSH · 2")
+        secondMonitor.start()
+        try await waitUntil {
+          monitor.hasCurrentSample && secondMonitor.hasCurrentSample
+            && monitor.latest?.cpuPercent != nil && secondMonitor.latest?.cpuPercent != nil
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        if configuration.captureScreenshots {
+          capture(window, variant: "zh-dark-overview", phase: "phase3")
+        }
+        workspace.overviewScope = [session.id]
+        try await waitUntil { !secondMonitor.isCollecting && monitor.isCollecting }
+        workspace.overviewScope = nil
+        try await waitUntil { secondMonitor.isCollecting && monitor.isCollecting }
+        workspace.activateTerminal(originalTab)
+        try await waitUntil { !secondMonitor.isCollecting && monitor.isCollecting }
+        XCTAssertTrue(workspace.selectedSession === session)
+        XCTAssertTrue(preferences.inspectorVisible)
+        XCTAssertFalse(preferences.filesVisible)
+        XCTAssertEqual(files.path, ownedDirectory)
+        workspace.closeTab(secondTab)
+      #endif
       monitor.togglePaused()
       let sampledAt = monitor.sampledAt
       try await Task.sleep(for: .milliseconds(5200))

@@ -9,6 +9,7 @@ struct InteractiveChallenge: Identifiable {
   let name: String
   let instructions: String
   let prompts: [AuthenticationPrompt]
+  let requestedAt = Date()
   var id: String { "\(sessionID.uuidString).\(requestID)" }
 }
 
@@ -31,6 +32,13 @@ struct InteractiveAuthenticationSheet: View {
           )
           .font(.system(.body, design: .monospaced).weight(.medium))
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          HStack {
+            Text(
+              verbatim: String(format: preferences.text("route.round"), Int(challenge.requestID)))
+            Spacer()
+            Copy("route.waiting")
+            Text(challenge.requestedAt, style: .timer).monospacedDigit().fixedSize()
+          }.font(.callout).foregroundStyle(.secondary)
           Copy("ssh.interactive.notice").foregroundStyle(.secondary)
           if !challenge.name.isEmpty { Text(verbatim: challenge.name) }
           if !challenge.instructions.isEmpty { Text(verbatim: challenge.instructions) }
@@ -38,7 +46,12 @@ struct InteractiveAuthenticationSheet: View {
         ForEach(Array(challenge.prompts.enumerated()), id: \.offset) { index, prompt in
           if index < responses.count {
             let binding = Binding(
-              get: { responses[index] }, set: { responses[index] = String($0.prefix(2048)) })
+              get: { responses.indices.contains(index) ? responses[index] : "" },
+              set: {
+                if responses.indices.contains(index) && !submitted {
+                  responses[index] = String($0.prefix(2048))
+                }
+              })
             VStack(alignment: .leading, spacing: 6) {
               Text(verbatim: prompt.prompt)
                 .font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
@@ -88,7 +101,7 @@ struct InteractiveAuthenticationSheet: View {
     #endif
   }
   private func submit(_ answers: [String]?) {
-    guard !submitted else { return }
+    guard !submitted, answers == nil || answers?.count == challenge.prompts.count else { return }
     submitted = true
     if let onSubmit {
       onSubmit(answers)

@@ -19,7 +19,11 @@ struct ConfigurationSnapshot: Codable, Sendable {
   var credentialCount: Int { hosts.filter { $0.credential != nil }.count }
 
   func validate() throws {
-    guard version == 1 else { throw ConfigurationArchiveError.version }
+    guard
+      version
+        == (hosts.contains { $0.configuration.connectionOptions?.additionalJumps.isEmpty == false }
+          ? 2 : 1)
+    else { throw ConfigurationArchiveError.version }
     guard hosts.count <= 1000, groups.count <= 256 else { throw ConfigurationArchiveError.limit }
     let hostIDs = Set(hosts.map(\.id))
     let groupIDs = Set(groups.map(\.id))
@@ -54,7 +58,7 @@ struct ConfigurationSnapshot: Codable, Sendable {
           }
         }
       }
-      if let jumpID = value.connectionOptions?.jumpHostID {
+      for jumpID in value.connectionOptions?.route ?? [] {
         guard jumpID != host.id, let jump = hostsByID[jumpID],
           jump.configuration.connectionOptions?.jumpHostID == nil
         else { throw ConfigurationArchiveError.route }
@@ -104,6 +108,9 @@ struct ConfigurationSnapshot: Codable, Sendable {
       hosts.append(Host(id: row.id, configuration: configuration, credential: credential))
     }
     let result = Self(
+      version: hosts.contains {
+        $0.configuration.connectionOptions?.additionalJumps.isEmpty == false
+      } ? 2 : 1,
       groups: library.groups.map {
         Group(
           id: $0.id, configuration: BackupGroupConfiguration(name: $0.name, sortIndex: $0.sortIndex)
@@ -165,7 +172,7 @@ struct BackupHostConfiguration: Codable, Equatable, Sendable {
       (1...65535).contains(port), HostDraft.validLabel(displayName, limit: 256), notes.count <= 4096
     else { throw ConfigurationArchiveError.invalid }
     if let tags { _ = try HostTags.normalized(tags) }
-    try connectionOptions?.validate()
+    try connectionOptions?.validate(gatewayLogin: username)
   }
 }
 

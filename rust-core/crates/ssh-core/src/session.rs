@@ -154,6 +154,7 @@ pub struct ConnectionOptions {
     pub size: TerminalSize,
     pub timeout: Duration,
     pub trust_timeout: Duration,
+    pub keepalive: Option<Duration>,
     pub mode: SessionMode,
     pub allow_interactive: bool,
 }
@@ -170,6 +171,7 @@ impl ConnectionOptions {
             },
             timeout: Duration::from_secs(20),
             trust_timeout: Duration::from_secs(120),
+            keepalive: Some(Duration::from_secs(15)),
             mode: SessionMode::Terminal,
             allow_interactive: false,
         }
@@ -819,7 +821,7 @@ async fn run(
         Box::new(tcp)
     };
     let config = client::Config {
-        keepalive_interval: Some(Duration::from_secs(15)),
+        keepalive_interval: options.keepalive,
         keepalive_max: 3,
         channel_buffer_size: 256,
         window_size: 4 * 1024 * 1024,

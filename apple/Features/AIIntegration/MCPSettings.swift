@@ -18,10 +18,31 @@
                 if enabled { confirmEnable = true } else { service.setEnabled(false) }
               })
           ).accessibilityIdentifier("mcpEnabled")
+          Picker(
+            preferences.text("mcp.connectTimeout"),
+            selection: Binding(
+              get: { service.connectionTimeoutSeconds }, set: { service.setConnectionTimeout($0) }
+            )
+          ) {
+            ForEach(MCPService.timeoutChoices, id: \.self) { seconds in
+              Text(verbatim: String(format: preferences.text("monitor.seconds"), Int32(seconds)))
+                .tag(seconds)
+            }
+          }
+          .pickerStyle(.menu)
+          .accessibilityIdentifier("mcpConnectTimeout")
+          Copy("mcp.connectDetail").font(.caption).foregroundStyle(.secondary)
           if let failure = service.failure { Copy(failure.localizationKey).foregroundStyle(.red) }
           if service.locked { Copy("mcp.locked").foregroundStyle(.secondary) }
         } footer: {
           Copy("mcp.scope")
+        }
+        if !service.activities.isEmpty {
+          Section {
+            MCPActivityRows(service: service)
+          } header: {
+            Copy("mcp.activity")
+          }
         }
         Section {
           if library.hosts.isEmpty { Copy("mcp.noHosts").foregroundStyle(.secondary) }
@@ -41,7 +62,10 @@
             Button(preferences.text("mcp.testConnection")) { service.testConnection() }
               .disabled(!service.isEnabled || service.testing).accessibilityIdentifier(
                 "mcpTestConnection")
-            if service.testing { ProgressView().controlSize(.small) }
+            if service.testing {
+              ProgressView().controlSize(.small)
+              Copy("mcp.testing").foregroundStyle(.secondary)
+            }
           }
           if let result = service.testResult {
             Copy(result.localizationKey).foregroundStyle(
@@ -74,6 +98,12 @@
                 Spacer()
                 Text(verbatim: entry.result).font(.caption.monospaced())
               }.foregroundStyle(.secondary)
+              if let seconds = entry.connectionTimeoutSeconds {
+                Text(
+                  verbatim: String(format: preferences.text("mcp.connectExpired"), Int32(seconds))
+                )
+                .font(.caption).foregroundStyle(.secondary)
+              }
             }
           }
           if !service.audit.isEmpty {
@@ -103,6 +133,70 @@
         }
       } else {
         Copy("storage.error.unavailable").foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  struct MCPActivityButton: View {
+    @Environment(AppPreferences.self) private var preferences
+    @State private var showing = false
+    let service: MCPService
+
+    var body: some View {
+      Button {
+        showing.toggle()
+      } label: {
+        ProgressView().controlSize(.small).frame(width: 18, height: 18)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help(preferences.text("mcp.activity"))
+      .accessibilityLabel(preferences.text("mcp.activity"))
+      .popover(isPresented: $showing) {
+        VStack(alignment: .leading, spacing: 12) {
+          Copy("mcp.activity").font(.headline)
+          MCPActivityRows(service: service)
+        }
+        .padding().frame(width: 320)
+      }
+    }
+  }
+
+  private struct MCPActivityRows: View {
+    @Environment(AppPreferences.self) private var preferences
+    let service: MCPService
+
+    var body: some View {
+      ForEach(service.activities) { activity in
+        VStack(alignment: .leading, spacing: 4) {
+          HStack {
+            Text(verbatim: activity.hostTitle).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Copy(activity.tool.titleKey).foregroundStyle(.secondary).lineLimit(1)
+          }
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
+            HStack {
+              switch activity.phase {
+              case .approval: Copy("mcp.waitApproval")
+              case .preparing: Copy("mcp.preparing")
+              case .jump: Copy("mcp.connectJump")
+              case .connecting: Copy("mcp.connecting")
+              case .executing: Copy("mcp.executing")
+              }
+              Spacer()
+              let elapsed = max(0, activity.phaseStart.duration(to: .now).components.seconds)
+              if activity.connectionDeadline != nil {
+                Text(
+                  verbatim: String(
+                    format: preferences.text("mcp.remaining"),
+                    Int32(max(0, Int64(activity.timeoutSeconds) - elapsed))))
+              } else {
+                Text(verbatim: String(format: preferences.text("mcp.elapsed"), Int32(elapsed)))
+              }
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          }
+        }
       }
     }
   }

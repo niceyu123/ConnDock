@@ -6,6 +6,7 @@ import SwiftUI
 
   private struct SavedHostDrag: Codable, Transferable {
     let id: UUID
+    var group: Bool = false
 
     static var transferRepresentation: some TransferRepresentation {
       CodableRepresentation(
@@ -16,11 +17,10 @@ import SwiftUI
   }
 
   private struct HostDropHighlight: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.workspacePalette) private var palette
     let targeted: Bool
 
     func body(content: Content) -> some View {
-      let palette = WorkspacePalette(scheme: scheme)
       let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
       content
         .background(targeted ? palette.selection : .clear, in: shape)
@@ -37,11 +37,12 @@ import SwiftUI
 struct SavedHostList: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   #if os(macOS)
     let requestGroupDeletion: (UUID) -> Void
     @State private var dropTargetedGroupID: UUID?
     @State private var dropTargetedUngrouped = false
+    @State private var searchCollapsed = Set<UUID>()
   #else
     let filter: HostFilter
     var groupID: UUID?
@@ -51,11 +52,26 @@ struct SavedHostList: View {
   private var hosts: [StoredHost] {
     #if os(macOS)
       let filter = workspace.hostFilter
-      let matches =
-        workspace.library?.matching(
-          search: workspace.search, favoritesOnly: filter == .favorites,
-          recentOnly: filter == .recent
-        ) ?? []
+      guard let library = workspace.library else { return [] }
+      var matches = library.matching(
+        search: workspace.search, favoritesOnly: filter == .favorites, recentOnly: filter == .recent
+      )
+      if !workspace.search.isEmpty || filter == .favorites {
+        let found = Set(matches.map(\.id))
+        for gateway in library.hosts
+        where !found.contains(gateway.id)
+          && (filter != .recent || gateway.lastConnectedAt != nil)
+        {
+          guard
+            workspace.assetRows(for: gateway, search: workspace.search).contains(where: {
+              filter != .favorites || $0.favorite == true
+            })
+          else {
+            continue
+          }
+          matches.append(gateway)
+        }
+      }
       guard let environment = workspace.hostEnvironmentFilter else { return matches }
       return matches.filter {
         workspace.library?.connectionOptions(for: $0.id).environmentBadge == environment
@@ -80,7 +96,8 @@ struct SavedHostList: View {
         }.padding()
       } else {
         #if os(macOS)
-          sidebarTree
+          sidebarTree.onChange(of: workspace.search) { _, _ in searchCollapsed.removeAll() }
+            .onChange(of: workspace.hostFilter) { _, _ in searchCollapsed.removeAll() }
         #else
           mobileList
         #endif
@@ -141,7 +158,8 @@ struct SavedHostList: View {
       let searching = !workspace.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       let filtered =
         searching || workspace.hostFilter != .all || workspace.hostEnvironmentFilter != nil
-      let visibleGroups = filtered ? [] : groups
+      let visibleGroups =
+        filtered ? [] : AppPreferences.ordered(groups, by: preferences.groupOrder, id: \.id)
       let groupNames = Dictionary(
         groups.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
       let validGroupIDs = Set(groupNames.keys)
@@ -153,7 +171,11 @@ struct SavedHostList: View {
           return id
         }
       let ungrouped = rowsByGroup[nil] ?? []
-      let favorites = filtered ? [] : rows.filter(\.favorite)
+      let favorites =
+        filtered
+        ? []
+        : AppPreferences.ordered(rows.filter(\.favorite), by: preferences.favoriteOrder, id: \.id)
+      let favoriteIDs = favorites.map(\.id)
 
       return GeometryReader { viewport in
         ScrollView {
@@ -185,8 +207,9 @@ struct SavedHostList: View {
                 if !filtered && !favorites.isEmpty {
                   disclosureRow(
                     title: preferences.text("hosts.favorites"), symbol: "star.fill",
-                    symbolColor: WorkspacePalette(scheme: scheme).warning, count: favorites.count,
-                    expanded: workspace.favoritesExpanded
+                    symbolColor: palette.warning, count: favorites.count,
+                    expanded: workspace.favoritesExpanded,
+                    online: !connectedIDs.isDisjoint(with: favoriteIDs)
                   ) { workspace.favoritesExpanded.toggle() }
                   .accessibilityIdentifier("sidebarFavorites")
                   if workspace.favoritesExpanded {
@@ -194,7 +217,16 @@ struct SavedHostList: View {
                     ForEach(favorites, id: \.persistentModelID) { host in
                       treeHost(
                         host, connected: connectedIDs.contains(host.id), indented: true,
-                        inFavorites: true)
+                        inFavorites: true
+                      )
+                      .dropDestination(for: SavedHostDrag.self) { items, _ in
+                        guard let item = items.first, !item.group, favoriteIDs.contains(item.id),
+                          item.id != host.id
+                        else { return false }
+                        preferences.favoriteOrder = AppPreferences.moving(
+                          item.id, to: host.id, in: favoriteIDs)
+                        return true
+                      }
                     }
                   }
                 }
@@ -216,7 +248,7 @@ struct SavedHostList: View {
                   .modifier(HostDropHighlight(targeted: dropTargetedUngrouped))
                   .accessibilityIdentifier("sidebarUngrouped")
                   .dropDestination(for: SavedHostDrag.self) { items, _ in
-                    moveHosts(items.map(\.id), toGroup: nil)
+                    moveHosts(items.filter { !$0.group }.map(\.id), toGroup: nil)
                   } isTargeted: { targeted in
                     dropTargetedUngrouped = targeted
                   }
@@ -233,7 +265,10 @@ struct SavedHostList: View {
               .animation(WorkspaceMotion.disclosure, value: workspace.favoritesExpanded)
             }
 
-            if rows.isEmpty {
+            if rows.isEmpty
+              && (filtered || workspace.selectedSession != nil
+                || workspace.selectedTab?.isMonitor == true || workspace.selectedSplit != nil)
+            {
               VStack(spacing: 6) {
                 EmptyStateSymbol(symbol: filtered ? "magnifyingglass" : "server.rack", size: 18)
                 Copy(filtered ? "hosts.noResults" : "hosts.emptyList")
@@ -266,7 +301,6 @@ struct SavedHostList: View {
       }
       .safeAreaInset(edge: .top, spacing: 0) {
         if filtered {
-          let palette = WorkspacePalette(scheme: scheme)
           HStack(spacing: 6) {
             if let badge = workspace.hostEnvironmentFilter {
               HostEnvironmentLabel(badge: badge, compact: true)
@@ -309,8 +343,8 @@ struct SavedHostList: View {
       let expanded = !workspace.collapsedGroupIDs.contains(group.id)
       disclosureRow(
         title: group.name, symbol: expanded && !hosts.isEmpty ? "folder.fill" : "folder",
-        symbolColor: WorkspacePalette(scheme: scheme).folder,
-        count: hosts.count, expanded: expanded
+        count: hosts.count, expanded: expanded,
+        online: hosts.contains { connectedIDs.contains($0.id) }
       ) {
         if expanded {
           workspace.collapsedGroupIDs.insert(group.id)
@@ -320,8 +354,17 @@ struct SavedHostList: View {
       }
       .accessibilityIdentifier("sidebarGroup.\(group.id.uuidString)")
       .modifier(HostDropHighlight(targeted: dropTargetedGroupID == group.id))
+      .draggable(SavedHostDrag(id: group.id, group: true))
       .dropDestination(for: SavedHostDrag.self) { items, _ in
-        moveHosts(items.map(\.id), toGroup: group.id)
+        if let item = items.first, item.group {
+          let ids = AppPreferences.ordered(
+            workspace.library?.groups ?? [], by: preferences.groupOrder, id: \.id
+          ).map(\.id)
+          guard item.id != group.id, ids.contains(item.id) else { return false }
+          preferences.groupOrder = AppPreferences.moving(item.id, to: group.id, in: ids)
+          return true
+        }
+        return moveHosts(items.filter { !$0.group }.map(\.id), toGroup: group.id)
       } isTargeted: { targeted in
         if targeted {
           dropTargetedGroupID = group.id
@@ -351,6 +394,7 @@ struct SavedHostList: View {
 
     private func disclosureRow(
       title: String, symbol: String, symbolColor: Color = .secondary, count: Int, expanded: Bool,
+      online: Bool = false,
       action: @escaping () -> Void
     ) -> some View {
       return Button(action: action) {
@@ -371,24 +415,24 @@ struct SavedHostList: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
           Spacer(minLength: 4)
+          if !expanded && online {
+            Circle().fill(palette.success).frame(width: 6, height: 6)
+          }
           Text(count, format: .number)
-            .font(.system(size: 11).monospacedDigit())
-            .foregroundStyle(
-              expanded ? Color.secondary : WorkspacePalette(scheme: scheme).accentForeground
-            )
-            .padding(.horizontal, 5).padding(.vertical, 1)
-            .background(
-              expanded ? Color.clear : WorkspacePalette(scheme: scheme).selection, in: Capsule()
-            )
+            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(palette.raised, in: RoundedRectangle(cornerRadius: 5))
             .accessibilityHidden(true)
         }
         .padding(.horizontal, 6)
-        .frame(height: 26)
+        .frame(height: 28)
         .contentShape(Rectangle())
       }
       .buttonStyle(SidebarButtonStyle())
       .help(Text(verbatim: title))
       .accessibilityLabel(title)
+      .accessibilityHint(!expanded && online ? preferences.text("ssh.state.connected") : "")
       .accessibilityValue(
         "\(preferences.text(expanded ? "groups.expanded" : "groups.collapsed")) · \(count)")
     }
@@ -398,23 +442,81 @@ struct SavedHostList: View {
       groupName: String? = nil
     ) -> some View {
       let prefix = inFavorites ? "favoriteHost" : "savedHost"
-      let isSelected = workspace.selectedHostID == host.id
-      return DesktopHostRowContainer(
-        connected: connected,
-        connecting: workspace.openingHostID == host.id,
-        selected: isSelected,
-        disabled: workspace.openingHostID != nil || workspace.library?.isBusy == true
-      ) {
-        row(host, identifier: prefix, connected: connected, groupName: groupName)
-          .buttonStyle(SidebarButtonStyle(selected: isSelected))
-          .accessibilityAddTraits(isSelected ? .isSelected : [])
-          .contextMenu { actions(host) }
-      } onQuickConnect: {
-        let openNewTab = workspace.isConnected(host)
-        Task { await workspace.connectSavedHost(host.id, newTab: openNewTab) }
+      let inCollapsedGroup = host.groupID.map { workspace.collapsedGroupIDs.contains($0) } ?? false
+      let preferStar =
+        (workspace.selectedAsset == nil || inCollapsedGroup) && host.favorite
+        && workspace.favoritesExpanded
+        && (workspace.favoriteSelection == host.id || inCollapsedGroup)
+        && workspace.hostFilter == .all && workspace.hostEnvironmentFilter == nil
+        && workspace.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let showAssets =
+        !inFavorites && workspace.library?.connectionOptions(for: host.id).bastionMode == true
+        && QuickConnectSpec.assetParts(host.username) == nil
+      let searching = !workspace.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let autoExpand =
+        searching || workspace.hostFilter == .favorites || workspace.hostFilter == .connected
+        || workspace.hostFilter == .recent
+      let expanded =
+        showAssets
+        && (autoExpand
+          ? !searchCollapsed.contains(host.id) : workspace.expandedGateways.contains(host.id))
+      let children = expanded ? workspace.sidebarAssets(for: host) : []
+      let activeChild =
+        expanded
+        && workspace.selectedAsset.map { active in children.contains(where: { $0.matches(active) })
+        } == true
+      let isSelected =
+        workspace.selectedHostID == host.id && preferStar == inFavorites && !activeChild
+      return VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 0) {
+          if showAssets {
+            Button {
+              if autoExpand {
+                if expanded {
+                  searchCollapsed.insert(host.id)
+                } else {
+                  searchCollapsed.remove(host.id)
+                }
+              } else if expanded {
+                workspace.expandedGateways.remove(host.id)
+              } else {
+                workspace.expandedGateways.insert(host.id)
+              }
+            } label: {
+              Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                .rotationEffect(.degrees(expanded ? 90 : 0)).frame(width: 18, height: 28)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(.secondary)
+              .accessibilityLabel(preferences.text("jms.assets"))
+              .accessibilityValue(preferences.text(expanded ? "jms.expanded" : "jms.collapsed"))
+              .accessibilityIdentifier("jms.expand")
+
+          }
+          DesktopHostRowContainer(
+            connected: connected,
+            connecting: workspace.openingHostID == host.id,
+            selected: isSelected,
+            disabled: workspace.openingHostID != nil || workspace.library?.isBusy == true
+          ) {
+            row(
+              host, identifier: prefix, connected: connected, groupName: groupName,
+              selected: isSelected
+            )
+            .buttonStyle(SidebarButtonStyle(selected: isSelected))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .contextMenu { actions(host) }
+          } onQuickConnect: {
+            let openNewTab = workspace.isConnected(host)
+            Task { await workspace.connectSavedHost(host.id, newTab: openNewTab) }
+          }
+          .draggable(SavedHostDrag(id: host.id))
+        }
+        if expanded {
+          JumpAssetTree(host: host, items: children)
+            .padding(.leading, 18)
+        }
       }
       .padding(.leading, indented ? 14 : 0)
-      .draggable(SavedHostDrag(id: host.id))
     }
 
     private func moveHosts(_ ids: [UUID], toGroup groupID: UUID?) -> Bool {
@@ -437,7 +539,6 @@ struct SavedHostList: View {
 
   #if os(iOS)
     @ViewBuilder private var mobileList: some View {
-      let palette = WorkspacePalette(scheme: scheme)
       if hosts.isEmpty {
         EmptyPanel(
           symbol: workspace.search.isEmpty ? "server.rack" : "magnifyingglass",
@@ -476,7 +577,7 @@ struct SavedHostList: View {
 
   private func hostText(_ value: String) -> Text {
     #if os(macOS)
-      Text.highlighted(value, query: workspace.search, palette: WorkspacePalette(scheme: scheme))
+      Text.highlighted(value, query: workspace.search, palette: palette)
     #else
       Text(verbatim: value)
     #endif
@@ -484,7 +585,7 @@ struct SavedHostList: View {
 
   private func row(
     _ host: StoredHost, identifier: String = "savedHost", connected: Bool? = nil,
-    groupName: String? = nil
+    groupName: String? = nil, selected: Bool = false
   ) -> some View {
     let isConnected = connected ?? workspace.isConnected(host)
     let endpoint = "\(host.username)@\(host.hostname):\(host.port)"
@@ -497,27 +598,26 @@ struct SavedHostList: View {
     #endif
     return Button {
       workspace.selectedHostID = host.id
+      workspace.selectedAsset = nil
+      #if os(macOS)
+        workspace.favoriteSelection = identifier == "favoriteHost" ? host.id : nil
+      #endif
       #if os(iOS)
         Task { await workspace.connectSavedHost(host.id) }
       #endif
     } label: {
       HStack(spacing: 8) {
-        Image(systemName: "server.rack")
-          #if os(macOS)
-            .font(.system(size: 13))
-            .foregroundStyle(
-              isConnected
-                ? WorkspacePalette(scheme: scheme).success
-                : (workspace.selectedHostID == host.id
-                  ? Color.primary : .secondary))
-          #endif
-          .frame(width: 18)
-          .accessibilityHidden(true)
+        #if os(macOS)
+          HostGlyph(title: host.title, options: workspace.library?.connectionOptions(for: host.id))
+        #else
+          Image(systemName: "server.rack").frame(width: 18).accessibilityHidden(true)
+        #endif
         VStack(alignment: .leading, spacing: 1.5) {
           HStack(spacing: 5) {
             hostText(host.title)
               #if os(macOS)
                 .font(.system(size: 13, weight: .medium))
+                .truncationMode(.middle)
               #else
                 .font(.body.weight(.medium))
               #endif
@@ -578,7 +678,7 @@ struct SavedHostList: View {
                     .padding(.horizontal, 4.5)
                     .padding(.vertical, 1)
                     .background(
-                      WorkspacePalette(scheme: scheme).raised,
+                      palette.raised,
                       in: RoundedRectangle(cornerRadius: 4))
                 }
               }
@@ -590,7 +690,7 @@ struct SavedHostList: View {
         if workspace.openingHostID == host.id {
           ProgressView().controlSize(.small)
         } else if isConnected {
-          Circle().fill(WorkspacePalette(scheme: scheme).success).frame(width: 6, height: 6)
+          Circle().fill(palette.success).frame(width: 6, height: 6)
             .accessibilityLabel(preferences.text("ssh.state.connected"))
         }
         if host.favorite {
@@ -601,7 +701,7 @@ struct SavedHostList: View {
             #else
               .font(.caption)
             #endif
-            .foregroundStyle(WorkspacePalette(scheme: scheme).warning)
+            .foregroundStyle(palette.warning)
             .accessibilityLabel(preferences.text("hosts.favorite"))
         }
       }
@@ -613,11 +713,8 @@ struct SavedHostList: View {
         .padding(.vertical, preferences.compactHostRows ? 1 : 4)
         .frame(minHeight: 32)
         .overlay(alignment: .leading) {
-          if workspace.library?.connectionOptions(for: host.id).environmentBadge == .production {
-            Capsule().fill(HostEnvironmentBadge.production.tintColor(in: scheme))
-            .frame(width: 2.5).padding(.vertical, 4).allowsHitTesting(false)
-          } else if workspace.selectedHostID == host.id {
-            Capsule().fill(WorkspacePalette(scheme: scheme).accentForeground)
+          if selected {
+            Capsule().fill(palette.accentForeground)
             .frame(width: 2.5).padding(.vertical, 6).allowsHitTesting(false)
           }
         }
@@ -641,7 +738,8 @@ struct SavedHostList: View {
   }
 
   @ViewBuilder private func actions(_ host: StoredHost) -> some View {
-    Button(preferences.text("action.connect")) {
+    Button(preferences.text(workspace.isConnected(host) ? "hosts.switchSession" : "action.connect"))
+    {
       Task { await workspace.connectSavedHost(host.id) }
     }
     Button(preferences.text("hosts.openNewTab")) {
@@ -651,6 +749,13 @@ struct SavedHostList: View {
       Task { await workspace.connectSavedHost(host.id, testOnly: true) }
     }
     Divider()
+    #if os(macOS)
+      if workspace.library?.connectionOptions(for: host.id).bastionMode == true,
+        QuickConnectSpec.assetParts(host.username) == nil
+      {
+        Button(preferences.text("jms.assets")) { workspace.assetBrowser = .init(id: host.id) }
+      }
+    #endif
     Button(preferences.text("host.edit")) { workspace.requestEditHost(host.id) }
     Button(preferences.text(host.favorite ? "hosts.unfavorite" : "hosts.favorite")) {
       toggleFavorite(host)
@@ -703,7 +808,7 @@ struct SavedHostList: View {
 #if os(macOS)
   private struct DesktopHostRowContainer<Row: View>: View {
     @Environment(AppPreferences.self) private var preferences
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.workspacePalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let connected: Bool
     let connecting: Bool
@@ -714,7 +819,6 @@ struct SavedHostList: View {
     @State private var hovered = false
 
     var body: some View {
-      let palette = WorkspacePalette(scheme: scheme)
       let backdrop = selected ? palette.selection : palette.sidebar
       row()
         .frame(maxWidth: .infinity, alignment: .leading)

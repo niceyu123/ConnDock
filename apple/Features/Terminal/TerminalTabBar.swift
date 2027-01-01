@@ -16,9 +16,9 @@ import SwiftUI
 
     /// Keep the add button next to the tabs. Once the minimum is reached
     /// the strip scrolls instead of squeezing the title and close control.
-    static func itemWidth(viewport: CGFloat, count: Int) -> CGFloat? {
+    static func itemWidth(viewport: CGFloat, count: Int, reserved: CGFloat = 0) -> CGFloat? {
       guard count >= 4, viewport > 0 else { return nil }
-      let available = viewport - 16 - 29 - CGFloat(count) * 3
+      let available = viewport - reserved - 16 - 29 - CGFloat(count) * 3
       return min(164, max(104, (available / CGFloat(count)).rounded(.down)))
     }
   }
@@ -105,7 +105,7 @@ import SwiftUI
 struct TerminalTabBar: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @Environment(\.horizontalSizeClass) private var sizeClass
   @Namespace private var selectionIndicator
   var toolbarCompact = false
@@ -141,19 +141,33 @@ struct TerminalTabBar: View {
         dropTarget.flatMap { workspace.tabOrder(moving: drag.source, to: $0) }
       }
       let tabs = preview ?? workspace.tabs
-      let itemWidth = TabStripLayout.itemWidth(viewport: viewport, count: tabs.count)
+      let terminalCount = tabs.filter { !$0.isWelcome && !$0.isMonitor }.count
+      let reserved: CGFloat =
+        (tabs.contains(where: \.isWelcome) ? 100 : 78)
+        + (tabs.contains(where: \.isMonitor) ? 130 : 108)
+      let itemWidth = TabStripLayout.itemWidth(
+        viewport: viewport, count: terminalCount, reserved: reserved + 24)
     #else
       let tabs = workspace.tabs
       let itemWidth: CGFloat? = nil
     #endif
+    let titles = workspace.distinctSessionTitles
     HStack(spacing: 0) {
       ScrollViewReader { scroll in
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 3) {
+            #if os(macOS)
+              if !tabs.contains(where: \.isWelcome) {
+                pageButton("terminal.start", symbol: "square.grid.2x2", action: workspace.showStart)
+                  .accessibilityIdentifier("terminal.showStart")
+              }
+            #endif
             ForEach(tabs) { tab in
               TerminalTabItem(
                 tab: tab,
-                itemWidth: tab.isWelcome ? nil : itemWidth,
+                title: titles[tab.id] ?? tab.displayTitle(preferences),
+                itemWidth: tab.isWelcome || tab.isMonitor
+                  ? nil : itemWidth.map { $0 + (tab.id == workspace.selection ? 24 : 0) },
                 selectionIndicator: selectionIndicator,
                 toolbarCompact: toolbarCompact,
                 rename: {
@@ -169,6 +183,48 @@ struct TerminalTabBar: View {
                       workspace.togglePin(tab.id)
                     }
                     if let session = workspace.session(for: tab.id) {
+                      if !session.isConnectionTest {
+                        Button(preferences.text("terminal.tab.duplicate")) {
+                          Task { await workspace.duplicateSession(tab.id, sessionID: session.id) }
+                        }
+                      }
+                      Button(preferences.text("route.details")) {
+                        workspace.detailTab = .init(id: tab.id)
+                      }
+                      if !session.isActive && !session.isConnectionTest {
+                        Button(preferences.text("ssh.action.reconnect")) {
+                          workspace.activateTerminal(tab.id)
+                          workspace.requestReconnect()
+                        }
+                      }
+                      if let address = session.assetAddress {
+                        Button(preferences.text("route.copyAsset")) {
+                          _ = copyToPasteboard(address)
+                        }
+                      }
+                      Button(preferences.text("hosts.copyEndpoint")) {
+                        _ = copyToPasteboard(session.target.compactEndpoint)
+                      }
+                      if let id = session.sourceHostID, workspace.library?.host(id) != nil,
+                        session.connectionOptions.bastionMode
+                      {
+                        Button(preferences.text("route.editGateway")) {
+                          workspace.requestEditHost(id)
+                        }
+                      }
+                      if !session.connectionOptions.route.isEmpty {
+                        Menu(preferences.text("route.editHop")) {
+                          ForEach(session.connectionOptions.route, id: \.self) { id in
+                            if let host = workspace.library?.host(id) {
+                              Button {
+                                workspace.requestEditHost(id)
+                              } label: {
+                                Text(verbatim: host.title)
+                              }
+                            }
+                          }
+                        }
+                      }
                       Button(preferences.text("terminal.tab.rename")) {
                         beginRename(tab)
                       }
@@ -179,12 +235,20 @@ struct TerminalTabBar: View {
                       }
                       Divider()
                     }
-                    tabSplitActions(tab)
+                    if !tab.isMonitor { tabSplitActions(tab) }
                     Divider()
                     Button(preferences.text("action.closeTab")) {
                       workspace.requestSessionEnd(tab.id)
                     }
                     .disabled(tab.isWelcome && workspace.tabs.count == 1)
+                    Button(preferences.text("terminal.tab.closeOthers")) {
+                      workspace.requestBulkClose(relativeTo: tab.id, rightOnly: false)
+                    }
+                    .disabled(workspace.closeTargets(relativeTo: tab.id, rightOnly: false).isEmpty)
+                    Button(preferences.text("terminal.tab.closeRight")) {
+                      workspace.requestBulkClose(relativeTo: tab.id, rightOnly: true)
+                    }
+                    .disabled(workspace.closeTargets(relativeTo: tab.id, rightOnly: true).isEmpty)
                   #else
                     if sizeClass == .regular { tabSplitActions(tab) }
                   #endif
@@ -196,7 +260,7 @@ struct TerminalTabBar: View {
                 .overlay {
                   if preview != nil && drag?.source == tab.id {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(WorkspacePalette(scheme: scheme).accentForeground, lineWidth: 1.5)
+                    .strokeBorder(palette.accentForeground, lineWidth: 1.5)
                     .allowsHitTesting(false)
                   }
                 }
@@ -223,6 +287,15 @@ struct TerminalTabBar: View {
               #endif
             }
 
+            #if os(macOS)
+              if !tabs.contains(where: \.isMonitor) {
+                pageButton(
+                  "monitor.overview", symbol: "waveform.path.ecg",
+                  action: workspace.showMonitorOverview
+                )
+                .accessibilityIdentifier("monitor.showOverview")
+              }
+            #endif
             newTabButton.padding(.leading, 3).id("newTerminalTab")
           }
           #if os(macOS)
@@ -261,6 +334,14 @@ struct TerminalTabBar: View {
         }
         #if os(macOS)
           .coordinateSpace(name: stripSpace)
+          .simultaneousGesture(
+            SpatialTapGesture(count: 2).onEnded { event in
+              guard !clipping.right, clipping.end > 0, event.location.x > clipping.end,
+                workspace.acceptsWorkspaceCommands
+              else { return }
+              workspace.showQuickConnect = true
+            }
+          )
           // Keep the drop region stationary while the tab content scrolls.
           .onDrop(
             of: [TabDropDelegate.type],
@@ -336,7 +417,11 @@ struct TerminalTabBar: View {
         }
         .onChange(of: workspace.tabs.count) { oldCount, count in
           if count > oldCount {
-            scroll.scrollTo("newTerminalTab", anchor: .trailing)
+            if workspace.selectedTab?.isWelcome == true {
+              scroll.scrollTo(workspace.selection)
+            } else {
+              scroll.scrollTo("newTerminalTab", anchor: .trailing)
+            }
           } else if count < oldCount {
             #if os(macOS)
               withAnimation(reduceMotion ? nil : WorkspaceMotion.reorder) {
@@ -372,6 +457,21 @@ struct TerminalTabBar: View {
   }
 
   #if os(macOS)
+    private func pageButton(_ key: String, symbol: String, action: @escaping () -> Void)
+      -> some View
+    {
+      Button(action: action) {
+        HStack(spacing: 6) {
+          Image(systemName: symbol).accessibilityHidden(true)
+          Copy(key)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10).frame(height: 28)
+      }
+      .fixedSize().buttonStyle(SidebarButtonStyle())
+    }
+
     private func setTabHover(_ hovering: Bool) {
       guard let window = workspace.workspaceWindow else { return }
       if hovering && window.isMovable {
@@ -400,7 +500,7 @@ struct TerminalTabBar: View {
           Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
         }
         .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(overflow ? WorkspacePalette(scheme: scheme).accentForeground : .secondary)
+        .foregroundStyle(overflow ? palette.accentForeground : .secondary)
         .padding(.horizontal, 7).frame(height: 26)
         .modifier(SidebarHighlight(selected: overflow))
       }
@@ -454,8 +554,9 @@ struct TerminalTabBar: View {
 private struct TerminalTabItem<ContextContent: View>: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   let tab: WorkspaceTab
+  let title: String
   let itemWidth: CGFloat?
   let selectionIndicator: Namespace.ID
   let toolbarCompact: Bool
@@ -464,15 +565,16 @@ private struct TerminalTabItem<ContextContent: View>: View {
   @State private var hovered = false
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     let isSelected = workspace.selection == tab.id
     let session = workspace.session(for: tab.id)
-    let envBadge = session?.connectionOptions.environmentBadge
-    let dotColor: Color = {
-      if session?.state == .failed { return .red }
-      if let session, session.isConnected { return .green }
-      if let session, session.isActive { return palette.warning }
-      return .secondary.opacity(tab.isWelcome ? 0.35 : 0.5)
+    let symbol: String = {
+      if session?.state == .failed { return "exclamationmark.triangle" }
+      if tab.isMonitor { return "waveform.path.ecg" }
+      if let split = workspace.terminalSplits.first(where: { $0.contains(tab.id) }) {
+        return split.axis.symbol
+      }
+      if tab.isWelcome { return "square.grid.2x2" }
+      return "terminal"
     }()
 
     HStack(spacing: 6) {
@@ -485,7 +587,9 @@ private struct TerminalTabItem<ContextContent: View>: View {
               .fixedSize()
               .accessibilityLabel(preferences.text("terminal.tab.pinned"))
           }
-          if let session, session.isActive && !session.isConnected {
+          if let session,
+            session.isActive && (!session.isConnected || session.assetStage == .waiting)
+          {
             ProgressView().controlSize(.mini).frame(width: 12, height: 12)
               .accessibilityLabel(preferences.text(session.statusKey))
           } else if session?.hasUnreadOutput == true {
@@ -495,20 +599,18 @@ private struct TerminalTabItem<ContextContent: View>: View {
               .accessibilityLabel(preferences.text("terminal.tab.unread"))
               .help(preferences.text("terminal.tab.unread"))
           } else {
-            Circle().fill(dotColor).frame(width: 6, height: 6)
-              .animation(WorkspaceMotion.selection, value: dotColor)
+            Image(systemName: symbol)
+              .foregroundStyle(
+                session?.state == .failed
+                  ? palette.critical : (isSelected ? palette.accentForeground : Color.secondary)
+              )
+              .frame(width: 14)
+              .accessibilityHidden(true)
           }
-          if let title = tab.title {
-            Text(verbatim: title)
-              .lineLimit(1)
-              .truncationMode(.middle)
-              .frame(maxWidth: toolbarCompact ? 156 : 220, alignment: .leading)
-          } else if tab.isWelcome {
-            Text(preferences.text("terminal.start"))
-          } else {
-            Copy("terminal.tab")
-            Text(tab.ordinal, format: .number).font(.caption2.monospacedDigit())
-          }
+          Text(verbatim: title)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: toolbarCompact ? 156 : 220, alignment: .leading)
         }
         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
         .lineLimit(1)
@@ -524,8 +626,12 @@ private struct TerminalTabItem<ContextContent: View>: View {
       .help(
         Text(
           verbatim: session.map {
-            "\(tab.title ?? $0.target.title)\n\($0.target.username)@\($0.target.host):\($0.target.port) · \(preferences.text($0.statusKey))"
-          } ?? preferences.text(tab.isWelcome ? "terminal.start" : "terminal.tab")))
+            [
+              title, $0.displayEndpoint,
+              $0.assetAddress == nil ? nil : $0.target.host + ":" + String($0.target.port),
+              preferences.text($0.statusKey),
+            ].compactMap { $0 }.joined(separator: "\n")
+          } ?? title))
 
       if !tab.isWelcome || workspace.tabs.count > 1 {
         IconButton(key: "action.closeTab", symbol: "xmark", macSize: 18) {
@@ -551,7 +657,8 @@ private struct TerminalTabItem<ContextContent: View>: View {
     .padding(.leading, 10)
     .padding(.trailing, (!tab.isWelcome || workspace.tabs.count > 1) ? 6 : 10)
     .frame(
-      minWidth: tab.isWelcome ? nil : (itemWidth ?? 104), maxWidth: itemWidth, minHeight: 28,
+      minWidth: tab.isWelcome || tab.isMonitor ? nil : (itemWidth ?? 104), maxWidth: itemWidth,
+      minHeight: 28,
       maxHeight: 28
     )
     .background {
@@ -559,10 +666,10 @@ private struct TerminalTabItem<ContextContent: View>: View {
         .fill(isSelected ? palette.activeTab : hovered ? palette.hover : Color.clear)
         .animation(WorkspaceMotion.hover, value: hovered)
     }
-    .overlay(alignment: .top) {
+    .overlay(alignment: .bottom) {
       if isSelected {
         Capsule()
-          .fill(envBadge?.tintColor(in: scheme) ?? palette.accentForeground)
+          .fill(palette.accentForeground)
           .frame(height: 2)
           #if os(macOS)
             .matchedGeometryEffect(id: "activeTab", in: selectionIndicator)
@@ -573,9 +680,7 @@ private struct TerminalTabItem<ContextContent: View>: View {
     .overlay {
       if isSelected {
         RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .strokeBorder(
-            envBadge?.tintColor(in: scheme).opacity(0.55) ?? palette.activeTabBorder,
-            lineWidth: 0.75)
+          .strokeBorder(palette.activeTabBorder, lineWidth: 0.75)
       }
     }
     .foregroundStyle(isSelected ? .primary : .secondary)

@@ -25,6 +25,7 @@
     let result: String
     let durationMilliseconds: Int
     let commandHash: String?
+    let connectionTimeoutSeconds: UInt32?
   }
 
   @MainActor
@@ -53,7 +54,38 @@
     }
   }
 
+  /// Transient UI state. No command text, paths or credentials are retained.
+  @MainActor @Observable
+  final class MCPActivity: Identifiable {
+    enum Phase { case approval, preparing, jump, connecting, executing }
+    let id: UUID
+    let tool: MCPTool
+    let hostTitle: String
+    let timeoutSeconds: UInt32
+    private(set) var phase: Phase
+    private(set) var phaseStart = ContinuousClock.now
+
+    init(id: UUID, tool: MCPTool, hostTitle: String, timeoutSeconds: UInt32) {
+      self.id = id
+      self.tool = tool
+      self.hostTitle = hostTitle
+      self.timeoutSeconds = timeoutSeconds
+      phase = tool == .sshExec ? .approval : .preparing
+    }
+
+    func begin(_ phase: Phase) {
+      self.phase = phase
+      phaseStart = .now
+    }
+
+    var connectionDeadline: ContinuousClock.Instant? {
+      guard phase == .connecting || phase == .jump else { return nil }
+      return phaseStart + .seconds(timeoutSeconds)
+    }
+  }
+
   struct MCPInvocation {
+    let activity: MCPActivity
     let request: MCPRequest
     let host: StoredHost
     let target: ConnectionTarget
@@ -69,6 +101,11 @@
   @MainActor @Observable
   final class MCPService {
     private(set) var policy: MCPPolicy
+    static let timeoutChoices: [UInt32] = [5, 10, 15, 20, 30]
+    private static let defaultTimeout: UInt32 = 10
+    private static let timeoutKey = "mcp.connectionTimeoutSeconds"
+    private(set) var connectionTimeoutSeconds: UInt32
+    private(set) var activities: [MCPActivity] = []
     private(set) var approvals: [MCPApproval] = []
     private(set) var audit: [MCPAuditEntry]
     private(set) var failure: MCPFailure?
@@ -104,6 +141,8 @@
       self.now = now
       self.library = library
       self.defaults = defaults
+      let saved = UInt32(clamping: defaults.integer(forKey: Self.timeoutKey))
+      connectionTimeoutSeconds = Self.timeoutChoices.contains(saved) ? saved : Self.defaultTimeout
       self.executor = executor ?? MCPRemoteExecutor()
       self.listens = listens
       policy =
@@ -159,6 +198,12 @@
       if approvalPresenter == nil {
         approvalPresenter = MCPApprovalPresenter(service: self, preferences: preferences)
       }
+    }
+
+    func setConnectionTimeout(_ seconds: UInt32) {
+      guard Self.timeoutChoices.contains(seconds) else { return }
+      connectionTimeoutSeconds = seconds
+      defaults.set(Int(seconds), forKey: Self.timeoutKey)
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -220,6 +265,7 @@
 
     private func invalidate(_ code: String) {
       generation = UUID()
+      activities.removeAll()
       for control in controls.values { control.cancel(code) }
       let pending = decisions
       decisions.removeAll()
@@ -228,6 +274,7 @@
       approvalPresenter?.update()
     }
     private func cancel(_ id: UUID, code: String) {
+      activities.removeAll { $0.id == id }
       controls[id]?.cancel(code)
       if let decision = decisions.removeValue(forKey: id) {
         decision.resume(throwing: MCPFailure(code))
@@ -261,6 +308,7 @@
       let id = UUID()
       var request: MCPRequest?
       var result: MCPResponse
+      var connectionTimeout: UInt32?
       do {
         guard !stopped else { throw MCPFailure("APP_UNAVAILABLE") }
         guard policy.enabled else { throw MCPFailure("MCP_DISABLED") }
@@ -274,12 +322,20 @@
         let host = try authorizedHost(parsed)
         let target = host?.target
         let reference = host?.credentialRef
-        let jumpID = host.flatMap { library.connectionOptions(for: $0.id).jumpHostID }
+        let routeOptions = host.map { library.connectionOptions(for: $0.id) }
+        guard routeOptions?.additionalJumps.isEmpty != false else {
+          throw MCPFailure("UNSUPPORTED_ROUTE")
+        }
+        let jumpID = routeOptions?.jumpHostID
         let jump = jumpID.flatMap { library.host($0) }
         let jumpReference = jump?.credentialRef
         let control = MCPExecutionControl()
         controls[id] = control
         defer {
+          if let activity = activities.first(where: { $0.id == id }) {
+            if activity.connectionDeadline != nil { connectionTimeout = activity.timeoutSeconds }
+            activities.removeAll { $0.id == id }
+          }
           control.close()
           controls.removeValue(forKey: id)
         }
@@ -341,7 +397,8 @@
         MCPAuditEntry(
           id: id, time: started, tool: MCPTool(rawValue: name), hostID: hostID,
           result: result.error?.code ?? "OK",
-          durationMilliseconds: Int(Date().timeIntervalSince(started) * 1000), commandHash: hash),
+          durationMilliseconds: Int(Date().timeIntervalSince(started) * 1000), commandHash: hash,
+          connectionTimeoutSeconds: result.error?.code == "TIMEOUT" ? connectionTimeout : nil),
         at: 0)
       audit = Array(audit.prefix(200))
       defaults.set(try? JSONEncoder().encode(audit), forKey: Self.auditKey)
@@ -400,6 +457,9 @@
             grant.tools.sorted { $0.rawValue < $1.rawValue }.map { .string($0.rawValue) }),
         ])
       }
+      let activity = MCPActivity(
+        id: id, tool: request.tool, hostTitle: host.title, timeoutSeconds: connectionTimeoutSeconds)
+      activities.append(activity)
       if request.tool == .sshExec {
         guard !listens || approvalPresenter != nil else { throw MCPFailure("UI_UNAVAILABLE") }
         let approval = MCPApproval(
@@ -419,9 +479,12 @@
           approvalPresenter?.update()
         }
         try control.check()
+        activity.begin(.preparing)
       }
       return try await executor.execute(
-        MCPInvocation(request: request, host: host, target: target, grant: grant, library: library),
+        MCPInvocation(
+          activity: activity, request: request, host: host, target: target, grant: grant,
+          library: library),
         control: control)
     }
 

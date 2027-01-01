@@ -31,7 +31,7 @@ enum HostFilter: String, CaseIterable, Identifiable {
 struct HostSidebar: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   #if os(iOS)
     @State private var filter: HostFilter = .all
     @State private var groupsExpanded = true
@@ -41,7 +41,6 @@ struct HostSidebar: View {
 
   var body: some View {
     @Bindable var workspace = workspace
-    let palette = WorkspacePalette(scheme: scheme)
     Group {
       #if os(macOS)
         desktopSidebar(search: $workspace.search)
@@ -151,7 +150,7 @@ struct HostSidebar: View {
                   ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
               )
               .foregroundStyle(
-                workspace.hostEnvironmentFilter?.tintColor(in: scheme) ?? Color.secondary
+                workspace.hostEnvironmentFilter?.tintColor(in: palette.scheme) ?? Color.secondary
               )
               .frame(width: 26, height: 26)
               .modifier(SidebarHighlight())
@@ -201,6 +200,14 @@ struct HostSidebar: View {
           .accessibilityIdentifier("openSettings")
 
           Spacer(minLength: 0)
+          let dark = palette.scheme == .dark
+          IconButton(
+            key: dark ? "appearance.switchLight" : "appearance.switchDark",
+            symbol: dark ? "sun.max" : "moon"
+          ) {
+            preferences.appearance = dark ? .light : .dark
+          }
+          .accessibilityIdentifier("sidebar.toggleAppearance")
         }
         .font(.system(size: 13, weight: .medium))
         .foregroundStyle(.secondary)
@@ -385,6 +392,23 @@ struct HostSidebar: View {
       .keyboardShortcut(showShortcut ? KeyboardShortcut("n") : nil)
       .accessibilityIdentifier("sidebarNewHost")
 
+      let gateways = (workspace.library?.hosts ?? []).filter {
+        workspace.library?.connectionOptions(for: $0.id).bastionMode == true
+          && QuickConnectSpec.assetParts($0.username) == nil
+      }
+      if !gateways.isEmpty {
+        Menu {
+          ForEach(gateways) { gateway in
+            Button {
+              workspace.assetBrowser = .init(id: gateway.id)
+            } label: {
+              Text(verbatim: gateway.title)
+            }
+          }
+        } label: {
+          Copy("jms.assets")
+        }
+      }
       Button {
         workspace.requestGroupEditor()
       } label: {

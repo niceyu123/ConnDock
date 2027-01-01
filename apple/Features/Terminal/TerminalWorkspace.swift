@@ -15,6 +15,15 @@ struct TerminalWorkspace: View {
     let selection: UUID
     let split: TerminalSplit?
     let supportsSplit: Bool
+    let zoomed: Bool
+  }
+
+  private var zoomed: Bool {
+    #if os(macOS)
+      workspace.isPaneZoomed
+    #else
+      false
+    #endif
   }
 
   private var supportsSplit: Bool {
@@ -30,7 +39,11 @@ struct TerminalWorkspace: View {
       if showTabs { TerminalTabBar() }
       if supportsSplit, let split = workspace.selectedSplit {
         #if os(macOS)
-          desktopSplit(split)
+          if zoomed, let tab = workspace.selectedTab {
+            TerminalPane(tab: tab, compact: compact, showsPaneHeader: true)
+          } else {
+            desktopSplit(split)
+          }
         #else
           GeometryReader { geometry in
             let horizontal = split.axis == .horizontal
@@ -53,7 +66,15 @@ struct TerminalWorkspace: View {
           }
         #endif
       } else if let tab = workspace.selectedTab {
-        TerminalPane(tab: tab, compact: compact)
+        #if os(macOS)
+          if tab.isMonitor {
+            MonitorOverview()
+          } else {
+            TerminalPane(tab: tab, compact: compact)
+          }
+        #else
+          TerminalPane(tab: tab, compact: compact)
+        #endif
       }
       #if os(macOS)
         if let session = workspace.selectedSession, session.isActive,
@@ -67,7 +88,8 @@ struct TerminalWorkspace: View {
     }
     .task(
       id: FocusContext(
-        selection: workspace.selection, split: workspace.selectedSplit, supportsSplit: supportsSplit
+        selection: workspace.selection, split: workspace.selectedSplit,
+        supportsSplit: supportsSplit, zoomed: zoomed
       )
     ) {
       let selected = workspace.selection
@@ -160,7 +182,8 @@ struct TerminalWorkspace: View {
 
     var body: some View {
       let terminalScheme = preferences.terminalTheme.resolvedScheme(appScheme: scheme)
-      let palette = WorkspacePalette(scheme: terminalScheme)
+      let palette = WorkspacePalette(
+        scheme: terminalScheme, accentStyle: preferences.workspaceAccent)
       let terminalBackground = Color(
         nsColor: MacTerminalPalette(
           scheme: terminalScheme, preset: preferences.terminalColorPreset
@@ -223,9 +246,13 @@ struct TerminalWorkspace: View {
                 preferences.text("terminal.commandInput.title"), text: $session.commandDraft,
                 prompt: Text(
                   verbatim: preferences.text(
-                    session.canSendInput ? "terminal.commandInput.prompt" : session.statusKey))
+                    session.canSendInput ? "terminal.commandInput.prompt" : session.statusKey)),
+                axis: .horizontal
               )
               .textFieldStyle(.plain)
+              .lineLimit(1)
+              .frame(minWidth: 0, maxWidth: .infinity)
+              .layoutPriority(1)
               .autocorrectionDisabled()
               .font(.system(size: 12, design: .monospaced))
               .focused($inputFocused)
@@ -235,6 +262,7 @@ struct TerminalWorkspace: View {
                   press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
                   session.stepCommandHistory(older: press.key == .upArrow)
                 else { return .ignored }
+                revealDraftEnd()
                 return .handled
               }
               .onKeyPress(.escape) {
@@ -290,6 +318,7 @@ struct TerminalWorkspace: View {
                     guard isCurrent, session.canSendInput, replacement == nil else { return }
                     session.commandDraft = text
                     inputFocused = true
+                    revealDraftEnd()
                   }
                 }
 
@@ -448,6 +477,22 @@ struct TerminalWorkspace: View {
       guard isCurrent, session.canSendInput, request.sessionID == session.id else { return }
       session.commandDraft = request.text
       inputFocused = true
+      revealDraftEnd()
+    }
+
+    private func revealDraftEnd() {
+      // Let the field editor receive a recalled value without disturbing typing or IME composition.
+      let draft = session.commandDraft
+      DispatchQueue.main.async {
+        guard isCurrent, inputFocused, session.canSendInput, session.commandDraft == draft,
+          let editor = workspace.workspaceWindow?.firstResponder as? NSTextView,
+          editor.isFieldEditor, !editor.hasMarkedText(),
+          editor.string.utf8.elementsEqual(draft.utf8)
+        else { return }
+        let end = NSRange(location: draft.utf16.count, length: 0)
+        editor.setSelectedRange(end)
+        editor.scrollRangeToVisible(end)
+      }
     }
 
     private func submit() {
@@ -541,26 +586,30 @@ struct TerminalSplitMenu: View {
         SymbolLabel(key: axis.key, symbol: axis.symbol)
       }
     }
-    if workspace.tabs.count > 1 {
+    let targets = workspace.tabs.filter { $0.id != workspace.selection && !$0.isMonitor }
+    if !targets.isEmpty {
+      let titles = workspace.distinctSessionTitles
       Menu(preferences.text("terminal.split.existing")) {
-        ForEach(workspace.tabs.filter { $0.id != workspace.selection }) { tab in
+        ForEach(targets) { tab in
           Button {
             workspace.splitSelected(
               with: tab.id, axis: workspace.selectedSplit?.axis ?? .horizontal)
           } label: {
-            if let title = tab.title {
-              Text(verbatim: title)
-            } else if tab.isWelcome {
-              Copy("terminal.start")
-            } else {
-              Text(verbatim: "\(preferences.text("terminal.tab")) \(tab.ordinal)")
-            }
+            Text(verbatim: titles[tab.id] ?? tab.displayTitle(preferences))
           }
         }
       }
     }
     if workspace.selectedSplit != nil {
       Divider()
+      #if os(macOS)
+        Button(
+          preferences.text(
+            workspace.isPaneZoomed ? "terminal.split.restore" : "terminal.split.zoom")
+        ) {
+          workspace.togglePaneZoom(workspace.selection)
+        }
+      #endif
       Button(preferences.text("terminal.split.other")) { workspace.focusOtherPane() }
       Button(preferences.text("terminal.split.swap")) { workspace.swapSelectedPanes() }
       Button(preferences.text("terminal.split.join")) { workspace.joinSelectedSplit() }
@@ -578,7 +627,7 @@ private struct TerminalPane: View {
   @State private var narrowPane = false
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
+    let palette = WorkspacePalette(scheme: scheme, accentStyle: preferences.workspaceAccent)
     let terminalScheme = preferences.terminalTheme.resolvedScheme(appScheme: scheme)
     #if os(macOS)
       let terminalBackground = Color(
@@ -589,9 +638,14 @@ private struct TerminalPane: View {
       let terminalBackground = WorkspacePalette(scheme: terminalScheme).terminal
     #endif
     let session = workspace.session(for: tab.id)
+    #if os(macOS)
+      let condensed = showsPaneHeader && session?.isConnected == true
+    #else
+      let condensed = false
+    #endif
 
     VStack(spacing: 0) {
-      if showsPaneHeader { paneHeader }
+      if showsPaneHeader && !condensed { paneHeader }
 
       if tab.id == workspace.selection, let request = workspace.terminalFindRequest,
         let session, let terminal = workspace.terminalFindView
@@ -609,14 +663,14 @@ private struct TerminalPane: View {
         VStack(spacing: 0) {
           if envBadge == .production {
             Rectangle()
-              .fill(HostEnvironmentBadge.production.tintColor(in: scheme).opacity(0.85))
+              .fill(palette.productionStripe)
               .frame(height: 2)
           }
           HStack(spacing: narrowPane ? 4 : 8) {
             Circle()
-              .fill(session.isConnected ? palette.success : palette.warning)
+              .fill(session.terminalReady ? palette.success : palette.warning)
               .frame(width: 6.5, height: 6.5)
-              .animation(WorkspaceMotion.selection, value: session.isConnected)
+              .animation(WorkspaceMotion.selection, value: session.terminalReady)
               .accessibilityLabel(preferences.text(session.statusKey))
               .accessibilityIdentifier("connectionStatus")
               .accessibilityHidden(!session.isConnected && !narrowPane)
@@ -627,8 +681,16 @@ private struct TerminalPane: View {
                 .foregroundStyle(palette.warning)
                 .accessibilityIdentifier("connectionStatus")
             }
+            if condensed {
+              paneFocusButton
+                .help(Text(verbatim: session.target.compactEndpoint))
+              #if os(macOS)
+                if !narrowPane || workspace.isPaneZoomed { zoomButton }
+              #endif
+            }
             if let envBadge {
               HostEnvironmentLabel(badge: envBadge, compact: narrowPane)
+                .layoutPriority(1)
                 .accessibilityIdentifier("terminalEnvironmentBadge")
             }
             if session.connectionOptions.bastionMode {
@@ -636,8 +698,10 @@ private struct TerminalPane: View {
                 Image(systemName: "shield.lefthalf.filled")
                   .font(.system(size: 9.5))
                 if !narrowPane {
-                  Copy("host.bastionMode.badge")
-                    .font(.system(size: 11, weight: .medium))
+                  Copy(session.assetStage == nil ? "host.bastionMode.badge" : session.statusKey)
+                    .font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(session.terminalReady ? Color.secondary : palette.warning)
+                    .help(preferences.text(session.statusKey))
                 }
               }
               .foregroundStyle(.secondary)
@@ -645,12 +709,14 @@ private struct TerminalPane: View {
               .padding(.vertical, 1.5)
               .background(palette.raised, in: RoundedRectangle(cornerRadius: 4))
             }
-            Text(verbatim: session.target.compactEndpoint)
-              .font(.system(size: 11, design: .monospaced))
-              .foregroundStyle(.primary)
-              .lineLimit(1).truncationMode(.middle)
-              .help(Text(verbatim: session.target.compactEndpoint))
-            Spacer(minLength: 4)
+            if !condensed {
+              Text(verbatim: session.displayEndpoint)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineLimit(1).truncationMode(.middle)
+                .help(Text(verbatim: session.target.compactEndpoint))
+              Spacer(minLength: 4)
+            }
             #if os(macOS)
               if session.isConnected
                 && (session.health == .uncertain || session.health == .checking)
@@ -667,7 +733,7 @@ private struct TerminalPane: View {
                 .foregroundStyle(.secondary)
                 .disabled(!workspace.canFindTerminal)
               }
-              if !narrowPane {
+              if condensed ? workspace.selection == tab.id : !narrowPane {
                 Menu {
                   TerminalSplitMenu()
                 } label: {
@@ -706,7 +772,8 @@ private struct TerminalPane: View {
           .padding(.horizontal, 10)
           .frame(height: 32)
           .lineLimit(1)
-          .background(palette.panel)
+          .background(
+            condensed && workspace.selection == tab.id ? palette.selection : palette.panel)
         }
         Rectangle().fill(palette.border).frame(height: 1)
       } else if let session, !session.isConnectionTest {
@@ -744,7 +811,28 @@ private struct TerminalPane: View {
         }
       #endif
 
+      #if os(macOS)
+        if let session, session.isConnected,
+          session.needsManualCheck || session.health == .uncertain
+        {
+          HStack {
+            Copy(session.needsManualCheck ? "route.networkChanged" : "ssh.recovery.uncertain")
+            Spacer()
+            if workspace.networkAvailable {
+              Button(preferences.text("ssh.recovery.check")) { session.checkTransport() }
+            }
+          }.font(.callout).padding(.horizontal, 12).padding(.vertical, 5).background(palette.panel)
+        }
+      #endif
       if let key = session?.localErrorKey ?? session?.failure?.localizationKey {
+        if let session, let phase = session.failureStage {
+          HStack {
+            Copy(session.failedHop == nil ? "route.target" : "route.hop")
+            Text(verbatim: (session.failedHop ?? session.target).compactEndpoint).lineLimit(1)
+              .truncationMode(.middle)
+            Copy(phase)
+          }.font(.callout).padding(.horizontal, 10).padding(.top, 5)
+        }
         PanelNotice(key: key)
           .textSelection(.enabled)
           .padding(.horizontal, 10).padding(.vertical, 6)
@@ -765,6 +853,7 @@ private struct TerminalPane: View {
               Button(preferences.text("sftp.files")) {
                 workspace.selection = tab.id
                 #if os(macOS)
+                  session?.selectedTool = "files"
                   preferences.filesVisible = true
                 #else
                   workspace.presentedTool = .files
@@ -845,78 +934,15 @@ private struct TerminalPane: View {
               .animation(.easeOut(duration: 0.16), value: session.showsScrollToBottom)
             #endif
           } else {
-            ScrollView {
-              VStack(spacing: 16) {
-                #if os(macOS)
-                  let recent =
-                    showsPaneHeader
-                    ? [] : (workspace.library?.matching(recentOnly: true) ?? []).prefix(4)
-                  let showGuide = recent.isEmpty
-                #else
-                  let showGuide = true
-                #endif
-                BrandIcon(size: !showGuide || geometry.size.height < 360 ? 32 : 46)
-                  .foregroundStyle(palette.accentForeground)
-                VStack(spacing: 6) {
-                  Copy("app.displayName")
-                    .font(compact ? .title3.weight(.bold) : .title2.weight(.bold))
-                    .foregroundStyle(.primary)
-                  if showGuide {
-                    Copy("terminal.emptyDetail")
-                      .font(.callout)
-                      .foregroundStyle(.secondary)
-                      .multilineTextAlignment(.center)
-                      .fixedSize(horizontal: false, vertical: true)
-                      .frame(maxWidth: 340)
-                  }
-                }
-                let buttons =
-                  geometry.size.width < 440
-                  ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
-                buttons {
-                  Button {
-                    workspace.selection = tab.id
-                    workspace.showNewHost = true
-                  } label: {
-                    HStack(spacing: 6) {
-                      Image(systemName: "plus").font(.system(size: 11, weight: .bold))
-                      Copy("action.newHost").font(.system(size: 12.5, weight: .medium))
-                      if geometry.size.width >= 260 {
-                        ShortcutHint(keys: "⌘N", ink: palette.onPrimaryButton)
-                      }
-                    }
-                  }
-                  .buttonStyle(WorkspaceActionButtonStyle(prominent: true))
-                  .accessibilityIdentifier("terminalNewHost")
-
-                  #if os(macOS)
-                    Button {
-                      workspace.selection = tab.id
-                      workspace.showQuickConnect = true
-                    } label: {
-                      HStack(spacing: 6) {
-                        Image(systemName: "bolt.horizontal")
-                          .font(.system(size: 11, weight: .semibold))
-                        Copy("quickConnect.directConnect").font(
-                          .system(size: 12.5, weight: .medium))
-                        if geometry.size.width >= 260 {
-                          ShortcutHint(keys: "⌘P").foregroundStyle(.secondary)
-                        }
-                      }
-                    }
-                    .buttonStyle(WorkspaceActionButtonStyle(prominent: false))
-                    .accessibilityIdentifier("terminalQuickConnect")
-                  #endif
-                }
-                #if os(macOS)
-                  if !showsPaneHeader { welcomeConnections(recent) }
-                #endif
+            #if os(macOS)
+              if showsPaneHeader {
+                emptyPane(geometry: geometry, palette: palette)
+              } else {
+                DesktopStartView(tabID: tab.id).id(tab.id)
               }
-              .padding(.vertical, 20)
-              .padding(.horizontal, geometry.size.width < 300 ? 8 : 24)
-              .frame(maxWidth: .infinity, minHeight: geometry.size.height)
-            }
-            .background(palette.canvas)
+            #else
+              emptyPane(geometry: geometry, palette: palette)
+            #endif
           }
 
           if let session, session.isActive && !session.isConnected {
@@ -929,7 +955,10 @@ private struct TerminalPane: View {
                   .transition(.opacity)
               }
               .animation(WorkspaceMotion.selection, value: session.statusKey)
-              Text(verbatim: session.target.title)
+              if session.activeStage !== session {
+                Copy(session.activeStage.statusKey).font(.caption)
+              }
+              Text(verbatim: session.endpointDescription)
                 .font(.caption.monospaced()).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)
               if session.state != .disconnecting {
@@ -1003,7 +1032,7 @@ private struct TerminalPane: View {
   #endif
 
   private func disconnectedBar(_ session: TerminalSession, palette: WorkspacePalette) -> some View {
-    let endpoint = "\(session.target.username)@\(session.target.host):\(session.target.port)"
+    let endpoint = session.displayEndpoint
     return HStack(spacing: 7) {
       Image(systemName: session.state == .failed ? "exclamationmark.circle.fill" : "bolt.slash")
         .foregroundStyle(session.state == .failed ? Color.red : Color.secondary)
@@ -1069,11 +1098,11 @@ private struct TerminalPane: View {
         HostEnvironmentLabel(badge: badge)
       }
       if let hostID = session.sourceHostID,
-        workspace.library?.host(hostID)?.target.hasSameIdentity(as: session.target) == true
+        workspace.library?.host(hostID).map({ session.matchesSource($0.target) }) == true
       {
         Button(preferences.text("host.edit")) {
           guard workspace.session(for: tab.id)?.id == session.id,
-            workspace.library?.host(hostID)?.target.hasSameIdentity(as: session.target) == true
+            workspace.library?.host(hostID).map({ session.matchesSource($0.target) }) == true
           else { return }
           workspace.selection = tab.id
           workspace.requestEditHost(hostID)
@@ -1086,93 +1115,115 @@ private struct TerminalPane: View {
     .background(palette.canvas)
   }
 
-  #if os(macOS)
-    @ViewBuilder private func welcomeConnections(_ recent: ArraySlice<StoredHost>) -> some View {
-      if recent.isEmpty {
-        SSHConfigImportButton().buttonStyle(.link)
-      } else {
-        VStack(alignment: .leading, spacing: 4) {
-          Copy("terminal.recentConnections")
-            .font(.callout.weight(.medium))
+  private func emptyPane(geometry: GeometryProxy, palette: WorkspacePalette) -> some View {
+    ScrollView {
+      VStack(spacing: 16) {
+        BrandIcon(size: geometry.size.height < 360 ? 32 : 46)
+          .foregroundStyle(palette.accentForeground)
+        VStack(spacing: 6) {
+          Copy("app.displayName")
+            .font(compact ? .title3.weight(.bold) : .title2.weight(.bold))
+            .foregroundStyle(.primary)
+          Copy("terminal.emptyDetail")
+            .font(.callout)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-          ForEach(recent) { host in
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 340)
+        }
+        let buttons =
+          geometry.size.width < 440
+          ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        buttons {
+          Button {
+            workspace.selection = tab.id
+            workspace.showNewHost = true
+          } label: {
+            HStack(spacing: 6) {
+              Image(systemName: "plus").font(.system(size: 11, weight: .bold))
+              Copy("action.newHost").font(.system(size: 12.5, weight: .medium))
+              if geometry.size.width >= 260 {
+                ShortcutHint(keys: "⌘N", ink: palette.onPrimaryButton)
+              }
+            }
+          }
+          .buttonStyle(WorkspaceActionButtonStyle(prominent: true))
+          .accessibilityIdentifier("terminalNewHost")
+
+          #if os(macOS)
             Button {
               workspace.selection = tab.id
-              Task {
-                guard workspace.selection == tab.id, workspace.session(for: tab.id) == nil else {
-                  return
-                }
-                await workspace.connectSavedHost(host.id)
-              }
+              workspace.showQuickConnect = true
             } label: {
-              HStack(spacing: 8) {
-                Image(systemName: "server.rack").foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                  HStack(spacing: 6) {
-                    Text(verbatim: host.title).font(.system(size: 13, weight: .medium))
-                    if let badge = workspace.library?.connectionOptions(for: host.id)
-                      .environmentBadge
-                    {
-                      HostEnvironmentLabel(badge: badge, compact: true)
-                    }
-                  }
-                  Text(verbatim: "\(host.username)@\(host.hostname):\(host.port)")
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+              HStack(spacing: 6) {
+                Image(systemName: "bolt.horizontal")
+                  .font(.system(size: 11, weight: .semibold))
+                Copy("quickConnect.directConnect").font(
+                  .system(size: 12.5, weight: .medium))
+                if geometry.size.width >= 260 {
+                  ShortcutHint(keys: "⌘P").foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 4)
-                if let date = host.lastConnectedAt {
-                  Text(date, format: Date.RelativeFormatStyle(presentation: .numeric)).font(
-                    .caption
-                  ).foregroundStyle(.secondary)
-                }
-                Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
               }
-              .lineLimit(1).truncationMode(.middle)
-              .padding(.horizontal, 10).padding(.vertical, 6)
-              .contentShape(Rectangle())
             }
-            .buttonStyle(SidebarButtonStyle())
-            .disabled(workspace.openingHostID != nil || workspace.library?.isBusy == true)
-          }
+            .buttonStyle(WorkspaceActionButtonStyle(prominent: false))
+            .accessibilityIdentifier("terminalQuickConnect")
+          #endif
         }
-        .frame(maxWidth: 420)
-        .padding(.top, 6)
       }
+      .padding(.vertical, 20)
+      .padding(.horizontal, geometry.size.width < 300 ? 8 : 24)
+      .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+    }
+    .background(palette.canvas)
+  }
+
+  #if os(macOS)
+    private var zoomButton: some View {
+      let zoomed = workspace.isPaneZoomed
+      return IconButton(
+        key: zoomed ? "terminal.split.restore" : "terminal.split.zoom",
+        symbol: zoomed
+          ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+        macSize: 24
+      ) { workspace.togglePaneZoom(tab.id) }
+      .buttonStyle(SidebarButtonStyle())
+      .accessibilityIdentifier("terminal.zoomPane")
     }
   #endif
 
+  private var paneFocusButton: some View {
+    let palette = WorkspacePalette(scheme: scheme, accentStyle: preferences.workspaceAccent)
+    let isActive = workspace.selection == tab.id
+    return Button {
+      workspace.activateTerminal(tab.id)
+    } label: {
+      HStack(spacing: 6) {
+        if let split = workspace.selectedSplit {
+          Image(systemName: split.first == tab.id ? "1.square.fill" : "2.square.fill")
+            .font(.system(size: 13))
+            .foregroundStyle(isActive ? palette.accentForeground : Color.secondary)
+        }
+        Text(verbatim: workspace.distinctSessionTitles[tab.id] ?? tab.displayTitle(preferences))
+      }
+      .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+      .truncationMode(.middle)
+      .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    #if os(macOS)
+      .simultaneousGesture(TapGesture(count: 2).onEnded { workspace.togglePaneZoom(tab.id) })
+    #endif
+    .accessibilityIdentifier("terminalPaneFocus.\(tab.id.uuidString)")
+    .accessibilityAddTraits(isActive ? .isSelected : [])
+  }
+
   private var paneHeader: some View {
-    let palette = WorkspacePalette(scheme: scheme)
+    let palette = WorkspacePalette(scheme: scheme, accentStyle: preferences.workspaceAccent)
     let isActive = workspace.selection == tab.id
     let split = workspace.selectedSplit
     return HStack(spacing: 4) {
-      Button {
-        workspace.activateTerminal(tab.id)
-      } label: {
-        HStack(spacing: 6) {
-          if let split {
-            Image(systemName: split.first == tab.id ? "1.square.fill" : "2.square.fill")
-              .font(.system(size: 13))
-              .foregroundStyle(isActive ? palette.accentForeground : Color.secondary)
-          }
-          if let title = tab.title {
-            Text(verbatim: title)
-          } else if tab.isWelcome {
-            Copy("terminal.start")
-          } else {
-            Copy("terminal.tab")
-            Text(tab.ordinal, format: .number)
-          }
-        }
-        .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
-        .truncationMode(.middle)
-        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityIdentifier("terminalPaneFocus.\(tab.id.uuidString)")
-      .accessibilityAddTraits(isActive ? .isSelected : [])
+      paneFocusButton
       #if os(macOS)
         if isActive && !narrowPane {
           Copy("terminal.split.active")
@@ -1180,6 +1231,7 @@ private struct TerminalPane: View {
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(palette.accent.opacity(0.12), in: Capsule())
         }
+        zoomButton
         if let split, !narrowPane {
           IconButton(
             key: "terminal.split.swap",
@@ -1199,7 +1251,7 @@ private struct TerminalPane: View {
     .padding(.horizontal, 10)
     .frame(height: 28)
     .foregroundStyle(isActive ? .primary : .secondary)
-    .background(isActive ? palette.accent.opacity(0.10) : palette.panel)
+    .background(isActive ? palette.selection : palette.panel)
     .accessibilityValue(isActive ? preferences.text("terminal.split.active") : "")
     .overlay(alignment: .top) {
       if isActive {

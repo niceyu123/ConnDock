@@ -115,10 +115,11 @@ final class PhaseZeroUITests: XCTestCase {
   private func choose(_ picker: String, _ title: String) {
     showSettingsCategory(picker == "languagePicker" ? "general" : "appearance")
     #if os(macOS)
+      let settings = app.windows["com_apple_SwiftUI_Settings_window"]
       if picker == "languagePicker" {
-        press(app.radioButtons[title])
+        press(settings.radioButtons[title])
       } else {
-        press(app.buttons[title])
+        press(settings.buttons[title])
       }
     #else
       press(app.segmentedControls[picker].buttons[title])
@@ -214,6 +215,11 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(enabled.waitForExistence(timeout: 5))
       XCTAssertEqual(String(describing: enabled.value ?? ""), "0")
       XCTAssertTrue(visibleText("先添加主机").exists)
+      let timeout = app.popUpButtons["mcpConnectTimeout"]
+      XCTAssertEqual(timeout.value as? String, "10 秒")
+      press(timeout)
+      press(app.menuItems["5 秒"])
+      XCTAssertEqual(timeout.value as? String, "5 秒")
       press(enabled)
       let confirm = app.windows["com_apple_SwiftUI_Settings_window"].sheets.buttons["启用并配置权限"]
         .firstMatch
@@ -229,6 +235,7 @@ final class PhaseZeroUITests: XCTestCase {
       choose("appearancePicker", "Dark")
       showSettingsCategory("mcp")
       XCTAssertTrue(visibleText("Enable MCP").waitForExistence(timeout: 5))
+      XCTAssertEqual(timeout.value as? String, "5 s")
       capture("phase5-en-dark-mcp")
       press(enabled)
       XCTAssertEqual(String(describing: enabled.value ?? ""), "0")
@@ -236,6 +243,7 @@ final class PhaseZeroUITests: XCTestCase {
       launch(reset: false)
       openSettings(chinese: false)
       showSettingsCategory("mcp")
+      XCTAssertEqual(app.popUpButtons["mcpConnectTimeout"].value as? String, "5 s")
       XCTAssertEqual(
         String(describing: app.descendants(matching: .any)["mcpEnabled"].firstMatch.value ?? ""),
         "0")
@@ -363,7 +371,9 @@ final class PhaseZeroUITests: XCTestCase {
       field.typeText(value)
     }
     #if os(macOS)
-      press(app.buttons["hostOrganizationOptions"])
+      let organization = app.buttons["hostOrganizationOptions"]
+      scrollIntoSheetView(organization)
+      press(organization)
       let groupPicker = app.descendants(matching: .any)["hostGroupPicker"].firstMatch
       XCTAssertTrue(groupPicker.waitForExistence(timeout: 5))
       scrollIntoSheetView(groupPicker)
@@ -408,6 +418,24 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(host.exists)
       press(favorites)
       XCTAssertTrue(favoriteHost.exists)
+      press(favoriteHost)
+      XCTAssertTrue(favoriteHost.isSelected)
+      XCTAssertFalse(host.isSelected)
+      press(host)
+      XCTAssertTrue(host.isSelected)
+      XCTAssertFalse(favoriteHost.isSelected)
+      let search = app.textFields["start.search"]
+      press(search)
+      search.typeText("Persistence")
+      search.typeKey(.downArrow, modifierFlags: [])
+      search.typeKey(.return, modifierFlags: .command)
+      let prefilled = app.textFields["connectionHost"]
+      XCTAssertTrue(prefilled.waitForExistence(timeout: 5))
+      XCTAssertEqual(prefilled.value as? String, "example.invalid")
+      XCTAssertFalse(app.buttons["terminalDisconnect"].exists)
+      press(app.buttons["connectionClose"])
+      press(search)
+      search.typeKey(.escape, modifierFlags: [])
     #endif
     capture("phase2-zh-light-saved-hosts")
     app.terminate()
@@ -794,8 +822,21 @@ final class PhaseZeroUITests: XCTestCase {
       press(app.buttons["trustHostKey"])
       XCTAssertTrue(app.buttons["terminalDisconnect"].waitForExistence(timeout: 10))
       sendSSHUICommand(configuration: configuration, scheme: "light", marker: "ui-light-ready")
+      press(app.buttons["monitor.showOverview"])
+      XCTAssertTrue(visibleText("未启动").waitForExistence(timeout: 5))
+      capture("monitor-connected-idle")
+      if phase == "phase2", configuration.expectLinux == true {
+        validateOverviewSampling(startFromOverview: true)
+      }
+      app.typeKey("w", modifierFlags: .command)
+      XCTAssertTrue(app.buttons["terminalDisconnect"].waitForExistence(timeout: 5))
+      XCTAssertFalse(app.descendants(matching: .any)["layout.resizeFiles"].firstMatch.exists)
+      XCTAssertFalse(app.descendants(matching: .any)["layout.resizeInspector"].firstMatch.exists)
       if phase == "phase3" { try validateRemoteServicesUI(configuration) }
       capture("\(phase)-zh-light-ssh-ui")
+      if phase == "phase2", configuration.expectLinux == true {
+        validateLiveWorkspaceLayout()
+      }
       openSettings(chinese: true)
       choose("languagePicker", "English")
       choose("appearancePicker", "Dark")
@@ -822,6 +863,65 @@ final class PhaseZeroUITests: XCTestCase {
       XCTAssertTrue(confirm.waitForExistence(timeout: 5))
       press(confirm)
       XCTAssertTrue(visibleText("Disconnected").waitForExistence(timeout: 10))
+    }
+
+    private func validateLiveWorkspaceLayout() {
+      let files = app.descendants(matching: .any)["layout.resizeFiles"].firstMatch
+      let inspector = app.descendants(matching: .any)["layout.resizeInspector"].firstMatch
+      press(app.buttons["sftp.togglePanel"])
+      XCTAssertTrue(files.waitForExistence(timeout: 5))
+      XCTAssertTrue(
+        app.descendants(matching: .any)["sftp.entry.ConnDock-Test"].firstMatch
+          .waitForExistence(timeout: 10))
+      capture("workspace-live-files")
+      press(app.buttons["layout.toggleRightPanel"])
+      XCTAssertTrue(inspector.waitForExistence(timeout: 5))
+      XCTAssertTrue(app.buttons["monitor.togglePause"].waitForExistence(timeout: 5))
+      press(app.buttons["sftp.togglePanel"])
+      XCTAssertTrue(files.waitForNonExistence(timeout: 5))
+      capture("workspace-live-inspector")
+      press(app.buttons["layout.toggleRightPanel"])
+      XCTAssertTrue(inspector.waitForNonExistence(timeout: 5))
+
+      app.typeKey("d", modifierFlags: .command)
+      let panes = app.buttons.matching(
+        NSPredicate(format: "identifier BEGINSWITH 'terminalPaneFocus.'"))
+      XCTAssertTrue(panes.firstMatch.waitForExistence(timeout: 5))
+      XCTAssertEqual(panes.count, 2)
+      press(panes.element(boundBy: 0))
+      XCTAssertTrue(panes.element(boundBy: 0).isSelected)
+      app.typeKey(.return, modifierFlags: [.command, .shift])
+      waitForUI { panes.count == 1 && self.app.buttons["terminalDisconnect"].exists }
+      press(app.buttons["terminal.zoomPane"])
+      waitForUI { panes.count == 2 }
+      press(panes.element(boundBy: 1))
+      XCTAssertTrue(panes.element(boundBy: 1).isSelected)
+      app.typeKey("w", modifierFlags: .command)
+      XCTAssertTrue(panes.firstMatch.waitForNonExistence(timeout: 5))
+      XCTAssertTrue(app.buttons["terminalDisconnect"].exists)
+      XCTAssertFalse(files.exists)
+      XCTAssertFalse(inspector.exists)
+    }
+
+    private func validateOverviewSampling(startFromOverview: Bool) {
+      let toggle = app.buttons.matching(
+        NSPredicate(format: "identifier BEGINSWITH 'monitor.overviewToggle.'")
+      ).firstMatch
+      XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+      if startFromOverview {
+        let start = app.buttons["monitor.startSelected"]
+        XCTAssertFalse(start.isEnabled)
+        press(app.buttons["monitor.selectAll"])
+        XCTAssertTrue(start.isEnabled)
+        XCTAssertTrue(visibleText("未启动").exists)
+        press(start)
+      }
+      XCTAssertTrue(visibleText("峰值").waitForExistence(timeout: 15))
+      capture("monitor-overview-live")
+      press(startFromOverview ? app.buttons["monitor.pauseSelected"] : toggle)
+      XCTAssertTrue(visibleText("已暂停更新").waitForExistence(timeout: 5))
+      press(toggle)
+      XCTAssertTrue(visibleText("峰值").waitForExistence(timeout: 15))
     }
 
     private func validateRemoteServicesUI(_ configuration: SSHUIConfiguration) throws {
@@ -899,6 +999,15 @@ final class PhaseZeroUITests: XCTestCase {
         XCTAssertTrue(
           app.descendants(matching: .any)["monitor.value.cpu"].firstMatch.waitForExistence(
             timeout: 15))
+        press(app.buttons["monitor.inspectorOverview"])
+        validateOverviewSampling(startFromOverview: false)
+        let sessionRow = app.buttons.matching(
+          NSPredicate(format: "identifier BEGINSWITH 'monitor.openSession.'")
+        ).firstMatch
+        press(sessionRow)
+        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["monitor.togglePause"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["terminalDisconnect"].exists)
       } else {
         XCTAssertTrue(
           app.descendants(matching: .any)["monitor.error"].firstMatch.waitForExistence(timeout: 15))
@@ -1081,6 +1190,11 @@ final class PhaseZeroUITests: XCTestCase {
         XCTAssertTrue((command.value as? String)?.contains(marker) == true)
         command.typeKey(.downArrow, modifierFlags: [])
         XCTAssertFalse((command.value as? String)?.contains(marker) == true)
+        command.typeKey(.upArrow, modifierFlags: [])
+        command.typeText("x")
+        XCTAssertEqual(command.value as? String, input + "x")
+        command.typeKey("a", modifierFlags: .command)
+        command.typeKey(.delete, modifierFlags: [])
         press(app.buttons["terminalCommandHistory"])
         let clear = app.buttons["Clear History"]
         XCTAssertTrue(clear.waitForExistence(timeout: 3))
@@ -1208,6 +1322,32 @@ final class PhaseZeroUITests: XCTestCase {
       waitForUI { !field.exists && self.app.buttons["terminalTab.1"].isSelected }
     }
 
+    func testBulkCloseAndQuickConnectFromEmptyTabStrip() {
+      launch(reset: true, placeOnPrimaryDisplay: false)
+      let add = app.buttons["newTerminalTab"]
+      XCTAssertTrue(add.waitForExistence(timeout: 5))
+      let empty = add.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(
+        CGVector(dx: 48, dy: 0))
+      empty.doubleClick()
+      let quick = app.textFields["quickConnectField"]
+      XCTAssertTrue(quick.waitForExistence(timeout: 4))
+      app.typeKey(.escape, modifierFlags: [])
+      XCTAssertTrue(quick.waitForNonExistence(timeout: 4))
+      press(add)
+      press(add)
+      let first = app.buttons["terminalTab.1"]
+      let second = app.buttons["terminalTab.2"]
+      XCTAssertTrue(second.waitForExistence(timeout: 5))
+      first.rightClick()
+      let close = app.menuItems["关闭右侧标签页"]
+      XCTAssertTrue(close.waitForExistence(timeout: 5))
+      close.click()
+      let confirm = app.buttons["terminal.confirmBulkClose"]
+      XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+      press(confirm)
+      waitForUI { !second.exists && first.isSelected }
+    }
+
     func testTabDragReordersBothWaysAndCancelsOutsideStrip() {
       launch(reset: true, placeOnPrimaryDisplay: false)
       let add = app.buttons["newTerminalTab"]
@@ -1287,6 +1427,159 @@ final class PhaseZeroUITests: XCTestCase {
       host.coordinate(withNormalizedOffset: center).click(
         forDuration: 0.2, thenDragTo: tray.coordinate(withNormalizedOffset: center))
       waitForUI { host.frame.midY > tray.frame.midY }
+    }
+
+    func testStartAndOverviewPreserveCollapsedAndExpandedPanels() {
+      launch(reset: true, placeOnPrimaryDisplay: false)
+      let search = app.textFields["start.search"]
+      XCTAssertTrue(search.waitForExistence(timeout: 5))
+      let inspector = app.descendants(matching: .any)["layout.resizeInspector"].firstMatch
+      let files = app.descendants(matching: .any)["layout.resizeFiles"].firstMatch
+      XCTAssertFalse(inspector.exists)
+      XCTAssertFalse(files.exists)
+      capture("workspace-start")
+      press(app.buttons["monitor.showOverview"])
+      XCTAssertTrue(app.buttons["monitor.goToStart"].waitForExistence(timeout: 5))
+      XCTAssertFalse(app.buttons["sftp.togglePanel"].exists)
+      XCTAssertFalse(app.buttons["layout.toggleRightPanel"].isEnabled)
+      capture("workspace-overview")
+      press(app.buttons["monitor.goToStart"])
+      XCTAssertTrue(search.waitForExistence(timeout: 5))
+      XCTAssertFalse(inspector.exists)
+      XCTAssertFalse(files.exists)
+      XCTAssertTrue(app.buttons["layout.toggleRightPanel"].isEnabled)
+      press(app.buttons["layout.toggleRightPanel"])
+      capture("workspace-inspector")
+      XCTAssertTrue(inspector.waitForExistence(timeout: 5))
+      press(app.buttons["sftp.togglePanel"])
+      XCTAssertTrue(files.waitForExistence(timeout: 5))
+      capture("workspace-expanded")
+      press(app.buttons["monitor.inspectorOverview"])
+      XCTAssertTrue(app.buttons["monitor.goToStart"].waitForExistence(timeout: 5))
+      XCTAssertFalse(inspector.exists)
+      XCTAssertFalse(files.exists)
+      app.typeKey("w", modifierFlags: .command)
+      XCTAssertTrue(app.windows["workspace"].exists)
+      XCTAssertTrue(search.waitForExistence(timeout: 5))
+      XCTAssertTrue(inspector.waitForExistence(timeout: 5))
+      XCTAssertTrue(files.waitForExistence(timeout: 5))
+      press(app.buttons["layout.focusMode"])
+      XCTAssertTrue(inspector.waitForNonExistence(timeout: 3))
+      XCTAssertTrue(files.waitForNonExistence(timeout: 3))
+      press(app.buttons["layout.focusMode"])
+      XCTAssertTrue(inspector.waitForExistence(timeout: 5))
+      XCTAssertTrue(files.waitForExistence(timeout: 5))
+    }
+
+    func testJumpServerQuickConnectWithoutNetwork() {
+      launch(reset: true, placeOnPrimaryDisplay: false)
+      let search = app.textFields["start.search"]
+      XCTAssertTrue(search.waitForExistence(timeout: 5))
+      press(search)
+      search.typeText("alice@root@db.internal@jump.invalid")
+      search.typeKey(.return, modifierFlags: [])
+      XCTAssertTrue(app.textFields["connectionHost"].waitForExistence(timeout: 5))
+      XCTAssertEqual(app.textFields["connectionHost"].value as? String, "jump.invalid")
+      XCTAssertEqual(app.textFields["connectionPort"].value as? String, "2222")
+      XCTAssertEqual(
+        app.textFields["connectionUsername"].value as? String, "alice@root@db.internal")
+      XCTAssertFalse(app.buttons["terminalDisconnect"].exists)
+      press(app.buttons["connectionClose"])
+    }
+
+    func testJumpServerSharedAssetsWithoutNetwork() {
+      launch(reset: true, placeOnPrimaryDisplay: false)
+      openDesktopCreationItem()
+      let mode = app.radioButtons["JumpServer"].firstMatch
+      XCTAssertTrue(mode.waitForExistence(timeout: 5))
+      press(mode)
+      XCTAssertEqual(app.textFields["connectionPort"].value as? String, "2222")
+      for (identifier, value) in [
+        ("connectionName", "Gateway"), ("connectionHost", "gateway.invalid"),
+        ("connectionUsername", "tester"),
+      ] {
+        let field = app.textFields[identifier]
+        press(field)
+        field.typeText(value)
+      }
+      press(app.buttons["connectionSave"])
+      let host = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedHost."))
+        .firstMatch
+      XCTAssertTrue(host.waitForExistence(timeout: 5))
+      host.rightClick()
+      app.menuItems["JumpServer 资产"].click()
+      for (identifier, value) in [
+        ("host.name", "Analytics"), ("host.jumpserver.assetHost", "db.internal"),
+        ("jms.login", "reader"), ("jms.group", "QA"),
+      ] {
+        let field = app.textFields["asset." + identifier]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        press(field)
+        field.typeText(value)
+      }
+      press(app.buttons["保存到本机"])
+      XCTAssertTrue(visibleText("Analytics").waitForExistence(timeout: 5))
+      press(app.buttons["同步资产"])
+      capture("jump-assets")
+      app.typeKey(.escape, modifierFlags: [])
+      let expand = app.buttons["jms.expand"].firstMatch
+      XCTAssertTrue(expand.waitForExistence(timeout: 5))
+      let row = app.buttons.matching(
+        NSPredicate(format: "identifier BEGINSWITH %@", "jms.assetRow.")
+      ).firstMatch
+      XCTAssertFalse(row.exists)
+      press(expand)
+      XCTAssertTrue(row.waitForExistence(timeout: 5))
+      capture("jump-tree")
+      press(expand)
+      XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+      press(expand)
+      XCTAssertTrue(row.waitForExistence(timeout: 5))
+      row.doubleClick()
+      let login = app.textFields["connectionUsername"]
+      XCTAssertTrue(login.waitForExistence(timeout: 5))
+      XCTAssertEqual(login.value as? String, "tester@reader@db.internal")
+      press(app.buttons["connectionClose"])
+      XCTAssertFalse(app.buttons["terminalDisconnect"].exists)
+    }
+
+    func testStartParsesSSHIntoEditorWithoutConnecting() {
+      launch(reset: true, placeOnPrimaryDisplay: false)
+      let search = app.textFields["start.search"]
+      XCTAssertTrue(search.waitForExistence(timeout: 5))
+      press(search)
+      search.typeText("ssh -p 2222 tester@fixture.invalid")
+      search.typeKey(.return, modifierFlags: [])
+      let host = app.textFields["connectionHost"]
+      XCTAssertTrue(host.waitForExistence(timeout: 5))
+      XCTAssertEqual(host.value as? String, "fixture.invalid")
+      XCTAssertEqual(app.textFields["connectionPort"].value as? String, "2222")
+      XCTAssertEqual(app.textFields["connectionUsername"].value as? String, "tester")
+      XCTAssertFalse(app.buttons["terminalDisconnect"].exists)
+      press(app.buttons["connectionClose"])
+    }
+
+    func testAccentSelectionAndSidebarAppearanceShortcut() {
+      launch(reset: true, placeOnPrimaryDisplay: false)
+      openSettings(chinese: true)
+      choose("appearancePicker", "浅色")
+      let teal = app.radioButtons["青绿"]
+      XCTAssertTrue(teal.waitForExistence(timeout: 5))
+      press(teal)
+      capture("workspace-accent")
+      closeSettings(chinese: true)
+      press(app.buttons["sidebar.toggleAppearance"])
+      XCTAssertTrue(
+        app.descendants(matching: .any)["terminalCanvas.dark"].firstMatch.waitForExistence(
+          timeout: 5))
+      capture("workspace-teal")
+      app.terminate()
+      launch(reset: false, placeOnPrimaryDisplay: false)
+      openSettings(chinese: true)
+      showSettingsCategory("appearance")
+      XCTAssertTrue(teal.waitForExistence(timeout: 5))
+      XCTAssertEqual(String(describing: teal.value ?? ""), "1")
+      closeSettings(chinese: true)
     }
 
     func testLayoutResizeAndVisibilityPersist() {

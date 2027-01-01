@@ -12,8 +12,10 @@
     func execute(_ invocation: MCPInvocation, control: MCPExecutionControl) async throws -> MCPValue
     {
       try control.check()
+      let activity = invocation.activity
       let target = invocation.target
       let options = invocation.library.connectionOptions(for: invocation.host.id)
+      guard options.additionalJumps.isEmpty else { throw MCPFailure("UNSUPPORTED_ROUTE") }
       guard !options.allowInteractive && invocation.host.authMethod.needsCredential else {
         throw MCPFailure("INTERACTIVE_AUTH_REQUIRED")
       }
@@ -33,32 +35,38 @@
         guard invocation.library.host(jumpID)?.target.hasSameIdentity(as: jumpTarget) == true else {
           throw MCPFailure("JUMP_UNAVAILABLE")
         }
+        activity.begin(.jump)
         let parent: SshConnection
         do {
           parent = try connectAdvanced(
             request: ConnectionRequest(
               host: jumpTarget.host, port: jumpTarget.port, username: jumpTarget.username,
-              trustedFingerprint: fp, columns: 80, rows: 24, timeoutSeconds: 20),
+              trustedFingerprint: fp, columns: 80, rows: 24, timeoutSeconds: activity.timeoutSeconds
+            ),
             authentication: credential.request,
             transportOnly: true, allowInteractive: false, jump: nil)
         } catch { throw MCPFailure("CONNECTION_FAILED") }
         control.jumpConnection = parent
-        try await waitForTransport(parent, control: control)
+        try await waitForTransport(parent, activity: activity, control: control)
+        activity.begin(.preparing)
       }
       let (fingerprint, credential) = try await credentials(
         for: invocation.host, target: target, library: invocation.library)
       try control.check()
+      activity.begin(.connecting)
       let connection: SshConnection
       do {
         connection = try connectAdvanced(
           request: ConnectionRequest(
             host: target.host, port: target.port, username: target.username,
-            trustedFingerprint: fingerprint, columns: 80, rows: 24, timeoutSeconds: 20),
+            trustedFingerprint: fingerprint, columns: 80, rows: 24,
+            timeoutSeconds: activity.timeoutSeconds),
           authentication: credential.request, transportOnly: true, allowInteractive: false,
           jump: control.jumpConnection)
       } catch { throw MCPFailure("CONNECTION_FAILED") }
       control.connection = connection
-      try await waitForTransport(connection, control: control)
+      try await waitForTransport(connection, activity: activity, control: control)
+      activity.begin(.executing)
       try control.check()
       do {
         return try await executeTool(invocation, connection: connection, control: control)
@@ -78,14 +86,18 @@
       return (fingerprint, credential)
     }
 
-    private func waitForTransport(_ connection: SshConnection, control: MCPExecutionControl)
+    private func waitForTransport(
+      _ connection: SshConnection, activity: MCPActivity, control: MCPExecutionControl
+    )
       async throws
     {
-      let deadline = Date().addingTimeInterval(25)
+      guard let deadline = activity.connectionDeadline else {
+        throw MCPFailure("CONNECTION_FAILED")
+      }
       var connected = false
       while !connected {
         try control.check()
-        guard Date() < deadline else { throw MCPFailure("TIMEOUT") }
+        guard ContinuousClock.now < deadline else { throw MCPFailure("TIMEOUT") }
         for event in connection.pollEvents() {
           switch event {
           case .stateChanged(let state): if state == .connected { connected = true }

@@ -20,14 +20,14 @@ struct SymbolLabel: View {
 }
 
 struct HostEnvironmentLabel: View {
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(AppPreferences.self) private var preferences
   let badge: HostEnvironmentBadge
   var compact = false
 
   var body: some View {
-    let tint = badge.tintColor(in: scheme)
+    let tint = badge.tintColor(in: palette.scheme)
     let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
     Copy(compact ? badge.shortKey : badge.titleKey)
       .font(.system(size: 11, weight: .semibold))
@@ -46,12 +46,11 @@ struct HostEnvironmentLabel: View {
 
 #if os(macOS)
   struct EmptyStateSymbol: View {
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.workspacePalette) private var palette
     let symbol: String
     let size: CGFloat
 
     var body: some View {
-      let palette = WorkspacePalette(scheme: scheme)
       Image(systemName: symbol)
         .font(.system(size: size, weight: .medium))
         .foregroundStyle(palette.accentForeground)
@@ -125,12 +124,11 @@ struct ShortcutHint: View {
 }
 
 struct WorkspaceSearchField: ViewModifier {
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @Environment(\.colorSchemeContrast) private var contrast
   var focused: Bool
 
   func body(content: Content) -> some View {
-    let palette = WorkspacePalette(scheme: scheme)
     let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
     return
       content
@@ -209,13 +207,12 @@ struct IconButton: View {
     var selected = false
     var pressed = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.workspacePalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
-      let palette = WorkspacePalette(scheme: scheme)
       let shape = RoundedRectangle(cornerRadius: WorkspaceMetrics.controlRadius, style: .continuous)
       let outlined = selected || (hovered && isEnabled && contrast == .increased)
       content
@@ -227,7 +224,7 @@ struct IconButton: View {
           }
           if outlined {
             shape.strokeBorder(
-              palette.accentForeground.opacity(contrast == .increased ? 0.95 : 0.36),
+              palette.accentForeground.opacity(contrast == .increased ? 0.95 : 0.12),
               lineWidth: 1
             ).allowsHitTesting(false)
           }
@@ -265,14 +262,13 @@ struct WorkspaceActionButtonStyle: ButtonStyle {
   private struct Content: View {
     let configuration: Configuration
     let prominent: Bool
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.workspacePalette) private var palette
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
     var body: some View {
-      let palette = WorkspacePalette(scheme: scheme)
       let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
       configuration.label
         .padding(.horizontal, 14)
@@ -283,7 +279,7 @@ struct WorkspaceActionButtonStyle: ButtonStyle {
           if isEnabled && (configuration.isPressed || hovered) {
             shape.fill(
               prominent
-                ? (scheme == .dark
+                ? (palette.scheme == .dark
                   ? Color.black.opacity(configuration.isPressed ? 0.16 : 0.08)
                   : Color.white.opacity(configuration.isPressed ? 0.18 : 0.10))
                 : (configuration.isPressed
@@ -318,11 +314,11 @@ struct WorkspaceActionButtonStyle: ButtonStyle {
 
 private struct WorkspaceSheetStyle: ViewModifier {
   @Environment(AppPreferences.self) private var preferences
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
 
   func body(content: Content) -> some View {
     content
-      .tint(WorkspacePalette(scheme: scheme).accent)
+      .tint(palette.accent)
       .preferredColorScheme(preferences.appearance.colorScheme)
   }
 }
@@ -345,14 +341,14 @@ extension View {
 
 struct PanelNotice: View {
   @Environment(AppPreferences.self) private var preferences
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @Environment(\.colorSchemeContrast) private var contrast
   let key: String
   var retry: (() -> Void)? = nil
   var close: (() -> Void)? = nil
 
   var body: some View {
-    let warning = WorkspacePalette(scheme: scheme).warning
+    let warning = palette.warning
     let shape = RoundedRectangle(cornerRadius: WorkspaceMetrics.controlRadius, style: .continuous)
     HStack(alignment: .center, spacing: 7) {
       Image(systemName: "exclamationmark.triangle.fill")

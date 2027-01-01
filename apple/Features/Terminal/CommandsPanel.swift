@@ -11,7 +11,7 @@ struct CommandExecution: Identifiable {
 struct CommandsPanel: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @State private var editing: SavedCommand?
   @State private var deleting: SavedCommand?
   @State private var highlightedID: UUID?
@@ -67,7 +67,6 @@ struct CommandsPanel: View {
   #endif
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     let results = visibleCommands
     VStack(spacing: 0) {
       HStack(spacing: 8) {

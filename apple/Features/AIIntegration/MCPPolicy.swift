@@ -218,6 +218,9 @@
         let jump = library.host(jumpID)
       {
         fields += endpoint(jump)
+        for id in library.connectionOptions(for: host.id).additionalJumps {
+          fields += library.host(id).map(endpoint) ?? [id.uuidString]
+        }
       }
       let data = (try? JSONEncoder().encode(fields)) ?? Data()
       return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()

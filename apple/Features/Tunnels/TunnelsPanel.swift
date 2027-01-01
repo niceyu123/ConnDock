@@ -7,7 +7,7 @@ import SwiftUI
 struct TunnelsPanel: View {
   @Environment(AppPreferences.self) private var preferences
   @Environment(WorkspaceState.self) private var workspace
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @State private var editingRule: TunnelRule?
   private struct Deletion {
     let rule: TunnelRule
@@ -92,7 +92,6 @@ struct TunnelsPanel: View {
   #endif
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     if let session = workspace.selectedSession, let model = session.tunnels {
       let target = session.target
       let rules = preferences.tunnelRules.items(for: target)
@@ -388,7 +387,7 @@ struct TunnelsPanel: View {
 
 private struct TunnelRuleEditor: View {
   @Environment(AppPreferences.self) private var preferences
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.workspacePalette) private var palette
   @Environment(\.dismiss) private var dismiss
   let initial: TunnelRule
   let store: TunnelRuleStore
@@ -439,7 +438,6 @@ private struct TunnelRuleEditor: View {
   }
 
   var body: some View {
-    let palette = WorkspacePalette(scheme: scheme)
     NavigationStack {
       Form {
         Section {
