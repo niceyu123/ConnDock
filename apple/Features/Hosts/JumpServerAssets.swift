@@ -57,8 +57,14 @@
     private var saved: [JumpAsset] {
       workspace.library?.connectionOptions(for: gateway.id).assets ?? []
     }
+    private var menuRows: [JumpAsset] {
+      let local = Set(saved.map(\.id))
+      return workspace.assetRows(for: gateway).filter { $0.viaMenu && !local.contains($0.id) }
+    }
     private var groups: [String] {
-      Set(saved.map(\.group) + remote.flatMap(\.groups)).filter { !$0.isEmpty }.sorted()
+      Set(saved.map(\.group) + menuRows.map(\.group) + remote.flatMap(\.groups)).filter {
+        !$0.isEmpty
+      }.sorted()
     }
     private var resolved: JumpAsset {
       var item = draft
@@ -119,12 +125,12 @@
       }
       .padding(20).frame(minWidth: 720, idealWidth: 780, minHeight: 505, idealHeight: 550)
       .onChange(of: origin) { _, _ in
-        workspace.library?.jumpDirectory.clearOnline(gateway.id)
+        workspace.library?.jumpDirectory.clearAPI(gateway.id)
         resetRemote()
         token = ""
       }
       .onChange(of: scheme) { _, _ in
-        workspace.library?.jumpDirectory.clearOnline(gateway.id)
+        workspace.library?.jumpDirectory.clearAPI(gateway.id)
         resetRemote()
         token = ""
       }
@@ -174,7 +180,7 @@
           Spacer()
           if workspace.library?.jumpDirectory.listing(for: gateway) != nil {
             Button(preferences.text("jms.clearOnline")) {
-              workspace.library?.jumpDirectory.clearOnline(gateway.id)
+              workspace.library?.jumpDirectory.clearAPI(gateway.id)
               resetRemote()
               token = ""
             }.controlSize(.small)
@@ -234,6 +240,22 @@
           }
           if saved.isEmpty { Copy("jms.empty").font(.callout).foregroundStyle(.secondary) }
         }
+        if !menuRows.isEmpty {
+          Section(preferences.text("jms.sshAssets")) {
+            ForEach(menuRows.filter { matches($0.searchableText, [$0.group]) }) { item in
+              row(item.name, item.address, item.group, selected: draft.id == item.id)
+                .onTapGesture(count: 2) { open(item) }
+                .onTapGesture {
+                  cancel()
+                  activeRemote = nil
+                  accounts = []
+                  draft = item
+                  message = nil
+                }
+                .accessibilityAction { open(item) }
+            }
+          }
+        }
         if !remote.isEmpty {
           Section(preferences.text("jms.permitted")) {
             ForEach(remote.filter { matches($0.name + " " + $0.address, $0.groups) }) { item in
@@ -263,6 +285,7 @@
             if activeRemote == nil,
               !saved.contains(where: { $0.id == draft.id && $0.address == new })
             {
+              draft.menuEntry = nil
               draft.remoteID = nil
               draft.accountName = nil
             }
@@ -282,8 +305,10 @@
               .disabled(token.isEmpty || pending != nil || ambiguous(selected.address))
           }
         } else {
+          if draft.viaMenu { Copy("jms.menuAccount").font(.caption).foregroundStyle(.secondary) }
           field("jms.login", $draft.account)
             .onChange(of: draft.account) { old, new in
+              if !new.isEmpty { draft.menuEntry = nil }
               if activeRemote == nil,
                 !saved.contains(where: { $0.id == draft.id && $0.account == new })
               {
@@ -304,7 +329,7 @@
         {
           Copy(issue).font(.caption).foregroundStyle(.orange)
         }
-        if let target = draft.target(via: gateway.target) {
+        if !draft.viaMenu, let target = draft.target(via: gateway.target) {
           Text(verbatim: target.compactEndpoint).font(.caption.monospaced()).textSelection(.enabled)
         }
         Spacer()

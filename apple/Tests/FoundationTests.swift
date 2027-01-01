@@ -30,6 +30,41 @@ final class FoundationTests: XCTestCase {
     XCTAssertEqual(preferences.terminalTheme, .followApp)
   }
 
+  func testTransientOverviewAndJumpClickPreferences() {
+    let (preferences, defaults, domain) = isolatedPreferences()
+    defer { defaults.removePersistentDomain(forName: domain) }
+    XCTAssertTrue(preferences.jumpAutoLogin)
+    XCTAssertTrue(preferences.jumpAutoRefresh)
+    XCTAssertTrue(preferences.jumpSaveAssets)
+    XCTAssertTrue(preferences.jumpSaveLogins)
+    XCTAssertEqual(preferences.jumpRefreshMinutes, 30)
+    preferences.jumpRefreshMinutes = 15
+    preferences.jumpSaveAssets = false
+    preferences.jumpSaveLogins = false
+    XCTAssertTrue(preferences.jumpSingleClick)
+    preferences.jumpAutoLogin = false
+    preferences.jumpAutoRefresh = false
+    preferences.jumpSingleClick = false
+    preferences.filesVisible = true
+    preferences.showInspectorOverview()
+    XCTAssertTrue(preferences.inspectorVisible)
+    XCTAssertTrue(preferences.filesVisible)
+    let restored = AppPreferences(defaults: defaults)
+    XCTAssertFalse(restored.jumpAutoLogin)
+    XCTAssertFalse(restored.jumpAutoRefresh)
+    XCTAssertFalse(restored.jumpSaveAssets)
+    XCTAssertFalse(restored.jumpSaveLogins)
+    XCTAssertEqual(restored.jumpRefreshMinutes, 15)
+    XCTAssertFalse(restored.jumpSingleClick)
+    XCTAssertFalse(restored.inspectorVisible)
+    preferences.inspectorVisible = false
+    XCTAssertFalse(preferences.inspectorOverview)
+    preferences.inspectorVisible = true
+    preferences.showInspectorOverview()
+    preferences.inspectorOverview = false
+    XCTAssertTrue(preferences.inspectorVisible)
+  }
+
   func testFilePanelDefaultsFollowSessionUntilUserChoosesLayout() {
     let (preferences, defaults, domain) = isolatedPreferences()
     defer { defaults.removePersistentDomain(forName: domain) }
@@ -186,6 +221,47 @@ final class FoundationTests: XCTestCase {
     XCTAssertEqual(AppPreferences(defaults: defaults).terminalFont, .courier)
     defaults.set("invalid", forKey: "terminal.font")
     XCTAssertEqual(AppPreferences(defaults: defaults).terminalFont, .system)
+  }
+
+  func testWorkspaceAndDefaultTerminalContrastInBothAppearances() throws {
+    func components(_ color: NSColor) throws -> [Double] {
+      let rgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
+      return [Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
+    }
+    func luminance(_ color: NSColor) throws -> Double {
+      let linear = try components(color).map {
+        $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4)
+      }
+      return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
+    }
+    func contrast(_ first: NSColor, _ second: NSColor) throws -> Double {
+      let a = try luminance(first) + 0.05
+      let b = try luminance(second) + 0.05
+      return max(a, b) / min(a, b)
+    }
+    for scheme in [ColorScheme.light, .dark] {
+      let palette = WorkspacePalette(scheme: scheme)
+      let terminal = MacTerminalPalette(scheme: scheme)
+      for surface in [
+        palette.shell, palette.canvas, palette.panel, palette.activeTab, palette.raised,
+        palette.border,
+      ] {
+        let rgb = try components(NSColor(surface))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(rgb.max()) - XCTUnwrap(rgb.min()), 8.0 / 255.0)
+      }
+      XCTAssertEqual(try contrast(terminal.background, NSColor(palette.canvas)), 1, accuracy: 0.001)
+      XCTAssertEqual(
+        try luminance(terminal.background) < luminance(NSColor(palette.shell)), scheme == .dark)
+      XCTAssertGreaterThan(try contrast(terminal.foreground, terminal.background), 7)
+      XCTAssertGreaterThan(try contrast(terminal.foreground, terminal.selection), 4.5)
+      for accent in WorkspaceAccent.allCases {
+        let style = WorkspacePalette(scheme: scheme, accentStyle: accent)
+        XCTAssertGreaterThan(
+          try contrast(NSColor(style.onPrimaryButton), NSColor(style.primaryButton)), 4.5)
+        XCTAssertGreaterThan(
+          try contrast(NSColor(style.accentForeground), NSColor(style.selection)), 4.5)
+      }
+    }
   }
 
   func testTerminalPresetAndCopyOnSelectPersist() {

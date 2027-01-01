@@ -2,6 +2,24 @@
   import SwiftUI
 
   struct RouteDetails: View {
+    private struct Timing {
+      let key: String
+      let value: Int
+    }
+
+    private var timings: [Timing] {
+      guard session.connectionOptions.bastionMode else { return [] }
+      let values: [(String, Int?)] = [
+        ("jms.discoveryTime", session.discoveryMilliseconds),
+        ("jms.sshReady", session.connectMilliseconds),
+        ("jms.authTime", session.authenticationMilliseconds),
+        ("jms.firstOutputTime", session.firstOutputMilliseconds),
+        ("jms.assetWait", session.assetWaitMilliseconds),
+        ("jms.directTime", session.assetReadyMilliseconds),
+      ]
+      return values.compactMap { key, ms in ms.map { Timing(key: key, value: $0) } }
+    }
+
     @Environment(AppPreferences.self) private var preferences
     @Environment(WorkspaceState.self) private var workspace
     @Environment(\.dismiss) private var dismiss
@@ -76,18 +94,11 @@
               } label: {
                 Copy("jms.keepalive")
               }
-              if let ms = session.connectMilliseconds {
+              ForEach(timings, id: \.key) { timing in
                 LabeledContent {
-                  Text(verbatim: "\(ms) ms")
+                  Text(verbatim: "\(timing.value) ms").monospacedDigit()
                 } label: {
-                  Copy("jms.sshReady")
-                }
-              }
-              if let ms = session.assetReadyMilliseconds {
-                LabeledContent {
-                  Text(verbatim: "\(ms) ms")
-                } label: {
-                  Copy("jms.shellReady")
+                  Copy(timing.key)
                 }
               }
               if let date = session.endedAt {
@@ -152,12 +163,18 @@
         HStack {
           Button(preferences.text("route.copyReport")) {
             // Exclude addresses, identity, challenge text and all terminal output.
-            let lines = [
+            var lines = [
               String(format: preferences.text("route.hopCount"), session.routeTargets.count),
               preferences.text(session.statusKey), session.failureStage.map(preferences.text),
               error.map(preferences.text), session.files?.channelIssue.map(preferences.text),
               session.monitor?.errorKey.map(preferences.text),
             ].compactMap { $0 }
+            lines += timings.map { "\(preferences.text($0.key))  \($0.value) ms" }
+            if let open = session.files?.firstOpenMilliseconds,
+              let list = session.files?.firstListMilliseconds
+            {
+              lines.append(String(format: preferences.text("jms.fileTiming"), open, list))
+            }
             receipt = copyToPasteboard(lines.joined(separator: "\n"))
           }
           Spacer()

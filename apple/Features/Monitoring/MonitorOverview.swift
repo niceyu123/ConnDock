@@ -62,7 +62,37 @@
     }
   }
 
+  struct InspectorOverview: View {
+    @Environment(WorkspaceState.self) private var workspace
+    @Environment(AppPreferences.self) private var preferences
+    @Environment(\.workspacePalette) private var palette
+
+    var body: some View {
+      VStack(spacing: 0) {
+        HStack(spacing: 6) {
+          IconButton(key: "monitor.inspector", symbol: "chevron.left", macSize: 24) {
+            preferences.inspectorVisible = true
+          }.accessibilityIdentifier("monitor.currentSession")
+          Copy("monitor.overview").font(.system(size: 12, weight: .semibold))
+          Spacer(minLength: 0)
+          IconButton(
+            key: "monitor.expandOverview", symbol: "arrow.up.left.and.arrow.down.right", macSize: 24
+          ) {
+            preferences.inspectorOverview = false
+            workspace.showMonitorOverview()
+          }.accessibilityIdentifier("monitor.expandOverview")
+          IconButton(key: "layout.hideInspector", symbol: "chevron.right", macSize: 24) {
+            preferences.inspectorVisible = false
+          }.accessibilityIdentifier("monitor.hideInspector")
+        }.buttonStyle(SidebarButtonStyle()).padding(.horizontal, 8).frame(height: 34)
+        Rectangle().fill(palette.border).frame(height: 1)
+        MonitorOverview(compact: true)
+      }.background(palette.panel)
+    }
+  }
+
   struct MonitorOverview: View {
+    var compact = false
     @Environment(WorkspaceState.self) private var workspace
     @Environment(AppPreferences.self) private var preferences
     @Environment(\.workspacePalette) private var palette
@@ -83,14 +113,21 @@
 
     var body: some View {
       let all = sessions
+      let menuTabs = workspace.connectedTabs.filter {
+        workspace.session(for: $0.id)?.jumpAsset?.viaMenu == true
+      }
       let ids = Set(all.map(\.id))
-      let scope = workspace.overviewScope?.intersection(ids) ?? []
+      let scope = compact ? [] : workspace.overviewScope?.intersection(ids) ?? []
       let rows = scope.isEmpty ? all : all.filter { scope.contains($0.id) }
       GeometryReader { geometry in
         ScrollView {
-          VStack(alignment: .leading, spacing: 22) {
+          VStack(alignment: .leading, spacing: compact ? 10 : 22) {
             HStack {
-              Copy("monitor.overview").font(.title.bold())
+              if compact {
+                Copy("monitor.connectedSessions").font(.caption)
+              } else {
+                Copy("monitor.overview").font(.title.bold())
+              }
               Spacer()
               if !rows.isEmpty {
                 Button {
@@ -109,51 +146,74 @@
                 .accessibilityAddTraits(highestFirst ? .isSelected : [])
               }
             }
-            if rows.isEmpty {
+            if !menuTabs.isEmpty {
+              ForEach(menuTabs) { tab in
+                Button {
+                  workspace.activateTerminal(tab.id)
+                  preferences.inspectorVisible = true
+                } label: {
+                  HStack {
+                    Text(verbatim: tab.displayTitle(preferences)).font(.callout.weight(.medium))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                  }.padding(8).contentShape(Rectangle())
+                }.buttonStyle(SidebarButtonStyle())
+              }
+              Copy("jms.menuServices").font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if rows.isEmpty && menuTabs.isEmpty {
               VStack(spacing: 16) {
                 EmptyPanel(
                   symbol: "waveform.path.ecg", title: "monitor.noSessions",
                   detail: "monitor.connectToCollect")
-                Button(action: workspace.showStart) {
+                Button {
+                  preferences.inspectorOverview = false
+                  workspace.showStart()
+                } label: {
                   SymbolLabel(key: "quickConnect.directConnect", symbol: "bolt")
                 }
                 .buttonStyle(WorkspaceActionButtonStyle())
                 .accessibilityIdentifier("monitor.goToStart")
               }
               .frame(maxWidth: .infinity, minHeight: max(180, geometry.size.height - 180))
-            } else {
-              controls(rows, ids: ids)
-              HStack {
-                Copy("monitor.connectedSessions")
-                Spacer()
-                if let last = rows.compactMap({ $0.model.sampledAt }).max() {
-                  Copy("monitor.lastSample")
-                  Text(last, format: .dateTime.hour().minute().second()).monospacedDigit()
-                }
-              }
-              .font(.callout).foregroundStyle(.secondary)
-              table(rows).onHover { hover in hold(hover, all) }
-              if rows.contains(where: { $0.model.isPaused && $0.model.latest == nil }) {
-                Copy("monitor.overviewHint").font(.callout).foregroundStyle(.secondary)
-              }
-              trendControls
-              let columns = min(rows.count, geometry.size.width < 780 ? 2 : 3)
-              LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns),
-                spacing: 12
-              ) {
-                ForEach(rows) { row in
-                  Button {
-                    activate(row)
-                  } label: {
-                    TrendCard(row: row)
+            } else if !rows.isEmpty {
+              if compact {
+                compactRows(rows).onHover { hover in hold(hover, all) }
+              } else {
+                controls(rows, ids: ids)
+                HStack {
+                  Copy("monitor.connectedSessions")
+                  Spacer()
+                  if let last = rows.compactMap({ $0.model.sampledAt }).max() {
+                    Copy("monitor.lastSample")
+                    Text(last, format: .dateTime.hour().minute().second()).monospacedDigit()
                   }
-                  .buttonStyle(SidebarButtonStyle())
                 }
-              }.onHover { hover in hold(hover, all) }
+                .font(.callout).foregroundStyle(.secondary)
+                table(rows).onHover { hover in hold(hover, all) }
+                if rows.contains(where: { $0.model.isPaused && $0.model.latest == nil }) {
+                  Copy("monitor.overviewHint").font(.callout).foregroundStyle(.secondary)
+                }
+                trendControls
+                let columns = min(rows.count, geometry.size.width < 780 ? 2 : 3)
+                LazyVGrid(
+                  columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns),
+                  spacing: 12
+                ) {
+                  ForEach(rows) { row in
+                    Button {
+                      activate(row)
+                    } label: {
+                      TrendCard(row: row)
+                    }
+                    .buttonStyle(SidebarButtonStyle())
+                  }
+                }.onHover { hover in hold(hover, all) }
+              }
             }
           }
-          .padding(geometry.size.width < 820 ? 20 : 34)
+          .padding(compact ? 10 : (geometry.size.width < 820 ? 20 : 34))
           .frame(maxWidth: 1440)
           .frame(maxWidth: .infinity)
         }
@@ -165,6 +225,35 @@
         if let scope = workspace.overviewScope {
           let remaining = scope.intersection(valid)
           workspace.overviewScope = remaining.isEmpty ? nil : remaining
+        }
+      }
+    }
+
+    private func compactRows(_ rows: [OverviewSession]) -> some View {
+      VStack(spacing: 10) {
+        ForEach(rows) { row in
+          VStack(alignment: .leading, spacing: 6) {
+            Button {
+              activate(row)
+              preferences.inspectorVisible = true
+            } label: {
+              HStack {
+                Text(verbatim: row.title).font(.callout.weight(.semibold)).lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+              }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("monitor.openSession.\(row.tab.ordinal)")
+            HStack {
+              ForEach(MonitorUsage.kinds, id: \.rawValue) { kind in
+                VStack(alignment: .leading, spacing: 3) {
+                  Copy(kind.key).font(.caption).foregroundStyle(.secondary)
+                  reading(kind, usage: row.usage)
+                }
+              }
+            }
+            status(row)
+          }.padding(10).background(palette.panel, in: RoundedRectangle(cornerRadius: 8))
+            .modifier(MonitorVisibility(model: row.model, surface: .overview))
         }
       }
     }

@@ -44,17 +44,103 @@ final class TerminalSession {
   let isConnectionTest: Bool
   let connectionOptions: HostConnectionOptions
   private(set) var jumpSession: TerminalSession?
+  struct ReuseIdentity: Equatable {
+    let credential: String
+    let revision: Int64
+    let fingerprint: String
+    let cacheRevision: Int
+  }
+  @ObservationIgnored var reuseIdentity: ReuseIdentity?
+
+  func canShareTransport(with other: TerminalSession) -> Bool {
+    guard let reuseIdentity, reuseIdentity == other.reuseIdentity,
+      let sourceHostID, sourceHostID == other.sourceHostID,
+      !isConnectionTest, !other.isConnectionTest, assetStage == .ready, canSendInput,
+      target.hasSameIdentity(as: other.target),
+      connectionOptions.sameSession(as: other.connectionOptions),
+      connectionOptions.bastionMode, connectionOptions.route.isEmpty,
+      !connectionOptions.allowInteractive,
+      let asset = jumpAsset, let requested = other.jumpAsset, asset.id == requested.id,
+      asset.matches(requested), asset.remoteID == requested.remoteID,
+      directoryAsset?.menuEntry == other.directoryAsset?.menuEntry, menuIsCurrent?() != false
+    else { return false }
+    #if os(macOS)
+      guard !needsManualCheck, health != .uncertain, health != .checking else { return false }
+    #endif
+    return true
+  }
+
   var jumpAsset: JumpAsset?
-  var openFilesOnConnect = false
-  var preloadFiles = false
+  var loginSource: JumpAsset?
+  var directoryAsset: JumpAsset? { loginSource ?? jumpAsset }
+  @ObservationIgnored var onLogins: (([String]) -> Void)?
+  @ObservationIgnored private var loginProbe: JumpLoginProbe?
+  private var menu: JumpSSHMenu?
+  @ObservationIgnored private var menuRead: Task<Void, Never>?
+  @ObservationIgnored private var menuTimeout: Task<Void, Never>?
+  @ObservationIgnored var onMenu: (([JumpSSHMenu.Entry]) -> Void)?
+  @ObservationIgnored var menuIsCurrent: (() -> Bool)?
+  private(set) var pendingAssetFiles = false
+
+  func configureAssetFiles(
+    startup: AppPreferences.JumpFileStartup, previouslyUsed: Bool, requested: Bool
+  ) {
+    guard !isConnectionTest, assetAddress != nil, jumpAsset?.viaMenu != true else { return }
+    pendingAssetFiles =
+      requested || startup == .afterLogin || (startup == .previous && previouslyUsed)
+  }
+
+  // A repeated explicit file request can join an in-flight login. Only the
+  // confirmed direct session may open its SFTP browser, at most once.
+  func requestAssetFiles() {
+    guard isActive, state != .disconnecting, !isConnectionTest,
+      assetAddress != nil, jumpAsset?.viaMenu != true, assetStage != .rejected
+    else { return }
+    pendingAssetFiles = true
+    guard terminalReady, connectionOptions.filesOnly || assetStage == .ready else { return }
+    openPendingAssetFiles()
+  }
+
+  // Asset readiness drives the initial listing even when no file view is mounted.
+  private func openPendingAssetFiles() {
+    guard pendingAssetFiles, isConnected, let files, files.isConnected else { return }
+    pendingAssetFiles = false
+    guard !files.isLoading, files.path == nil, files.errorKey == nil else { return }
+    files.browse()
+  }
+
   var initialAssetPath: String?
   var onAssetDirectory: ((String) -> Void)?
   enum AssetStage { case waiting, unconfirmed, ready, rejected }
   private(set) var assetStage: AssetStage?
-  var terminalReady: Bool { isConnected && (assetStage == nil || assetStage == .ready) }
+  var terminalReady: Bool {
+    isConnected && menu == nil && (assetStage == nil || assetStage == .ready)
+  }
   @ObservationIgnored private(set) var lastTerminalOutputAt: Date?
   private(set) var endedAt: Date?
   private(set) var assetReadyMilliseconds: Int?
+  var discoveryMilliseconds: Int?
+  private(set) var authenticationMilliseconds: Int?
+  private(set) var firstOutputMilliseconds: Int?
+
+  var assetWaitMilliseconds: Int? {
+    guard let ready = assetReadyMilliseconds, let ssh = connectMilliseconds else { return nil }
+    return max(0, ready - ssh)
+  }
+
+  var showsConnectionProgress: Bool {
+    isActive && (!isConnected || (assetStage == .waiting && !hasOutput))
+  }
+
+  var assetProgressKey: String? {
+    guard isActive, state != .disconnecting else { return nil }
+    if !terminalReady { return statusKey }
+    if let files, files.isLoading && files.path == nil {
+      return files.openedBrowser ? "jms.readingDirectory" : "jms.openingFiles"
+    }
+    return nil
+  }
+
   nonisolated static func looksLikePrompt(_ greeting: String) -> Bool {
     let normalized = greeting.replacingOccurrences(
       of: #"\x1B\][^\x07\r\n]*(?:\x07|\x1B\\)|\x1B\[[0-?]*[ -/]*[@-~]"#, with: "",
@@ -75,6 +161,7 @@ final class TerminalSession {
         ? QuickConnectSpec.assetParts(target.username)?.account : nil)
   }
   var displayEndpoint: String {
+    if let asset = jumpAsset, asset.viaMenu { return asset.address }
     guard let address = assetAddress, let login = assetLogin else { return target.compactEndpoint }
     return "\(login)@\(address)"
   }
@@ -120,18 +207,21 @@ final class TerminalSession {
       earlyMessage.removeAll()
       localErrorKey = assetIssue
       failureStage = "jms.assetLogin"
-      if isConnectionTest { disconnect() }
+      if isConnectionTest || loginSource != nil { disconnect() }
     } else if Self.looksLikePrompt(raw) {
+      if loginSource != nil, menuIsCurrent?() != true {
+        localErrorKey = "jms.changed"
+        assetStage = .rejected
+        disconnect()
+        return
+      }
       assetStage = .ready
       assetReadyTask?.cancel()
       assetReadyTask = nil
       earlyMessage.removeAll()
       if let startedAt { assetReadyMilliseconds = Self.elapsedMilliseconds(from: startedAt) }
-      if preloadFiles, !isConnectionTest, canSendInput, let files, !files.isLoading,
-        files.path == nil, files.errorKey == nil
-      {
-        files.browse()
-      }
+      enableServices()
+      if canSendInput { openPendingAssetFiles() }
       publishConnection()
     } else if assetStage == .unconfirmed || sentBytes > 0 {
       earlyMessage.removeAll()
@@ -143,7 +233,89 @@ final class TerminalSession {
     testSucceeded = isConnectionTest
     if isConnectionTest { disconnect() }
   }
+  private func readMenu(_ data: Data, menu: JumpSSHMenu) {
+    if let loginProbe { loginProbe.feed(data) } else { menu.feed(data) }
+    menuRead?.cancel()
+    // Batch a frame of TUI redraws. Parsing still requires the complete page,
+    // selected identity and current route. Coalesce split probe output in this turn.
+    let delay = loginProbe?.settleDelay ?? .milliseconds(16)
+    menuRead = Task { [weak self, weak menu] in
+      if delay > .zero {
+        do { try await Task.sleep(for: delay) } catch { return }
+      }
+      guard !Task.isCancelled else { return }
+      guard let self, let menu, self.menu === menu, self.state == .connected else { return }
+      guard self.isConnected, !self.sleeping, !self.networkInputPaused,
+        self.menuIsCurrent?() == true, let connection = self.connection
+      else {
+        self.rejectMenu()
+        return
+      }
+      do {
+        if let probe = self.loginProbe {
+          switch probe.next() {
+          case .wait: break
+          case .reject: self.rejectMenu()
+          case .send(let command): try connection.sendInput(bytes: command)
+          case .accounts(let logins):
+            self.onLogins?(logins)
+            self.close()
+          }
+          return
+        }
+        switch menu.next() {
+        case .wait: break
+        case .reject: self.rejectMenu()
+        case .move(let keys): try connection.sendInput(bytes: keys)
+        case .list(let rows):
+          self.onMenu?(rows)
+          self.close()
+        case .connect:
+          guard self.jumpAsset?.viaMenu == true else {
+            self.rejectMenu()
+            return
+          }
+          try connection.sendInput(bytes: Data("c".utf8))
+          if self.isConnectionTest, self.onLogins != nil, let entry = self.jumpAsset?.menuEntry {
+            self.loginProbe = JumpLoginProbe(entry)
+            return
+          }
+          self.clearMenu()
+          self.resizePending = true
+          self.sendPendingResize()
+          self.transportReady()
+        }
+      } catch { self.rejectMenu() }
+    }
+  }
+
+  private func clearMenu() {
+    menuRead?.cancel()
+    menuTimeout?.cancel()
+    menuRead = nil
+    menuTimeout = nil
+    menu = nil
+    onMenu = nil
+    loginProbe = nil
+    onLogins = nil
+    menuIsCurrent = nil
+  }
+
+  private func rejectMenu() {
+    guard menu != nil else { return }
+    localErrorKey = loginProbe == nil ? "jms.menuFailed" : "jms.loginFailed"
+    failureStage = "jms.assetLogin"
+    close()
+  }
+
   private func transportReady() {
+    if menu != nil {
+      menuTimeout = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(16)) } catch { return }
+        self?.rejectMenu()
+      }
+      return
+    }
     guard assetAddress != nil, !connectionOptions.filesOnly else {
       publishConnection()
       return
@@ -156,7 +328,7 @@ final class TerminalSession {
       self.assetStage = .unconfirmed
       self.earlyMessage.removeAll()
       self.assetReadyTask = nil
-      if self.isConnectionTest {
+      if self.isConnectionTest || self.loginSource != nil {
         self.localErrorKey = "jms.unconfirmed"
         self.failureStage = "jms.assetLogin"
         self.disconnect()
@@ -227,6 +399,10 @@ final class TerminalSession {
     private(set) var needsManualCheck = false
     private var networkInputPaused = false
     func noteNetworkChange(available: Bool) {
+      if !available && menu != nil {
+        rejectMenu()
+        return
+      }
       cancelProbe()
       needsManualCheck =
         isConnected && (connectionOptions.bastionMode || connectionOptions.filesOnly)
@@ -388,7 +564,8 @@ final class TerminalSession {
     #if os(macOS)
       if sleeping || networkInputPaused { return false }
     #endif
-    return isConnected && !connectionOptions.filesOnly
+    return menu == nil && isConnected && !connectionOptions.filesOnly
+      && (loginSource == nil || assetStage == .ready)
   }
   var isActive: Bool {
     return switch state {
@@ -402,6 +579,7 @@ final class TerminalSession {
     }
     if isCheckingConnection { return "ssh.state.checkingConnection" }
     if isSuspended { return "ssh.state.background" }
+    if state == .connected, menu != nil { return "jms.menuLoading" }
     if state == .connected, let assetStage {
       switch assetStage {
       case .waiting: return "jms.waitingShell"
@@ -433,8 +611,12 @@ final class TerminalSession {
   }
 
   func connect(
-    authentication: AuthenticationRequest, trustedFingerprint: String?, jump: TerminalSession? = nil
+    authentication: AuthenticationRequest, trustedFingerprint: String?,
+    jump: TerminalSession? = nil, sibling: SshConnection? = nil
   ) {
+    if onMenu != nil || jumpAsset?.viaMenu == true {
+      menu = JumpSSHMenu(target: jumpAsset?.menuEntry)
+    }
     startedAt = .now
     jumpSession = jump
     routeTargets = (jump?.routeTargets ?? []) + (jump.map { [$0.target] } ?? [])
@@ -475,30 +657,45 @@ final class TerminalSession {
       }
     } else {
       startConnection(
-        authentication: authentication, trustedFingerprint: trustedFingerprint, jump: nil)
+        authentication: authentication, trustedFingerprint: trustedFingerprint, jump: nil,
+        sibling: sibling)
     }
   }
 
   private func startConnection(
-    authentication: AuthenticationRequest, trustedFingerprint: String?, jump: SshConnection?
+    authentication: AuthenticationRequest, trustedFingerprint: String?, jump: SshConnection?,
+    sibling: SshConnection? = nil
   ) {
     do {
-      let connection = try connectWithKeepalive(
-        request: ConnectionRequest(
-          host: target.host, port: target.port, username: target.username,
-          trustedFingerprint: trustedFingerprint, columns: columns, rows: rows, timeoutSeconds: 20),
-        authentication: authentication, transportOnly: connectionOptions.filesOnly,
-        allowInteractive: connectionOptions.allowInteractive
-          || target.resolvedAuthenticationMethod == .keyboardInteractive, jump: jump,
-        keepaliveSeconds: UInt32(connectionOptions.keepaliveSeconds))
+      let request = ConnectionRequest(
+        host: target.host, port: target.port, username: target.username,
+        trustedFingerprint: trustedFingerprint,
+        columns: menu == nil ? columns : UInt32(JumpSSHMenu.width),
+        rows: menu == nil ? rows : UInt32(JumpSSHMenu.height), timeoutSeconds: 20)
+      let connection: SshConnection
+      let keepalive = UInt32(connectionOptions.keepaliveSeconds)
+      if let sibling {
+        connection = try sibling.openSibling(
+          request: request, authentication: authentication,
+          allowInteractive: false, keepaliveSeconds: keepalive)
+      } else {
+        connection = try connectWithKeepalive(
+          request: request, authentication: authentication,
+          transportOnly: connectionOptions.filesOnly,
+          allowInteractive: connectionOptions.allowInteractive
+            || target.resolvedAuthenticationMethod == .keyboardInteractive, jump: jump,
+          keepaliveSeconds: keepalive)
+      }
       self.connection = connection
       resizePending = false
-      if !isConnectionTest {
+      // A menu-selected shell still owns the gateway transport. SFTP, exec and
+      // forwarding would address the gateway, not the selected asset.
+      if !isConnectionTest && menu == nil {
         files = RemoteFilesModel(
           connection: connection, target: target, directAsset: assetAddress != nil)
         files?.initialAssetPath = initialAssetPath
         files?.onAssetDirectory = onAssetDirectory
-        monitor = ServerMonitorModel(connection: connection)
+        monitor = ServerMonitorModel(connection: connection, directAsset: assetAddress != nil)
         tunnels = TunnelSessionModel(connection: connection)
       }
       startPolling(connection)
@@ -594,7 +791,7 @@ final class TerminalSession {
     return RemoteFilesModel.normalizeTreePath(path)
   }
 
-  private static func elapsedMilliseconds(from start: ContinuousClock.Instant) -> Int {
+  static func elapsedMilliseconds(from start: ContinuousClock.Instant) -> Int {
     let duration = start.duration(to: ContinuousClock.now).components
     return max(1, Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000))
   }
@@ -635,6 +832,10 @@ final class TerminalSession {
     }
 
     func prepareForSleep() {
+      if menu != nil {
+        rejectMenu()
+        return
+      }
       cancelProbe()
       guard isActive else { return }
       needsManualCheck =
@@ -659,6 +860,10 @@ final class TerminalSession {
   #endif
 
   func enterBackground() {
+    if menu != nil {
+      rejectMenu()
+      return
+    }
     #if os(macOS)
       cancelProbe()
       cancelReconnect()
@@ -708,9 +913,13 @@ final class TerminalSession {
         guard self?.state == .connected else { return }
         self?.recoveryOperation = nil
         self?.recovery = nil
-        self?.files?.setConnected(true)
         self?.monitor?.setForeground(true)
-        self?.tunnels?.setConnected(true)
+        if self?.assetAddress == nil || self?.connectionOptions.filesOnly == true
+          || self?.assetStage == .ready
+        {
+          self?.files?.setConnected(true)
+          self?.tunnels?.setConnected(true)
+        }
       } catch {
         guard !Task.isCancelled, self?.lifecycleRevision == revision else { return }
         self?.recoveryFailed()
@@ -732,6 +941,13 @@ final class TerminalSession {
     state = .failed
     failure = .connectionLost
     localErrorKey = "ssh.error.resumeFailed"
+  }
+
+  private func enableServices() {
+    files?.setConnected(true)
+    monitor?.setConnected(true)
+    tunnels?.setConnected(true)
+    if connectionOptions.filesOnly { openPendingAssetFiles() }
   }
 
   func consume(_ events: [SshEvent]) {
@@ -758,14 +974,11 @@ final class TerminalSession {
           if connectedAt == nil { connectedAt = Date() }
           if let startedAt, connectMilliseconds == nil {
             connectMilliseconds = Self.elapsedMilliseconds(from: startedAt)
+            authenticationMilliseconds = connection?.authenticationMillis().map {
+              Int(clamping: $0)
+            }
           }
-          files?.setConnected(true)
-          monitor?.setConnected(true)
-          tunnels?.setConnected(true)
-          if openFilesOnConnect && !isConnectionTest {
-            openFilesOnConnect = false
-            files?.browse()
-          }
+          if assetAddress == nil || connectionOptions.filesOnly { enableServices() }
           notifyJumpStateWatchers()
           transportReady()
         }
@@ -777,12 +990,19 @@ final class TerminalSession {
         }
       case .output(let data):
         guard !data.isEmpty else { continue }
+        if let menu {
+          readMenu(data, menu: menu)
+          continue
+        }
         #if os(macOS)
           if needsManualCheck && !networkInputPaused && !sleeping { needsManualCheck = false }
         #endif
         lastTerminalOutputAt = Date()
         receivedBytes += data.count
-        if !hasOutput { hasOutput = true }
+        if !hasOutput {
+          hasOutput = true
+          if let startedAt { firstOutputMilliseconds = Self.elapsedMilliseconds(from: startedAt) }
+        }
         if assetStage == .waiting || assetStage == .unconfirmed { inspectAssetGreeting(data) }
         if !hasUnreadOutput { onOutput?() }
         feedBuffer.append(contentsOf: data)
@@ -924,7 +1144,9 @@ final class TerminalSession {
   }
 
   private func sendPendingResize() {
-    guard resizePending, state == .connected, !isSuspended, !connectionOptions.filesOnly else {
+    guard menu == nil, resizePending, state == .connected, !isSuspended,
+      !connectionOptions.filesOnly
+    else {
       return
     }
     resizePending = false
@@ -976,6 +1198,7 @@ final class TerminalSession {
 
   // Keep scrollback and pending local exports available on a disconnected tab.
   private func finishSession(userInitiated: Bool) {
+    clearMenu()
     endedAt = endedAt ?? Date()
     onAssetDirectory = nil
     assetReadyTask?.cancel()

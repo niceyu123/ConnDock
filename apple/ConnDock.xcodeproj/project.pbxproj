@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		037B662D9527690B7D861D35 /* AdvancedConnectionUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFAF8EB1EE90D155B03D8A4F /* AdvancedConnectionUITests.swift */; };
+		0E7612BB1AA343747666314D /* JumpSSHMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EC767B2C7CFFFAE3D6F54B7 /* JumpSSHMenuTests.swift */; };
 		19323DAFADFFD9384B445734 /* ConnDockKit in Frameworks */ = {isa = PBXBuildFile; productRef = 919F2C963C53305A374B57FF /* ConnDockKit */; };
 		22D27748CDD44718E954E09D /* SSHTrustTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 350BF1FC04976646DAC53E7E /* SSHTrustTests.swift */; };
 		51132D8EBC867C12CA3BEDAC /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 5DD2E746650E57F4E4D81AE2 /* InfoPlist.strings */; };
@@ -61,6 +62,7 @@
 		07C27C66EA01D026E9DF72C1 /* ConfigurationArchiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigurationArchiveTests.swift; sourceTree = "<group>"; };
 		1ED7DEB8086B8129F7C3C012 /* ConnDockTests-macOS.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "ConnDockTests-macOS.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		350BF1FC04976646DAC53E7E /* SSHTrustTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTrustTests.swift; sourceTree = "<group>"; };
+		3EC767B2C7CFFFAE3D6F54B7 /* JumpSSHMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JumpSSHMenuTests.swift; sourceTree = "<group>"; };
 		3FE5387D1AFDF075FBC73CF7 /* AdvancedConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedConnectionTests.swift; sourceTree = "<group>"; };
 		5299FD441BFF8B377566DFDC /* ConnDock-Local.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "ConnDock-Local.entitlements"; sourceTree = "<group>"; };
 		58E519BF2E277DA236869FE6 /* TerminalLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLifecycleTests.swift; sourceTree = "<group>"; };
@@ -190,6 +192,7 @@
 				5DA95D9711EA5FB3A18D39B9 /* ConfigurationImportTests.swift */,
 				B90DEEFF4E7A6AE51CA8E66F /* FoundationTests.swift */,
 				C78059F211FE64868AA37F14 /* HostPersistenceTests.swift */,
+				3EC767B2C7CFFFAE3D6F54B7 /* JumpSSHMenuTests.swift */,
 				B548BF07D9D2632090316ED4 /* KeychainTests.swift */,
 				90861AF370F990696F29CC46 /* MCPIntegrationTests.swift */,
 				C3E9FB0AE0C3D2C73FF6436F /* MCPPolicyTests.swift */,
@@ -386,6 +389,7 @@
 				DD28FDC10BEB829A3EF57FDD /* ConfigurationImportTests.swift in Sources */,
 				68066C89F0D0051773FEAB9F /* FoundationTests.swift in Sources */,
 				9A10A29BCFDB4390B8317D48 /* HostPersistenceTests.swift in Sources */,
+				0E7612BB1AA343747666314D /* JumpSSHMenuTests.swift in Sources */,
 				B19BD82286AF384CF32B10F3 /* KeychainTests.swift in Sources */,
 				D3CDF2827C0D7200627545EC /* MCPIntegrationTests.swift in Sources */,
 				F27FCD76580025D6CCE2E516 /* MCPPolicyTests.swift in Sources */,

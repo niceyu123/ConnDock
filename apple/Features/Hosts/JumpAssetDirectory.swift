@@ -2,8 +2,6 @@
   import Foundation
   import Observation
 
-  // The API token never leaves the asset sheet. Only a directory for this app session
-  // and the IDs of explicitly saved, successfully used assets survive closing it.
   @MainActor @Observable
   final class JumpAssetDirectory {
     struct Listing {
@@ -29,7 +27,255 @@
           assets.map { ($0.address.lowercased(), $0.id) }, uniquingKeysWith: { a, _ in a })
       }
     }
+    // Keep SSH menu snapshots separate from API grants. Menu rows have no UUID
+    // or account metadata and must never clear an API conflict or denial.
+    private struct MenuListing {
+      let gateway: ConnectionTarget
+      let entries: [JumpAsset]
+      let missing: [JumpAsset]
+      let updated: Date
+      let byAddress: [String: [JumpAsset]]
+
+      init(gateway: ConnectionTarget, entries: [JumpAsset], previous: [JumpAsset], updated: Date) {
+        self.gateway = gateway
+        self.entries = entries
+        self.updated = updated
+        let index = Dictionary(grouping: entries) { $0.address.lowercased() }
+        byAddress = index
+        var seen = Set(index.keys)
+        var removed: [JumpAsset] = []
+        for row in previous where seen.insert(row.address.lowercased()).inserted {
+          removed.append(row)
+          if removed.count == 5000 { break }
+        }
+        missing = removed
+      }
+    }
+    private var menus: [UUID: MenuListing] = [:]
+    @ObservationIgnored private let cache: JumpSSHCache?
+    @ObservationIgnored private var bindings: [UUID: [JumpSSHCache.Endpoint]] = [:]
+    @ObservationIgnored private var savedRows: [UUID: [JumpAsset]] = [:]
+    private(set) var cacheErrors = Set<UUID>()
+    private var saveAssets: Bool { defaults.object(forKey: "jump.saveAssets") as? Bool ?? true }
+    private var saveLogins: Bool { defaults.object(forKey: "jump.saveLogins") as? Bool ?? true }
+
+    func synchronize(hosts: [StoredHost], profiles: [UUID: HostConnectionOptions]) {
+      let gateways = hosts.filter { profiles[$0.id]?.bastionMode == true }
+      let active = Set(gateways.map(\.id))
+      for id in Set(bindings.keys).subtracting(active) {
+        clearOnline(id)
+        bindings[id] = nil
+        savedRows[id] = nil
+      }
+      guard !gateways.isEmpty else { return }
+      let lookup = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+      for host in gateways {
+        let id = host.id
+        guard let options = profiles[id] else { continue }
+        savedRows[id] = options.assets
+        let path = [id] + options.route
+        let endpoints = path.compactMap { key in
+          lookup[key].map { JumpSSHCache.Endpoint($0, options: profiles[key] ?? .init()) }
+        }
+        guard endpoints.count == path.count else {
+          clearOnline(id)
+          bindings[id] = nil
+          continue
+        }
+        if let old = bindings[id] {
+          if old != endpoints { clearOnline(id) }
+          bindings[id] = endpoints
+          continue
+        }
+        bindings[id] = endpoints
+        guard let cache else { continue }
+        do {
+          guard let snapshot = try cache.read(id) else { continue }
+          guard snapshot.endpoints == endpoints else { throw HostLibraryError.conflict }
+          if saveAssets, let updated = snapshot.updated {
+            let menu = try MenuListing(
+              gateway: host.target, entries: snapshot.rows.map { try $0.asset() },
+              previous: snapshot.missing.map { try $0.asset() }, updated: updated)
+            menus[id] = menu
+            sessionFolds[id] = Set(snapshot.folds).intersection(
+              Set((menu.entries + menu.missing).flatMap { JumpAssetSection.paths($0.group) }))
+          }
+          if saveLogins {
+            let local = Dictionary(grouping: options.assets) { $0.address.lowercased() }
+            for record in snapshot.logins {
+              let address = record.entry.address.lowercased()
+              guard let rows = menus[id]?.byAddress[address] ?? local[address], rows.count == 1,
+                let row = rows.first, row.menuEntry == record.entry,
+                let direct = row.directLogin(record.username),
+                direct.target(via: host.target) != nil,
+                issue(for: row, host: host) == nil, logins[id]?[address] == nil
+              else { continue }
+              logins[id, default: [:]][address] = Login(
+                gateway: host.target, route: options.route,
+                entry: record.entry, username: record.username)
+            }
+          }
+          invalidate(id)
+          if !saveAssets && snapshot.updated != nil || !saveLogins && !snapshot.logins.isEmpty {
+            persist(id)
+          }
+        } catch {
+          clearOnline(id)
+        }
+      }
+    }
+
+    private func persist(_ id: UUID) {
+      guard let cache, let endpoints = bindings[id] else { return }
+      let menu = saveAssets ? menus[id] : nil
+      let local = Set((savedRows[id] ?? []).filter(\.viaMenu).map { $0.address.lowercased() })
+      let route = endpoints.dropFirst().map(\.id)
+      let names: [JumpSSHCache.Login] =
+        saveLogins
+        ? (logins[id] ?? [:]).compactMap { address, login in
+          guard login.route == route,
+            menu != nil || local.contains(address)
+          else { return nil }
+          return .init(entry: login.entry, username: login.username)
+        } : []
+      guard menu != nil || !names.isEmpty else {
+        removeCache(id)
+        return
+      }
+      func encode(_ rows: [JumpAsset]) -> [JumpSSHCache.Row] {
+        rows.compactMap { item in item.menuEntry.map { .init(id: item.id, entry: $0) } }
+      }
+      var folds = sessionFolds[id] ?? []
+      if let menu, !folds.isEmpty {
+        folds.formIntersection(
+          (menu.entries + menu.missing).flatMap { JumpAssetSection.paths($0.group) })
+      }
+      let snapshot = JumpSSHCache.Snapshot(
+        version: 1, endpoints: endpoints, updated: menu?.updated,
+        rows: encode(menu?.entries ?? []), missing: encode(menu?.missing ?? []),
+        folds: menu == nil ? [] : Array(folds), logins: names)
+      do {
+        try cache.write(snapshot, for: id)
+        cacheErrors.remove(id)
+      } catch {
+        try? cache.remove(id)
+        cacheErrors.insert(id)
+      }
+    }
+
+    private func removeCache(_ id: UUID) {
+      do {
+        try cache?.remove(id)
+        cacheErrors.remove(id)
+      } catch {
+        cacheErrors.insert(id)
+      }
+    }
+
+    func applyCachePreferences() {
+      if !saveLogins { logins.removeAll() }
+      for id in bindings.keys { persist(id) }
+    }
+
+    func clearSSHCache() {
+      for id in bindings.keys {
+        menus[id] = nil
+        logins[id] = nil
+        sessionFolds[id] = nil
+        if latest[id]?.viaMenu == true { latest[id] = nil }
+        ephemeral[id] = ephemeral[id]?.filter { !$0.value.0.viaMenu }
+        invalidate(id)
+        removeCache(id)
+      }
+    }
+
+    private func menu(for host: StoredHost) -> MenuListing? {
+      guard let menu = menus[host.id], menu.gateway.hasSameIdentity(as: host.target) else {
+        return nil
+      }
+      return menu
+    }
+
+    func lastRefresh(for host: StoredHost) -> Date? { menu(for: host)?.updated }
+
+    func needsRefresh(for host: StoredHost, minutes: Int, now: Date = Date()) -> Bool {
+      guard let last = lastRefresh(for: host) else { return true }
+      return last > now || now.timeIntervalSince(last) >= Double(minutes) * 60
+    }
+
+    func refreshMenu(_ entries: [JumpSSHMenu.Entry], for host: StoredHost) throws {
+      guard entries.count <= 5000 else { throw HostLibraryError.invalidHost }
+      let old = menu(for: host)
+      let previous = (old?.entries ?? []) + (old?.missing ?? [])
+      let prior = Dictionary(grouping: previous) { $0.address.lowercased() }
+      var reused = Set<UUID>()
+      let rows = try entries.map { entry in
+        let matches = prior[entry.address.lowercased()]
+        let id: UUID
+        if matches?.count == 1, let first = matches?.first, first.menuEntry == entry,
+          reused.insert(first.id).inserted
+        {
+          id = first.id
+        } else {
+          id = UUID()
+        }
+        return try JumpSSHCache.Row(id: id, entry: entry).asset()
+      }
+      let updated = MenuListing(
+        gateway: host.target, entries: rows, previous: previous, updated: Date())
+      menus[host.id] = updated
+      logins[host.id] = logins[host.id]?.filter { address, login in
+        let matches = updated.byAddress[address]
+        return matches?.count == 1 && matches?.first?.menuEntry == login.entry
+      }
+      invalidate(host.id)
+      if let last = latest[host.id], issue(for: last, host: host) != nil { latest[host.id] = nil }
+      persist(host.id)
+    }
     private var listings: [UUID: Listing] = [:]
+    // Only validated usernames are retained. Keep the original
+    // menu row for editing, favorites and history. Never serialize a probe.
+    private struct Login {
+      let gateway: ConnectionTarget
+      let route: [UUID]
+      let entry: JumpSSHMenu.Entry
+      let username: String
+    }
+    private var logins: [UUID: [String: Login]] = [:]
+
+    func cacheLogin(_ username: String, for item: JumpAsset, host: StoredHost, route: [UUID]) {
+      guard let entry = item.menuEntry, issue(for: item, host: host) == nil,
+        let direct = item.directLogin(username), direct.target(via: host.target) != nil,
+        issue(for: direct, host: host) == nil
+      else { return }
+      if !cacheErrors.contains(host.id),
+        cachedLogin(for: item, host: host, route: route) == username
+      {
+        return
+      }
+      logins[host.id, default: [:]][item.address.lowercased()] = Login(
+        gateway: host.target, route: route, entry: entry, username: username)
+      persist(host.id)
+    }
+
+    func cachedLogin(for item: JumpAsset, host: StoredHost, route: [UUID]) -> String? {
+      guard let login = logins[host.id]?[item.address.lowercased()],
+        login.gateway.hasSameIdentity(as: host.target), login.route == route,
+        login.entry == item.menuEntry, issue(for: item, host: host) == nil,
+        let direct = item.directLogin(login.username), issue(for: direct, host: host) == nil
+      else { return nil }
+      return login.username
+    }
+
+    func forgetLogin(for item: JumpAsset, gateway: UUID, matching username: String? = nil) {
+      let address = item.address.lowercased()
+      guard let login = logins[gateway]?[address], login.entry == item.menuEntry,
+        username == nil || username == login.username
+      else { return }
+      logins[gateway]?[address] = nil
+      persist(gateway)
+    }
+
     private struct FileVisit {
       let route: [UUID]
       let remoteID: UUID?
@@ -69,6 +315,7 @@
       let local = Set(saved.flatMap { JumpAssetSection.paths($0.group) })
       localFolds[host.id.uuidString] = Array(folds.intersection(local))
       sessionFolds[host.id] = folds.subtracting(local)
+      if menus[host.id] != nil { persist(host.id) }
       defaults.set(localFolds, forKey: Self.foldKey)
     }
     private var latest: [UUID: JumpAsset] = [:]
@@ -90,8 +337,13 @@
       versions[id, default: 0] += 1
     }
     func issue(for item: JumpAsset, host: StoredHost) -> String? {
-      guard let list = listing(for: host) else { return nil }
       let address = item.address.lowercased()
+      if let menu = menu(for: host) {
+        guard let matches = menu.byAddress[address] else { return "jms.notListed" }
+        guard matches.count == 1 else { return "jms.ambiguous" }
+        if let entry = item.menuEntry, entry != matches[0].menuEntry { return "jms.changed" }
+      }
+      guard let list = listing(for: host) else { return nil }
       if list.ambiguous.contains(address) { return "jms.ambiguous" }
       guard let id = list.byAddress[address] else { return "jms.notListed" }
       if let original = item.remoteID, original != id { return "jms.changed" }
@@ -106,6 +358,8 @@
       guard let list = listing(for: host), list.origin == origin,
         list.byAddress[item.address.lowercased()] == item.id
       else { return }
+      logins[host.id]?[item.address.lowercased()] = nil
+      persist(host.id)
       listings[host.id]?.accounts[item.id] = nil
       listings[host.id]?.denied[item.id] = key
       invalidate(host.id)
@@ -113,7 +367,8 @@
     private let defaults: UserDefaults
     private var saved: [String: String]
     private static let recentKey = "jump.lastSavedAsset.v1"
-    init(defaults: UserDefaults) {
+    init(defaults: UserDefaults, cache: JumpSSHCache? = nil) {
+      self.cache = cache
       self.defaults = defaults
       localFolds = defaults.dictionary(forKey: Self.foldKey) as? [String: [String]] ?? [:]
       history = defaults.dictionary(forKey: Self.historyKey) as? [String: [String: Date]] ?? [:]
@@ -153,6 +408,8 @@
       {
         return changes
       }
+      logins[host.id] = nil
+      persist(host.id)
       listings[host.id] = Listing(gateway: host.target, origin: origin, assets: assets)
       latest[host.id] = nil
       ephemeral[host.id] = nil
@@ -166,12 +423,23 @@
         listing.byAddress[item.address.lowercased()] == item.id,
         !listing.ambiguous.contains(item.address.lowercased())
       else { return }
+      logins[host.id]?[item.address.lowercased()] = nil
+      persist(host.id)
       listings[host.id]?.accounts[item.id] = accounts
       listings[host.id]?.denied[item.id] = nil
       invalidate(host.id)
       if let last = latest[host.id], issue(for: last, host: host) != nil { latest[host.id] = nil }
     }
+    func clearAPI(_ id: UUID) {
+      listings[id] = nil
+      if latest[id]?.viaMenu == false { latest[id] = nil }
+      ephemeral[id] = ephemeral[id]?.filter { $0.value.0.viaMenu }
+      invalidate(id)
+    }
     func clearOnline(_ id: UUID) {
+      removeCache(id)
+      logins[id] = nil
+      menus[id] = nil
       listings[id] = nil
       sessionFolds[id] = nil
       visits[id] = nil
@@ -197,13 +465,22 @@
     func prune(_ id: UUID, previous: [JumpAsset], updated: [JumpAsset]) {
       invalidate(id)
       let key = id.uuidString
+      // An explicit save takes precedence over the ephemeral menu row, even
+      // when the user just supplied its SSH login for the first time.
+      let addresses = Set(updated.map { $0.address.lowercased() })
+      if let last = latest[id], last.viaMenu, addresses.contains(last.address.lowercased()) {
+        latest[id] = nil
+      }
+      for address in addresses { ephemeral[id]?["@" + address] = nil }
       let current = Dictionary(uniqueKeysWithValues: updated.map { ($0.id, $0) })
       for item in previous
       where current[item.id]?.matches(item) != true || current[item.id]?.remoteID != item.remoteID {
+        logins[id]?[item.address.lowercased()] = nil
         history[key]?[item.id.uuidString] = nil
         visits[id]?[item.account + "@" + item.address.lowercased()] = nil
         if saved[key] == item.id.uuidString { forgetRecent(id) }
       }
+      persist(id)
       defaults.set(history, forKey: Self.historyKey)
     }
 
@@ -324,9 +601,19 @@
           }
         }
       }
-      if let recent = recent(for: host, options: options) {
-        if let index = result.firstIndex(where: { $0.matches(recent) }) { result.remove(at: index) }
-        result.insert(recent, at: 0)
+      if let menu = menu(for: host) {
+        let known = Set(result.filter(\.valid).map { $0.address.lowercased() })
+        result.removeAll { !$0.valid && menu.byAddress[$0.address.lowercased()] != nil }
+        result.append(
+          contentsOf: (menu.entries + menu.missing).filter {
+            !known.contains($0.address.lowercased())
+          })
+      }
+      if let recent = recent(for: host, options: options),
+        let index = result.firstIndex(where: { $0.matches(recent) })
+      {
+        let row = result.remove(at: index)
+        result.insert(row, at: 0)
       }
       return result
     }

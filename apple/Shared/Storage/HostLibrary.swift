@@ -47,10 +47,10 @@ final class HostLibrary {
   ) throws {
     self.vault = vault
     self.cleanupDefaults = cleanupDefaults
-    jumpDirectory = JumpAssetDirectory(defaults: cleanupDefaults)
     let schema = Schema(versionedSchema: HostSchemaV5.self)
     let configuration: ModelConfiguration
     if memoryOnly {
+      jumpDirectory = JumpAssetDirectory(defaults: cleanupDefaults)
       configuration = ModelConfiguration(
         schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
     } else {
@@ -65,6 +65,8 @@ final class HostLibrary {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         url = directory.appendingPathComponent("Hosts-v1.store")
       }
+      jumpDirectory = JumpAssetDirectory(
+        defaults: cleanupDefaults, cache: JumpSSHCache(storeURL: url))
       configuration = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
     }
     container = try ModelContainer(
@@ -97,6 +99,7 @@ final class HostLibrary {
     }
     hosts = try context.fetch(FetchDescriptor<StoredHost>()).filter { $0.deletedAt == nil }
       .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    jumpDirectory.synchronize(hosts: hosts, profiles: profiles)
     var seen = Set<String>()
     duplicateTitles = Set(
       hosts.compactMap { host in

@@ -105,6 +105,10 @@ private final class TestServiceConnection: SshConnection, @unchecked Sendable {
   var clients: [TestDirectory] { lock.withLock { opened } }
   let tunnel = TestTunnel(noHandle: .init())
 
+  override func openAssetBrowser(operation: RemoteOperation) async throws -> RemoteFiles {
+    try await openFilesCancellable(operation: operation)
+  }
+
   override func openFilesCancellable(operation: RemoteOperation) async throws -> RemoteFiles {
     let client = TestDirectory(noHandle: .init())
     lock.withLock { opened.append(client) }
@@ -230,6 +234,30 @@ final class RemoteServicesTests: XCTestCase {
     XCTAssertFalse(client.wasClosed)
     files.setConnected(false)
     XCTAssertTrue(client.wasClosed)
+  }
+
+  func testDirectAssetReopensInterruptedListingWithoutRetryingPermissionDenial() async throws {
+    let connection = TestServiceConnection(noHandle: .init())
+    let files = RemoteFilesModel(connection: connection, directAsset: true)
+    files.setConnected(true)
+    defer { files.setConnected(false) }
+    files.browse("/large")
+    try await waitFor { !files.isLoading }
+    let original = try XCTUnwrap(connection.clients.first)
+    files.selectAll(Array(files.entries.prefix(3)))
+    let selection = files.selectedNames
+    original.interruptNextListing()
+    files.browse("/large")
+    try await waitFor { !files.isLoading }
+    XCTAssertTrue(original.wasClosed)
+    XCTAssertEqual(connection.clients.count, 2)
+    XCTAssertEqual(files.selectedNames, selection)
+    XCTAssertNil(files.errorKey)
+    files.browse("/blocked")
+    try await waitFor { !files.isLoading }
+    XCTAssertNotNil(files.errorKey)
+    XCTAssertEqual(files.path, "/large")
+    XCTAssertEqual(connection.clients.count, 2)
   }
 
   func testSFTPChannelRetryRetainsListingAndMultipleSelection() async throws {

@@ -478,9 +478,11 @@ struct SavedHostList: View {
                   searchCollapsed.remove(host.id)
                 }
               } else if expanded {
+                workspace.cancelMenu(host.id)
                 workspace.expandedGateways.remove(host.id)
               } else {
                 workspace.expandedGateways.insert(host.id)
+                workspace.refreshMenuIfNeeded(for: host, onExpansion: true)
               }
             } label: {
               Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))

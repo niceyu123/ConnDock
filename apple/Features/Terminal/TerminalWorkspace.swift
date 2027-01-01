@@ -945,7 +945,7 @@ private struct TerminalPane: View {
             #endif
           }
 
-          if let session, session.isActive && !session.isConnected {
+          if let session, session.showsConnectionProgress {
             VStack(spacing: 10) {
               HStack(spacing: 8) {
                 ProgressView().controlSize(.small)

@@ -392,6 +392,78 @@ final class AdvancedConnectionTests: XCTestCase {
     XCTAssertNil(workspace.selectedSession)
   }
 
+  func testSiblingTransportRequiresReadyPinnedSameAssetAndCurrentCredentials() throws {
+    let host = UUID()
+    let gateway = ConnectionTarget(
+      displayName: "", host: "jump.invalid", port: 2222,
+      username: "user", usesPrivateKey: false)
+    let asset = JumpAsset(name: "Test", address: "asset.invalid", account: "reader")
+    let target = try XCTUnwrap(asset.target(via: gateway))
+    let options = HostConnectionOptions(bastionMode: true)
+    func make(_ source: UUID, revision: Int64 = 1) -> TerminalSession {
+      let s = TerminalSession(
+        id: UUID(), target: target, sourceHostID: source, connectionOptions: options)
+      s.jumpAsset = asset
+      s.reuseIdentity = .init(
+        credential: "reference", revision: revision, fingerprint: "pinned", cacheRevision: 1)
+      return s
+    }
+    let original = make(host)
+    let next = make(host)
+    original.consume([.stateChanged(state: .connected)])
+    XCTAssertFalse(original.canShareTransport(with: next))
+    original.consume([.output(data: Data("reader@test:~$ ".utf8))])
+    XCTAssertTrue(original.canShareTransport(with: next))
+    XCTAssertFalse(original.canShareTransport(with: make(UUID())))
+    XCTAssertFalse(original.canShareTransport(with: make(host, revision: 2)))
+    next.jumpAsset?.account = "other"
+    XCTAssertFalse(original.canShareTransport(with: next))
+    next.jumpAsset = asset
+    next.jumpAsset?.remoteID = UUID()
+    XCTAssertFalse(original.canShareTransport(with: next))
+    next.jumpAsset = asset
+    original.noteNetworkChange(available: false)
+    XCTAssertFalse(original.canShareTransport(with: next))
+    original.noteNetworkChange(available: true)
+    XCTAssertFalse(original.canShareTransport(with: next))
+    original.close()
+    XCTAssertFalse(original.canShareTransport(with: next))
+  }
+
+  func testSFTPStartupIsScopedToDirectAssets() throws {
+    let gateway = ConnectionTarget(
+      displayName: "Gateway", host: "gateway.invalid", port: 2222, username: "tester",
+      usesPrivateKey: false)
+    let entry = JumpSSHMenu.Entry(name: "DB", address: "db.invalid", group: "")
+    let menu = JumpAsset(name: entry.name, address: entry.address, account: "", menuEntry: entry)
+    let asset = try XCTUnwrap(menu.directLogin("reader"))
+    let direct = try XCTUnwrap(asset.target(via: gateway))
+
+    func pending(
+      _ target: ConnectionTarget, asset: JumpAsset? = nil, test: Bool = false,
+      startup: AppPreferences.JumpFileStartup = .defaultValue, used: Bool = false,
+      requested: Bool = false, filesOnly: Bool = false
+    ) -> Bool {
+      let session = TerminalSession(
+        id: UUID(), target: target, isConnectionTest: test,
+        connectionOptions: HostConnectionOptions(filesOnly: filesOnly, bastionMode: true))
+      session.jumpAsset = asset
+      session.configureAssetFiles(startup: startup, previouslyUsed: used, requested: requested)
+      return session.pendingAssetFiles
+    }
+
+    XCTAssertTrue(pending(direct, asset: asset))
+    XCTAssertTrue(pending(direct))
+    XCTAssertTrue(pending(direct, filesOnly: true))
+    XCTAssertFalse(pending(gateway))
+    XCTAssertFalse(pending(gateway, asset: menu, requested: true))
+    XCTAssertFalse(pending(direct, test: true))
+    XCTAssertFalse(pending(direct, startup: .manual))
+    XCTAssertTrue(pending(direct, startup: .manual, requested: true))
+    XCTAssertFalse(pending(direct, startup: .previous))
+    XCTAssertTrue(pending(direct, startup: .previous, used: true))
+  }
+
   func testAssetStageDoesNotTreatBannerOrMenuAsShell() {
     let target = ConnectionTarget(
       displayName: "Alias", host: "gateway.invalid", port: 2222, username: "user@reader@db.invalid",
@@ -504,7 +576,9 @@ final class AdvancedConnectionTests: XCTestCase {
     XCTAssertEqual(saved.first?.favorite, true)
     XCTAssertEqual(JumpAssetSection.build(saved, collapsed: ["Office"]).first?.asset?.id, first.id)
     let prefs = AppPreferences(defaults: defaults)
-    XCTAssertEqual(prefs.jumpFileStartup, .manual)
+    XCTAssertEqual(prefs.jumpFileStartup, .afterLogin)
+    prefs.jumpFileStartup = .manual
+    XCTAssertEqual(AppPreferences(defaults: defaults).jumpFileStartup, .manual)
     XCTAssertFalse(prefs.rememberJumpPath)
     prefs.jumpFileStartup = .previous
     XCTAssertEqual(AppPreferences(defaults: defaults).jumpFileStartup, .previous)

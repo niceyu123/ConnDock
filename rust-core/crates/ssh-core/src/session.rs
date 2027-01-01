@@ -306,7 +306,47 @@ impl Drop for EventSender {
     }
 }
 
+// A live PTY worker owns the transport. Neither a closed tab, the russh
+// handler nor a retained service object can keep its TCP socket alive.
+struct Transport {
+    handle: Arc<client::Handle<Handler>>,
+    socket: Option<std::net::TcpStream>,
+    options: ConnectionOptions,
+    shareable: Option<std::mem::Discriminant<Authentication>>,
+    terminals: Arc<Semaphore>,
+    browser: crate::sftp::BrowserCache,
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        if let Some(socket) = self.socket.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+enum Route {
+    Direct,
+    Jump(Arc<SshSession>),
+    Reuse(Arc<Transport>),
+}
+
+impl ConnectionOptions {
+    fn matches_transport(&self, other: &Self) -> bool {
+        self.mode == SessionMode::Terminal
+            && other.mode == self.mode
+            && self.trusted_fingerprint.is_some()
+            && self.trusted_fingerprint == other.trusted_fingerprint
+            && self.host == other.host
+            && self.port == other.port
+            && self.username == other.username
+            && self.keepalive == other.keepalive
+            && self.allow_interactive == other.allow_interactive
+    }
+}
+
 struct Control {
+    auth_elapsed: OnceLock<Duration>,
     cancelled: watch::Sender<bool>,
     trust_waiting: watch::Sender<bool>,
     decision: watch::Sender<Option<bool>>,
@@ -316,7 +356,7 @@ struct Control {
     finished: AtomicBool,
     final_event: Mutex<Option<SessionEvent>>,
     event_notify: Arc<Notify>,
-    client: Mutex<Option<Weak<client::Handle<Handler>>>>,
+    client: Mutex<Option<Weak<Transport>>>,
     auxiliary_slots: Arc<Semaphore>,
     input_gate: Arc<InputGate>,
     terminal: bool,
@@ -396,7 +436,7 @@ pub(crate) fn runtime() -> Result<&'static tokio::runtime::Runtime, ErrorCode> {
 
 impl SshSession {
     pub fn start(options: ConnectionOptions, auth: Authentication) -> Result<Self, ErrorCode> {
-        Self::start_routed(options, auth, None)
+        Self::start_routed(options, auth, Route::Direct)
     }
     pub fn start_via(
         options: ConnectionOptions,
@@ -404,12 +444,41 @@ impl SshSession {
         jump: Arc<SshSession>,
     ) -> Result<Self, ErrorCode> {
         jump.remote_context().map_err(|_| ErrorCode::NotConnected)?;
-        Self::start_routed(options, auth, Some(jump))
+        Self::start_routed(options, auth, Route::Jump(jump))
     }
+    fn live_transport(&self) -> Option<Arc<Transport>> {
+        let transport = lock(&self.control.client).as_ref()?.upgrade()?;
+        (self.control.connected.load(Ordering::Acquire)
+            && !*self.control.cancelled.borrow()
+            && !transport.handle.is_closed())
+        .then_some(transport)
+    }
+
+    pub(crate) fn browser_cache(&self) -> Result<crate::sftp::BrowserCache, crate::RemoteError> {
+        self.live_transport()
+            .map(|t| t.browser.clone())
+            .ok_or(crate::RemoteError::NotConnected)
+    }
+
+    pub fn start_reusing(
+        &self,
+        options: ConnectionOptions,
+        auth: Authentication,
+    ) -> Result<Self, ErrorCode> {
+        let route = self
+            .live_transport()
+            .filter(|t| {
+                t.shareable == Some(std::mem::discriminant(&auth))
+                    && options.matches_transport(&t.options)
+            })
+            .map_or(Route::Direct, Route::Reuse);
+        Self::start_routed(options, auth, route)
+    }
+
     fn start_routed(
         options: ConnectionOptions,
         auth: Authentication,
-        jump: Option<Arc<SshSession>>,
+        route: Route,
     ) -> Result<Self, ErrorCode> {
         options.validate()?;
         if let Authentication::Agent {
@@ -445,6 +514,7 @@ impl SshSession {
             notify: event_notify.clone(),
         };
         let control = Arc::new(Control {
+            auth_elapsed: OnceLock::new(),
             cancelled: cancel_tx,
             trust_waiting,
             decision,
@@ -468,7 +538,7 @@ impl SshSession {
             input_rx,
             size_rx,
             cancel_rx,
-            jump,
+            route,
         ));
         Ok(Self {
             control,
@@ -570,6 +640,14 @@ impl SshSession {
     pub fn disconnect(&self) {
         self.control.cancel();
     }
+    /// Successful SSH authentication only, including any interactive challenge.
+    /// Excludes TCP, key exchange, PTY negotiation and the remote shell.
+    pub fn authentication_millis(&self) -> Option<u64> {
+        self.control
+            .auth_elapsed
+            .get()
+            .map(|d| d.as_millis() as u64)
+    }
     pub fn is_finished(&self) -> bool {
         self.control.finished.load(Ordering::Acquire)
     }
@@ -579,12 +657,11 @@ impl SshSession {
         if !self.control.connected.load(Ordering::Acquire) {
             return Err(crate::RemoteError::NotConnected);
         }
-        let handle = lock(&self.control.client)
-            .as_ref()
-            .and_then(Weak::upgrade)
+        let transport = self
+            .live_transport()
             .ok_or(crate::RemoteError::NotConnected)?;
         Ok(crate::remote::RemoteContext {
-            handle,
+            handle: transport.handle.clone(),
             cancelled: self.control.cancelled.subscribe(),
             slots: self.control.auxiliary_slots.clone(),
             disconnect: self.control.cancelled.clone(),
@@ -689,12 +766,12 @@ async fn worker(
     input: mpsc::Receiver<InputPacket>,
     size: watch::Receiver<TerminalSize>,
     mut cancelled: watch::Receiver<bool>,
-    jump: Option<Arc<SshSession>>,
+    route: Route,
 ) {
     let result = tokio::select! {
         biased;
         _ = cancelled.wait_for(|v| *v) => Ok((EndReason::User, None)),
-        result = run(options, auth, control.clone(), events.clone(), input, size, jump) => result,
+        result = run(options, auth, control.clone(), events.clone(), input, size, route) => result,
     };
     // The run branch can observe the socket shutdown in the same poll that
     // cancel() sets this flag, after select already polled its cancel branch.
@@ -734,9 +811,31 @@ async fn run(
     control: Arc<Control>,
     events: EventSender,
     input: mpsc::Receiver<InputPacket>,
-    mut size: watch::Receiver<TerminalSize>,
-    jump: Option<Arc<SshSession>>,
+    size: watch::Receiver<TerminalSize>,
+    route: Route,
 ) -> Result<(EndReason, Option<u32>), ErrorCode> {
+    // Only fall back before a PTY/shell request. Never retry user input,
+    // an authorization failure or a shell which may already have started.
+    let jump = match route {
+        Route::Jump(parent) => Some(parent),
+        Route::Direct => None,
+        Route::Reuse(transport) => {
+            if let Ok(permit) = transport.terminals.clone().try_acquire_owned() {
+                // A delayed channel confirmation must not cancel an independent
+                // connection started by the fallback after the three-second budget.
+                let handle = transport.handle.clone();
+                let opened =
+                    crate::remote::RemoteContext::confirm_channel(None, permit, async move {
+                        handle.channel_open_session().await
+                    });
+                if let Ok(Ok(lease)) = tokio::time::timeout(Duration::from_secs(3), opened).await {
+                    drop(auth);
+                    return run_terminal(transport, lease, control, events, input, size).await;
+                }
+            }
+            None
+        }
+    };
     enum PreparedAuth {
         Password(Zeroizing<String>),
         SecretKey(crate::remote::AbortOnDrop<Result<keys::PrivateKey, ErrorCode>>),
@@ -749,6 +848,15 @@ async fn run(
 
     // Overlap CPU-intensive private key decryption (e.g. bcrypt-pbkdf) with
     // DNS lookup, TCP connect, and SSH key exchange.
+    let method = std::mem::discriminant(&auth);
+    let can_share = jump.is_none()
+        && options.mode == SessionMode::Terminal
+        && options.trusted_fingerprint.is_some()
+        && !options.allow_interactive
+        && matches!(
+            auth,
+            Authentication::Password(_) | Authentication::Ed25519 { .. }
+        );
     let prepared_auth = match auth {
         Authentication::Password(password) => PreparedAuth::Password(password),
         Authentication::Ed25519 {
@@ -852,6 +960,7 @@ async fn run(
         .send(SessionEvent::State(ConnectionState::Authenticating))
         .await
         .map_err(|_| ErrorCode::Internal)?;
+    let auth_started = std::time::Instant::now();
     let result = timed(options.timeout, async {
         match prepared_auth {
             PreparedAuth::Password(password) => handle
@@ -892,6 +1001,7 @@ async fn run(
         }
     })
     .await?;
+    let shareable = (can_share && result.success()).then_some(method);
     let authenticated = if result.success() {
         true
     } else if options.allow_interactive
@@ -904,9 +1014,17 @@ async fn run(
     if !authenticated {
         return Err(ErrorCode::AuthenticationFailed);
     }
+    let _ = control.auth_elapsed.set(auth_started.elapsed());
+    let transport = Arc::new(Transport {
+        handle: Arc::new(handle),
+        socket: lock(&control.socket).take(),
+        options: options.clone(),
+        shareable,
+        terminals: Arc::new(Semaphore::new(3)),
+        browser: Default::default(),
+    });
     if options.mode == SessionMode::Transport {
-        let handle = Arc::new(handle);
-        *lock(&control.client) = Some(Arc::downgrade(&handle));
+        *lock(&control.client) = Some(Arc::downgrade(&transport));
         control.connected.store(true, Ordering::Release);
         events
             .send(SessionEvent::State(ConnectionState::Connected))
@@ -916,13 +1034,44 @@ async fn run(
         // worker selects control.cancelled concurrently, even with a full event queue.
         return Err(wait_transport_end(ended).await);
     }
-    let mut channel = timed(options.timeout, async {
-        handle
+    let channel = timed(options.timeout, async {
+        transport
+            .handle
             .channel_open_session()
             .await
             .map_err(|_| ErrorCode::PtyFailed)
     })
     .await?;
+    let lease = crate::remote::RemoteChannel {
+        channel: Some(channel),
+        permit: None,
+    };
+    run_terminal(transport, lease, control, events, input, size).await
+}
+
+struct CloseTerminal(Option<russh::ChannelWriteHalf<client::Msg>>);
+impl Drop for CloseTerminal {
+    fn drop(&mut self) {
+        if let Some(writer) = self.0.take()
+            && let Ok(rt) = runtime()
+        {
+            rt.spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), writer.close()).await;
+            });
+        }
+    }
+}
+
+async fn run_terminal(
+    transport: Arc<Transport>,
+    mut lease: crate::remote::RemoteChannel,
+    control: Arc<Control>,
+    events: EventSender,
+    input: mpsc::Receiver<InputPacket>,
+    mut size: watch::Receiver<TerminalSize>,
+) -> Result<(EndReason, Option<u32>), ErrorCode> {
+    let options = &transport.options;
+    let channel = lease.channel.as_mut().ok_or(ErrorCode::PtyFailed)?;
     let initial = *size.borrow_and_update();
     timed(options.timeout, async {
         // Pipeline PTY and shell requests into a single round-trip while still
@@ -943,23 +1092,20 @@ async fn run(
             .request_shell(true)
             .await
             .map_err(|_| ErrorCode::PtyFailed)?;
-        expect_success(&mut channel, &events).await?;
-        expect_success(&mut channel, &events).await
+        expect_success(channel, &events).await?;
+        expect_success(channel, &events).await
     })
     .await?;
-    // Authentication is complete; auxiliary channels only need immutable access.
-    // The worker retains the owner and Control keeps a Weak reference, so dropping
-    // the Apple session still closes the transport and every auxiliary operation.
-    let handle = Arc::new(handle);
-    *lock(&control.client) = Some(Arc::downgrade(&handle));
+    *lock(&control.client) = Some(Arc::downgrade(&transport));
     control.connected.store(true, Ordering::Release);
     events
         .send(SessionEvent::State(ConnectionState::Connected))
         .await
         .map_err(|_| ErrorCode::Internal)?;
-    let (mut reader, writer) = channel.split();
+    let (mut reader, writer) = lease.channel.take().ok_or(ErrorCode::Internal)?.split();
+    let closer = CloseTerminal(Some(writer));
     let writing = write_input(
-        writer,
+        closer.0.as_ref().ok_or(ErrorCode::Internal)?,
         input,
         size,
         options.timeout,
@@ -1000,7 +1146,7 @@ async fn run(
     tokio::select! {
         result = &mut reading => result,
         result = writing => {
-            if handle.is_closed() || !control.connected.load(Ordering::Acquire) {
+            if transport.handle.is_closed() || !control.connected.load(Ordering::Acquire) {
                 // Preserve queued data and the peer's final exit status.
                 reading.await
             } else {
@@ -1011,7 +1157,7 @@ async fn run(
 }
 
 async fn write_input(
-    writer: russh::ChannelWriteHalf<client::Msg>,
+    writer: &russh::ChannelWriteHalf<client::Msg>,
     mut input: mpsc::Receiver<InputPacket>,
     mut size: watch::Receiver<TerminalSize>,
     timeout: Duration,
@@ -1436,6 +1582,53 @@ async fn expect_success(
 #[cfg(test)]
 mod input_lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn transport_requires_same_pinned_identity_and_session_policy() {
+        let mut a =
+            ConnectionOptions::new("gateway.example".into(), 2222, "user@reader@asset".into());
+        assert!(!a.matches_transport(&a));
+        a.trusted_fingerprint = Some("pinned".into());
+        let mut b = a.clone();
+        b.size = TerminalSize::new(120, 40).unwrap();
+        assert!(a.matches_transport(&b));
+        for changed in [
+            ConnectionOptions {
+                username: "user@other@asset".into(),
+                ..b.clone()
+            },
+            ConnectionOptions {
+                host: "other.example".into(),
+                ..b.clone()
+            },
+            ConnectionOptions {
+                trusted_fingerprint: None,
+                ..b.clone()
+            },
+            ConnectionOptions {
+                trusted_fingerprint: Some("changed".into()),
+                ..b.clone()
+            },
+            ConnectionOptions {
+                port: 2223,
+                ..b.clone()
+            },
+            ConnectionOptions {
+                mode: SessionMode::Transport,
+                ..b.clone()
+            },
+            ConnectionOptions {
+                allow_interactive: true,
+                ..b.clone()
+            },
+            ConnectionOptions {
+                keepalive: None,
+                ..b.clone()
+            },
+        ] {
+            assert!(!a.matches_transport(&changed));
+        }
+    }
 
     #[test]
     fn preferred_algorithms_keep_hybrid_kex_and_aes_gcm_first() {

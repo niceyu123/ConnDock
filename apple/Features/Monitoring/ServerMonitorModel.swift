@@ -62,7 +62,10 @@ final class ServerMonitorModel {
   @ObservationIgnored private var collector: RemoteMonitor?
   @ObservationIgnored private var task: Task<Void, Never>?
 
-  init(connection: SshConnection, pausedByDefault: Bool = true) {
+  private let directAsset: Bool
+
+  init(connection: SshConnection, pausedByDefault: Bool = true, directAsset: Bool = false) {
+    self.directAsset = directAsset
     self.connection = connection
     self.isPaused = pausedByDefault
   }
@@ -142,7 +145,8 @@ final class ServerMonitorModel {
     else { return }
     let revision = generation
     do {
-      let monitor = try connection.startLinuxMonitor()
+      let monitor =
+        try directAsset ? connection.startAssetMonitor() : connection.startLinuxMonitor()
       collector = monitor
       isCollecting = true
       task = Task { [weak self] in

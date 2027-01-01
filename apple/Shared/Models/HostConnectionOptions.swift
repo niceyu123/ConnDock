@@ -25,6 +25,25 @@ struct JumpAsset: Codable, Equatable, Sendable, Identifiable {
   var note: String?
   var favorite: Bool?
   var pinned: Bool?
+  // Original SSH menu identity is independent of the user's alias and grouping.
+  var menuEntry: JumpSSHMenu.Entry?
+  var viaMenu: Bool { menuEntry != nil && account.isEmpty }
+  func directLogin(_ username: String) -> Self? {
+    guard viaMenu, JumpLoginProbe.valid(username) else { return nil }
+    var direct = self
+    direct.account = username
+    direct.menuEntry = nil
+    return direct.valid ? direct : nil
+  }
+  private var validLogin: Bool {
+    if let entry = menuEntry {
+      return account.isEmpty && remoteID == nil && entry.address == address && !entry.name.isEmpty
+        && HostDraft.validLabel(entry.name, limit: 256)
+        && HostDraft.validLabel(entry.group, limit: 256)
+    }
+    return HostDraft.validUsername(account) && !account.contains("@")
+      && !account.contains(where: \.isWhitespace)
+  }
   var searchableText: String {
     [title, address, account, accountName ?? "", group, note ?? ""].joined(separator: "\n")
   }
@@ -43,8 +62,7 @@ struct JumpAsset: Codable, Equatable, Sendable, Identifiable {
   }
   var valid: Bool {
     HostDraft.validHostname(address) && HostDraft.validLabel(address, limit: 253)
-      && HostDraft.validUsername(account) && !account.contains("@")
-      && !account.contains(where: \.isWhitespace)
+      && validLogin
       && HostDraft.validLabel(account, limit: 256) && HostDraft.validLabel(name, limit: 256)
       && HostDraft.validLabel(group, limit: 256)
       && HostDraft.validLabel(accountName ?? "", limit: 256)
@@ -56,6 +74,7 @@ struct JumpAsset: Codable, Equatable, Sendable, Identifiable {
     }
     var target = gateway
     target.displayName = title
+    if viaMenu { return target }
     target.username = "\(gateway.username)@\(account)@\(address)"
     return HostDraft.validUsername(target.username) ? target : nil
   }

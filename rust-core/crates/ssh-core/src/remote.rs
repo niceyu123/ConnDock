@@ -115,8 +115,10 @@ impl RemoteContext {
             .await
             .map_err(|_| RemoteError::ConnectionLost)?;
         let handle = self.handle.clone();
-        self.confirm_channel(permit, async move { handle.channel_open_session().await })
-            .await
+        Self::confirm_channel(Some(self.disconnect.clone()), permit, async move {
+            handle.channel_open_session().await
+        })
+        .await
     }
 
     pub async fn open_direct_tcpip(
@@ -127,7 +129,7 @@ impl RemoteContext {
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<RemoteChannel, RemoteError> {
         let handle = self.handle.clone();
-        self.confirm_channel(permit, async move {
+        Self::confirm_channel(Some(self.disconnect.clone()), permit, async move {
             handle
                 .channel_open_direct_tcpip(host, port.into(), "127.0.0.1", origin_port.into())
                 .await
@@ -135,21 +137,20 @@ impl RemoteContext {
         .await
     }
 
-    async fn confirm_channel(
-        &self,
+    pub(crate) async fn confirm_channel(
+        disconnect: Option<watch::Sender<bool>>,
         permit: tokio::sync::OwnedSemaphorePermit,
         open: impl Future<Output = Result<russh::Channel<russh::client::Msg>, russh::Error>>
         + Send
         + 'static,
     ) -> Result<RemoteChannel, RemoteError> {
         let (reply, receiver) = tokio::sync::oneshot::channel();
-        let disconnect = self.disconnect.clone();
         // Never abandon confirmation once sent. A late reply drops the lease
         // and sends CLOSE, retaining the slot until cleanup finishes.
         crate::session::runtime()
             .map_err(|_| RemoteError::RemoteFailure)?
             .spawn(async move {
-                if reply.is_closed() || *disconnect.borrow() {
+                if reply.is_closed() || disconnect.as_ref().is_some_and(|tx| *tx.borrow()) {
                     return;
                 }
                 let result = match tokio::time::timeout(REQUEST_TIMEOUT, open).await {
@@ -159,7 +160,9 @@ impl RemoteContext {
                     }),
                     Ok(Err(_)) => Err(RemoteError::ConnectionLost),
                     Err(_) => {
-                        disconnect.send_replace(true);
+                        if let Some(disconnect) = disconnect {
+                            disconnect.send_replace(true);
+                        }
                         Err(RemoteError::Timeout)
                     }
                 };

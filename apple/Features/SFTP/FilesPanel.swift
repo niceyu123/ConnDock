@@ -86,7 +86,11 @@ struct FilesPanel: View {
         } else if selected == "tunnels" {
           TunnelsPanel().id(workspace.selectedSession?.id)
         } else if let session = workspace.selectedSession, let model = session.files {
-          if selected == "files" {
+          if selected == "files", session.pendingAssetFiles, session.isConnected,
+            session.assetStage == .waiting
+          {
+            PanelLoading(key: "jms.waitingShell")
+          } else if selected == "files" {
             ZStack(alignment: .bottomTrailing) {
               RemoteFileBrowser(
                 model: model, target: session.target, terminalDirectory: session.remoteDirectory,

@@ -17,6 +17,8 @@ Get the macOS ZIP from [GitHub Releases](https://github.com/niceyu123/ConnDock/r
 - Organize saved hosts with groups, tags, favorites, recent connections, and OpenSSH Config import.
 - Use multiple SSH terminal tabs and split panes, search the current pane's scrollback, and choose terminal fonts and themes.
 - Connect using passwords or supported OpenSSH keys. Single-hop jump hosts and keyboard-interactive authentication support common MFA flows.
+- Expand a JumpServer gateway to discover SSH assets. The local list and verified login usernames are restored at launch so you can click an asset without refreshing first. Adjust the 30-minute refresh interval or clear the cache in Settings → General → Session Tools.
+- New tabs for the same saved JumpServer gateway, asset and account can reuse a live SSH connection and SFTP browser channel. Each terminal has its own shell. A transport failure affects all tabs using it. Interactive authentication and additional jumps keep separate connections.
 - Browse and transfer files with SFTP. File and Services mode opens an authenticated connection without requesting a terminal.
 - View CPU, memory, disk, and network metrics on supported Linux hosts.
 - Export and import encrypted configuration backups to move settings between devices. SSH credentials you choose to save are stored in the device Keychain. See the [backup guide](docs/CONFIGURATION-BACKUP.md).

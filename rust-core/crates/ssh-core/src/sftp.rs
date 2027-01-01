@@ -243,6 +243,25 @@ pub struct RemoteDirectory {
     pub entries: Vec<RemoteEntry>,
 }
 
+// Only direct-asset directory browsers opt into this per-transport cache.
+// Transfers, tree navigation and MCP use their own negotiated channels.
+pub(crate) type BrowserCache = Arc<Mutex<std::sync::Weak<BrowserWire>>>;
+
+pub(crate) struct BrowserWire {
+    raw: Arc<RawSftpSession>,
+    posix_rename: bool,
+    read_size: usize,
+    limits: Option<Limits>,
+    healthy: AtomicBool,
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for BrowserWire {
+    fn drop(&mut self) {
+        let _ = self.raw.close_session();
+    }
+}
+
 struct ClientInner {
     raw: Arc<RawSftpSession>,
     context: RemoteContext,
@@ -250,16 +269,12 @@ struct ClientInner {
     posix_rename: bool,
     read_size: usize,
     limits: Option<Limits>,
-    permit: std::sync::Mutex<Option<OwnedSemaphorePermit>>,
+    wire: std::sync::Mutex<Option<Arc<BrowserWire>>>,
 }
 impl ClientInner {
     fn close(&self) {
         self.cancelled.send_replace(true);
-        let mut permit = self.permit.lock().unwrap_or_else(|err| err.into_inner());
-        if permit.is_some() {
-            let _ = self.raw.close_session();
-            permit.take();
-        }
+        self.wire.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 impl Drop for ClientInner {
@@ -296,8 +311,7 @@ impl Drop for HandleLease {
     }
 }
 
-// A cancelled OPENDIR can reach the server before its HANDLE reply reaches us.
-// Closing this browser channel is the only reliable way to release that handle.
+// An aborted operation invalidates this browser, not the other tabs' leases.
 struct CloseBrowserOnAbort(Option<SftpClient>);
 impl Drop for CloseBrowserOnAbort {
     fn drop(&mut self) {
@@ -308,6 +322,34 @@ impl Drop for CloseBrowserOnAbort {
 }
 
 impl crate::SshSession {
+    pub async fn open_asset_browser(
+        &self,
+        cancellation: crate::RemoteCancellation,
+    ) -> Result<SftpClient, RemoteError> {
+        let context = self.remote_context()?;
+        let cache = self.browser_cache()?;
+        cancellation
+            .run(async move {
+                let mut slot = cache.lock().await;
+                if *context.cancelled.borrow() {
+                    return Err(RemoteError::ConnectionLost);
+                }
+                let wire = match slot
+                    .upgrade()
+                    .filter(|wire| wire.healthy.load(Ordering::Acquire))
+                {
+                    Some(wire) => wire,
+                    None => {
+                        let wire = SftpClient::open_wire(&context, false).await?;
+                        *slot = Arc::downgrade(&wire);
+                        wire
+                    }
+                };
+                SftpClient::bind(context, wire)
+            })
+            .await
+    }
+
     pub async fn open_sftp(&self) -> Result<SftpClient, RemoteError> {
         let context = self.remote_context()?;
         on_runtime(async move { SftpClient::open_with_limits(context, false).await }).await
@@ -328,7 +370,15 @@ impl SftpClient {
         context: RemoteContext,
         fetch_limits: bool,
     ) -> Result<Self, RemoteError> {
-        let (cancelled, local) = watch::channel(false);
+        let wire = Self::open_wire(&context, fetch_limits).await?;
+        Self::bind(context, wire)
+    }
+
+    async fn open_wire(
+        context: &RemoteContext,
+        fetch_limits: bool,
+    ) -> Result<Arc<BrowserWire>, RemoteError> {
+        let (_cancelled, local) = watch::channel(false);
         let mut lease = checked(
             context.cancelled.clone(),
             local.clone(),
@@ -398,14 +448,26 @@ impl SftpClient {
         if let Some(limits) = limits {
             raw.set_limits(limits);
         }
-        let inner = Arc::new(ClientInner {
+        Ok(Arc::new(BrowserWire {
             raw: Arc::new(raw),
-            context: context.clone(),
-            cancelled,
             posix_rename,
             read_size,
             limits,
-            permit: std::sync::Mutex::new(lease.permit.take()),
+            healthy: AtomicBool::new(true),
+            _permit: lease.permit.take(),
+        }))
+    }
+
+    fn bind(context: RemoteContext, wire: Arc<BrowserWire>) -> Result<Self, RemoteError> {
+        let (cancelled, local) = watch::channel(false);
+        let inner = Arc::new(ClientInner {
+            raw: wire.raw.clone(),
+            context: context.clone(),
+            cancelled,
+            posix_rename: wire.posix_rename,
+            read_size: wire.read_size,
+            limits: wire.limits,
+            wire: std::sync::Mutex::new(Some(wire)),
         });
         let weak = Arc::downgrade(&inner);
         let mut connection_end = context.cancelled;
@@ -518,6 +580,23 @@ impl SftpClient {
         .await
     }
 
+    async fn open_directory_handle(&self, path: String) -> Result<HandleLease, RemoteError> {
+        let raw = self.0.raw.clone();
+        checked(
+            self.0.context.cancelled.clone(),
+            self.0.cancelled.subscribe(),
+            async move {
+                tokio::spawn(async move {
+                    let handle = raw.opendir(path).await.map_err(mapped)?.handle;
+                    Ok(HandleLease::new(raw, handle))
+                })
+                .await
+                .map_err(|_| RemoteError::Cancelled)?
+            },
+        )
+        .await
+    }
+
     async fn list_directory_inner(
         &self,
         requested_path: String,
@@ -546,31 +625,54 @@ impl SftpClient {
                     return Err(RemoteError::PermissionDenied);
                 }
             }
-            let handle = client.request(raw.opendir(path.clone())).await?.handle;
-            let mut lease = HandleLease::new(raw.clone(), handle.clone());
+            // A cancelled tab must still drain an in-flight OPENDIR reply:
+            // the wire may remain open in another tab. A detached late
+            // HandleLease sends CLOSE even if its original caller is gone.
+            let mut lease = client.open_directory_handle(path.clone()).await?;
+            let handle = lease.handle.clone().ok_or(RemoteError::MalformedData)?;
             let result = async {
                 if authorization.is_some() && client.canonical_authorized_path(&path).await? != path
                 {
                     return Err(RemoteError::PermissionDenied);
                 }
                 let mut entries = Vec::new();
+                // A typical directory fits in one NAME reply followed by EOF.
+                // Queue the next READDIR on the same handle, bounded to two
+                // requests. Consume in request order and drain both before CLOSE.
+                // The separately authorized MCP reader stays strictly serial.
+                let read = || async {
+                    match raw.readdir(handle.clone()).await {
+                        Ok(names) => Ok(Some(names)),
+                        Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => {
+                            Ok(None)
+                        }
+                        Err(error) => Err(mapped(error)),
+                    }
+                };
+                let mut pending = None;
                 loop {
-                    let batch = checked(
-                        client.0.context.cancelled.clone(),
-                        client.0.cancelled.subscribe(),
-                        async {
-                            match raw.readdir(handle.clone()).await {
-                                Ok(names) => Ok(Some(names)),
-                                Err(SftpError::Status(status))
-                                    if status.status_code == StatusCode::Eof =>
-                                {
-                                    Ok(None)
+                    let batch = if let Some(next) = pending.take() {
+                        next
+                    } else {
+                        checked(
+                            client.0.context.cancelled.clone(),
+                            client.0.cancelled.subscribe(),
+                            async {
+                                if authorization.is_some() {
+                                    return read().await;
                                 }
-                                Err(error) => Err(mapped(error)),
-                            }
-                        },
-                    )
-                    .await?;
+                                let (first, second) = tokio::join!(biased; read(), read());
+                                let first = first?;
+                                let second = second?;
+                                if first.is_none() && second.is_some() {
+                                    return Err(RemoteError::MalformedData);
+                                }
+                                pending = Some(second);
+                                Ok(first)
+                            },
+                        )
+                        .await?
+                    };
                     match batch {
                         Some(names) => {
                             if names.files.is_empty() {
@@ -640,6 +742,18 @@ impl SftpClient {
             Ok(RemoteDirectory { path, entries })
         }
         .await;
+        if matches!(
+            result,
+            Err(RemoteError::ConnectionLost | RemoteError::Timeout | RemoteError::NotConnected)
+        ) && let Some(wire) = client
+            .0
+            .wire
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            wire.healthy.store(false, Ordering::Release);
+        }
         if matches!(
             result,
             Ok(_)

@@ -129,10 +129,16 @@ public final class AppPreferences {
       defaults.set(newValue, forKey: "layout.sidebarVisible")
     }
   }
+  var inspectorOverview = false
+  func showInspectorOverview() {
+    focusMode = false
+    inspectorOverview = true
+  }
   public var inspectorVisible: Bool {
-    get { !focusMode && preferredInspector }
+    get { !focusMode && (preferredInspector || inspectorOverview) }
     set {
       focusMode = false
+      inspectorOverview = false
       preferredInspector = newValue
       defaults.set(newValue, forKey: "layout.inspectorVisible")
     }
@@ -160,7 +166,29 @@ public final class AppPreferences {
   public var sftpTreeWidth: Double {
     didSet { defaults.set(sftpTreeWidth, forKey: "layout.sftpTreeWidth") }
   }
-  enum JumpFileStartup: String, CaseIterable { case manual, afterLogin, previous }
+  var jumpSingleClick: Bool {
+    didSet { defaults.set(jumpSingleClick, forKey: "jump.singleClick") }
+  }
+  var jumpAutoLogin: Bool {
+    didSet { defaults.set(jumpAutoLogin, forKey: "jump.autoLogin") }
+  }
+  var jumpAutoRefresh: Bool {
+    didSet { defaults.set(jumpAutoRefresh, forKey: "jump.autoRefresh") }
+  }
+  static let jumpRefreshIntervals = [5, 15, 30, 60, 120]
+  var jumpRefreshMinutes: Int {
+    didSet { defaults.set(jumpRefreshMinutes, forKey: "jump.refreshMinutes") }
+  }
+  var jumpSaveAssets: Bool {
+    didSet { defaults.set(jumpSaveAssets, forKey: "jump.saveAssets") }
+  }
+  var jumpSaveLogins: Bool {
+    didSet { defaults.set(jumpSaveLogins, forKey: "jump.saveLogins") }
+  }
+  enum JumpFileStartup: String, CaseIterable {
+    case manual, afterLogin, previous
+    static let defaultValue = Self.afterLogin
+  }
   var jumpFileStartup: JumpFileStartup {
     didSet { defaults.set(jumpFileStartup.rawValue, forKey: "jump.fileStartup") }
   }
@@ -223,8 +251,15 @@ public final class AppPreferences {
     sftpTreeVisible = defaults.object(forKey: "layout.sftpTreeVisible") as? Bool ?? true
     sftpTreeWidth = Self.dimension(
       defaults.double(forKey: "layout.sftpTreeWidth"), fallback: 196, range: 140...320)
+    jumpSingleClick = defaults.object(forKey: "jump.singleClick") as? Bool ?? true
+    jumpAutoLogin = defaults.object(forKey: "jump.autoLogin") as? Bool ?? true
+    jumpAutoRefresh = defaults.object(forKey: "jump.autoRefresh") as? Bool ?? true
+    jumpSaveAssets = defaults.object(forKey: "jump.saveAssets") as? Bool ?? true
+    jumpSaveLogins = defaults.object(forKey: "jump.saveLogins") as? Bool ?? true
+    let refreshMinutes = defaults.integer(forKey: "jump.refreshMinutes")
+    jumpRefreshMinutes = Self.jumpRefreshIntervals.contains(refreshMinutes) ? refreshMinutes : 30
     jumpFileStartup =
-      JumpFileStartup(rawValue: defaults.string(forKey: "jump.fileStartup") ?? "") ?? .manual
+      JumpFileStartup(rawValue: defaults.string(forKey: "jump.fileStartup") ?? "") ?? .defaultValue
     rememberJumpPath = defaults.bool(forKey: "jump.rememberPath")
     followTerminalDirectory =
       defaults.object(forKey: "sftp.followTerminalDirectory") as? Bool ?? false
@@ -257,6 +292,7 @@ public final class AppPreferences {
 
   public func resetLayout() {
     sidebarVisible = true
+    inspectorOverview = false
     preferredInspector = false
     commandBarPinned = false
     preferredFiles = nil

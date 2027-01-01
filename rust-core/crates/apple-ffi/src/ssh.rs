@@ -214,6 +214,9 @@ impl SshConnection {
     pub fn disconnect(&self) {
         self.inner.disconnect();
     }
+    pub fn authentication_millis(&self) -> Option<u64> {
+        self.inner.authentication_millis()
+    }
     pub fn is_finished(&self) -> bool {
         self.inner.is_finished()
     }
@@ -249,6 +252,17 @@ impl SshConnection {
             .await?
             .into())
     }
+    pub async fn open_asset_browser(
+        &self,
+        operation: Arc<crate::RemoteOperation>,
+    ) -> Result<Arc<crate::RemoteFiles>, crate::RemoteFailure> {
+        Ok(crate::RemoteFiles::wrap(
+            self.inner
+                .open_asset_browser(operation.inner.clone())
+                .await?,
+        ))
+    }
+
     pub async fn open_files(&self) -> Result<Arc<crate::RemoteFiles>, crate::RemoteFailure> {
         Ok(crate::RemoteFiles::wrap(self.inner.open_sftp().await?))
     }
@@ -262,6 +276,10 @@ impl SshConnection {
                 .await?,
         ))
     }
+    pub fn start_asset_monitor(&self) -> Result<Arc<crate::RemoteMonitor>, crate::RemoteFailure> {
+        Ok(crate::RemoteMonitor::wrap(self.inner.asset_monitor()?))
+    }
+
     pub fn start_linux_monitor(&self) -> Result<Arc<crate::RemoteMonitor>, crate::RemoteFailure> {
         Ok(crate::RemoteMonitor::wrap(self.inner.linux_monitor()?))
     }
@@ -315,6 +333,47 @@ pub fn connect_with_keepalive(
     jump: Option<Arc<SshConnection>>,
     keepalive_seconds: u32,
 ) -> Result<Arc<SshConnection>, SshError> {
+    connect_internal(
+        request,
+        authentication,
+        transport_only,
+        allow_interactive,
+        jump,
+        keepalive_seconds,
+        None,
+    )
+}
+
+#[uniffi::export]
+impl SshConnection {
+    pub fn open_sibling(
+        &self,
+        request: ConnectionRequest,
+        authentication: AuthenticationRequest,
+        allow_interactive: bool,
+        keepalive_seconds: u32,
+    ) -> Result<Arc<Self>, SshError> {
+        connect_internal(
+            request,
+            authentication,
+            false,
+            allow_interactive,
+            None,
+            keepalive_seconds,
+            Some(&self.inner),
+        )
+    }
+}
+
+fn connect_internal(
+    request: ConnectionRequest,
+    authentication: AuthenticationRequest,
+    transport_only: bool,
+    allow_interactive: bool,
+    jump: Option<Arc<SshConnection>>,
+    keepalive_seconds: u32,
+    sibling: Option<&core::SshSession>,
+) -> Result<Arc<SshConnection>, SshError> {
     let auth = match authentication {
         AuthenticationRequest::KeyboardInteractive => core::Authentication::KeyboardInteractive,
         AuthenticationRequest::Agent {
@@ -350,9 +409,10 @@ pub fn connect_with_keepalive(
         15 | 30 | 60 | 120 => Some(Duration::from_secs(keepalive_seconds.into())),
         _ => Some(Duration::from_secs(15)),
     };
-    let session = match jump {
-        Some(parent) => core::SshSession::start_via(options, auth, parent.inner.clone())?,
-        None => core::SshSession::start(options, auth)?,
+    let session = match (jump, sibling) {
+        (Some(parent), _) => core::SshSession::start_via(options, auth, parent.inner.clone())?,
+        (None, Some(source)) => source.start_reusing(options, auth)?,
+        (None, None) => core::SshSession::start(options, auth)?,
     };
     Ok(Arc::new(SshConnection {
         inner: Arc::new(session),

@@ -144,7 +144,7 @@ struct TerminalTabBar: View {
       let terminalCount = tabs.filter { !$0.isWelcome && !$0.isMonitor }.count
       let reserved: CGFloat =
         (tabs.contains(where: \.isWelcome) ? 100 : 78)
-        + (tabs.contains(where: \.isMonitor) ? 130 : 108)
+        + (tabs.contains(where: \.isMonitor) ? 130 : 0)
       let itemWidth = TabStripLayout.itemWidth(
         viewport: viewport, count: terminalCount, reserved: reserved + 24)
     #else
@@ -287,15 +287,6 @@ struct TerminalTabBar: View {
               #endif
             }
 
-            #if os(macOS)
-              if !tabs.contains(where: \.isMonitor) {
-                pageButton(
-                  "monitor.overview", symbol: "waveform.path.ecg",
-                  action: workspace.showMonitorOverview
-                )
-                .accessibilityIdentifier("monitor.showOverview")
-              }
-            #endif
             newTabButton.padding(.leading, 3).id("newTerminalTab")
           }
           #if os(macOS)

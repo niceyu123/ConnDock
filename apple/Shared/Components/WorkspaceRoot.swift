@@ -99,7 +99,7 @@ public struct WorkspaceRoot: View {
                 gateway: host, listing: workspace.library?.jumpDirectory.listing(for: host),
                 selection: browser.selection,
                 local: browser.selection.flatMap { id in
-                  workspace.library?.connectionOptions(for: browser.id).assets.first { $0.id == id }
+                  workspace.assetRows(for: host).first { $0.id == id && $0.valid }
                 }
               ) { asset in
                 let revision = host.syncRevision
@@ -208,6 +208,28 @@ public struct WorkspaceRoot: View {
         }, set: { _ in })
     ) { challenge in
       InteractiveAuthenticationSheet(challenge: challenge).id(challenge.id)
+    }
+    .sheet(
+      item: Binding(
+        get: { workspace.loginChoice },
+        set: {
+          if $0 == nil, let choice = workspace.loginChoice { workspace.cancelMenu(choice.hostID) }
+        }
+      )
+    ) { choice in
+      VStack(alignment: .leading, spacing: 12) {
+        Copy("jms.chooseLogin").font(.headline)
+        Text(verbatim: choice.title).lineLimit(2)
+        ForEach(choice.logins, id: \.self) { username in
+          Button {
+            choice.choose(username)
+          } label: {
+            Text(verbatim: username).frame(maxWidth: .infinity, alignment: .leading)
+          }
+        }
+        Button(preferences.text("action.cancel")) { workspace.cancelMenu(choice.hostID) }
+          .keyboardShortcut(.cancelAction)
+      }.padding(20).frame(width: 340)
     }
     .onChange(of: workspace.showQuickConnect) { _, value in
       if value { quickConnectDismissed = false }
@@ -325,6 +347,18 @@ public struct WorkspaceRoot: View {
               .foregroundStyle(preferences.focusMode ? .primary : .secondary)
               .accessibilityIdentifier("layout.focusMode")
 
+              IconButton(key: "monitor.overview", symbol: "waveform.path.ecg", macSize: 26) {
+                if preferences.inspectorOverview && preferences.inspectorVisible {
+                  preferences.inspectorOverview = false
+                } else {
+                  preferences.showInspectorOverview()
+                }
+              }
+              .buttonStyle(SidebarButtonStyle(selected: preferences.inspectorOverview && !overview))
+              .foregroundStyle(.secondary)
+              .disabled(overview)
+              .accessibilityIdentifier("monitor.showOverview")
+
               Button {
                 preferences.inspectorVisible.toggle()
               } label: {
@@ -393,9 +427,15 @@ public struct WorkspaceRoot: View {
                 axis: .horizontal,
                 range: 240...inspectorLimit, direction: -1,
                 labelKey: "layout.resizeInspector")
-              MonitorPanel()
-                .frame(width: min(inspectorPreview ?? preferences.inspectorWidth, inspectorLimit))
-                .transition(.move(edge: .trailing))
+              Group {
+                if preferences.inspectorOverview {
+                  InspectorOverview()
+                } else {
+                  MonitorPanel()
+                }
+              }
+              .frame(width: min(inspectorPreview ?? preferences.inspectorWidth, inspectorLimit))
+              .transition(.move(edge: .trailing))
             }
           }
           .background(palette.canvas)

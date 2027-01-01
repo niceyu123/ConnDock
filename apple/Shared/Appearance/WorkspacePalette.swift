@@ -24,19 +24,25 @@ struct WorkspacePalette {
   let scheme: ColorScheme
   var accentStyle: WorkspaceAccent = .blue
 
+  // Match the native terminal to the workspace, including its SwiftUI margins.
+  static let lightEditorBackground: UInt32 = 0xFFFFFF
+  static let lightEditorForeground: UInt32 = 0x242629
+  static let darkEditorBackground: UInt32 = 0x1E1F22
+  static let darkEditorForeground: UInt32 = 0xBCBEC4
+
   /// Seamless outer window shell (titlebar, sidebar, footer).
   var shell: Color {
-    scheme == .dark ? Self.rgb(0x191E28) : Self.rgb(0xEEF1F6)
+    scheme == .dark ? Self.rgb(0x2B2D30) : Self.rgb(0xF2F2F3)
   }
   /// Primary inset workspace card background.
   var canvas: Color {
-    scheme == .dark ? Self.rgb(0x141923) : .white
+    Self.rgb(scheme == .dark ? Self.darkEditorBackground : Self.lightEditorBackground)
   }
   var panel: Color {
-    scheme == .dark ? Self.rgb(0x181E28) : Self.rgb(0xF6F8FB)
+    scheme == .dark ? Self.rgb(0x27282B) : Self.rgb(0xF7F7F8)
   }
   var activeTab: Color {
-    scheme == .dark ? Self.rgb(0x2A3444) : .white
+    scheme == .dark ? Self.rgb(0x393B40) : .white
   }
   var activeTabBorder: Color {
     scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.09)
@@ -46,41 +52,39 @@ struct WorkspacePalette {
     canvas
   }
   var raised: Color {
-    scheme == .dark ? Self.rgb(0x242D39) : Self.rgb(0xE2E7EE)
+    scheme == .dark ? Self.rgb(0x34363A) : Self.rgb(0xE6E7E9)
   }
   var selection: Color {
-    if accentStyle == .teal { return Self.rgb(scheme == .dark ? 0x1C403B : 0xD6F3EA) }
-    return Self.rgb(scheme == .dark ? 0x26354B : 0xE0EBFD)
+    if accentStyle == .teal { return Self.rgb(scheme == .dark ? 0x354843 : 0xDCEFE9) }
+    return Self.rgb(scheme == .dark ? 0x3C4149 : 0xDCE6F5)
   }
   var hover: Color {
     scheme == .dark ? Color.white.opacity(0.085) : Color.black.opacity(0.065)
   }
   var warning: Color {
-    scheme == .dark ? Self.rgb(0xFFCA75) : Self.rgb(0x904400)
+    scheme == .dark ? Self.rgb(0xE5AE68) : Self.rgb(0x91510C)
   }
   var success: Color {
-    scheme == .dark ? Self.rgb(0x7BDBA2) : Self.rgb(0x187345)
+    scheme == .dark ? Self.rgb(0x81BD86) : Self.rgb(0x25703C)
   }
   var critical: Color {
-    scheme == .dark ? Self.rgb(0xFF938B) : Self.rgb(0xB4232C)
+    scheme == .dark ? Self.rgb(0xFF9692) : Self.rgb(0xBA3036)
   }
-  var terminal: Color {
-    Self.rgb(scheme == .dark ? 0x10151F : 0xFDFDFF)
-  }
+  var terminal: Color { canvas }
   var terminalText: Color {
-    Self.rgb(scheme == .dark ? 0xE8EDF6 : 0x1A2332)
+    Self.rgb(scheme == .dark ? Self.darkEditorForeground : Self.lightEditorForeground)
   }
   var terminalSecondary: Color {
-    Self.rgb(scheme == .dark ? 0xA2B0C4 : 0x586679)
+    Self.rgb(scheme == .dark ? 0xA8ABB2 : 0x60646C)
   }
   /// Native controls and filled buttons use a darker blue than small foreground symbols.
   var accent: Color {
     if accentStyle == .teal { return Self.rgb(scheme == .dark ? 0x08745F : 0x007864) }
-    return Self.rgb(scheme == .dark ? 0x3265C6 : 0x225AD0)
+    return Self.rgb(scheme == .dark ? 0x3968BD : 0x2E62BD)
   }
   var accentForeground: Color {
-    if accentStyle == .teal { return Self.rgb(scheme == .dark ? 0x6DE2C6 : 0x006D5E) }
-    return Self.rgb(scheme == .dark ? 0x94BEFF : 0x154DB6)
+    if accentStyle == .teal { return Self.rgb(scheme == .dark ? 0x84D1BE : 0x006657) }
+    return Self.rgb(scheme == .dark ? 0x9DBBEA : 0x2153A3)
   }
   var primaryButton: Color {
     accent
@@ -93,10 +97,10 @@ struct WorkspacePalette {
     scheme == .dark ? Self.rgb(0xE4E4E7) : Self.rgb(0x18181B)
   }
   var folder: Color {
-    accentForeground
+    scheme == .dark ? Self.rgb(0xB4B7BD) : Self.rgb(0x6C7078)
   }
   var violet: Color {
-    Self.rgb(scheme == .dark ? 0xBDADFF : 0x6A4BB7)
+    Self.rgb(scheme == .dark ? 0xC5A6E8 : 0x754998)
   }
   var productionStripe: Color {
     Self.rgb(scheme == .dark ? 0xE77A68 : 0xCA5340)
@@ -105,7 +109,7 @@ struct WorkspacePalette {
     .white
   }
   var border: Color {
-    Self.rgb(scheme == .dark ? 0x2B3442 : 0xDFE5EE)
+    Self.rgb(scheme == .dark ? 0x414348 : 0xD9DADE)
   }
 
   fileprivate static func rgb(_ hex: UInt32) -> Color {

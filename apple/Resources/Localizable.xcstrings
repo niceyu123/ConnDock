@@ -2351,13 +2351,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recommended for JumpServer and similar bastions: pauses automatic background monitor polling and defers SFTP until requested."
+            "value" : "Background monitoring is paused. Direct asset logins connect to SFTP automatically by default. Gateway file access stays on demand."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连接 JumpServer 等堡垒机时建议开启：暂停后台资源监控自动采样，且 SFTP 仅在手动点击时连接，避免触发多余通道或审计告警。"
+            "value" : "暂停后台监控自动采样。直连资产登录成功后默认自动连接 SFTP，堡垒机自身的文件服务仍按需连接。"
           }
         }
       }
@@ -3864,13 +3864,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Preload after direct login"
+            "value" : "Connect to SFTP after direct login"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "直连登录后预加载"
+            "value" : "直连登录后自动连接 SFTP"
           }
         }
       }
@@ -4028,6 +4028,210 @@
         }
       }
     },
+    "jms.autoLogin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detect asset usernames over SSH"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 SSH 自动识别资产登录用户名"
+          }
+        }
+      }
+    },
+    "jms.autoLoginDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only for the selected asset. If needed, a separate session reads the username, hostname and IP addresses."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅连接所选资产时识别。必要时通过独立会话只读查询用户名、主机名和 IP。"
+          }
+        }
+      }
+    },
+    "jms.autoRefresh" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatically refresh expanded JumpServer assets"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动刷新已展开的 JumpServer 资产"
+          }
+        }
+      }
+    },
+    "jms.cacheDetail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show local assets on startup and try to refresh when due. Passwords and tokens are never cached."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启后先显示本机列表，到期后尝试静默刷新。缓存不含密码和令牌。"
+          }
+        }
+      }
+    },
+    "jms.cacheError" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not update the local asset cache. Check disk space and permissions."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法更新本机资产缓存，请检查磁盘空间和权限。"
+          }
+        }
+      }
+    },
+    "jms.preparing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing connection…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备连接…"
+          }
+        }
+      }
+    },
+    "jms.readingDirectory" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reading initial directory…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在读取首个目录…"
+          }
+        }
+      }
+    },
+    "jms.discoveryTime" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Username detection before direct login"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连前识别登录用户名"
+          }
+        }
+      }
+    },
+    "jms.authTime" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSH authentication within setup"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其中 SSH 认证耗时"
+          }
+        }
+      }
+    },
+    "jms.firstOutputTime" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct connection to first output"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连开始至首次终端输出"
+          }
+        }
+      }
+    },
+    "jms.assetWait" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSH ready to asset prompt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSH 就绪至资产提示符"
+          }
+        }
+      }
+    },
+    "jms.directTime" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct connection to asset prompt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连开始至资产提示符"
+          }
+        }
+      }
+    },
     "jms.changeCounts" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4079,6 +4283,40 @@
         }
       }
     },
+    "jms.chooseLogin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose an asset login"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择资产登录用户名"
+          }
+        }
+      }
+    },
+    "jms.clearCache" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear asset cache"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除资产缓存"
+          }
+        }
+      }
+    },
     "jms.clearOnline" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4109,6 +4347,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已折叠"
+          }
+        }
+      }
+    },
+    "jms.confirmClear" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear cached SSH assets and login usernames for all gateways? Saved assets and active connections will be kept."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除所有网关的 SSH 资产列表和已记住的用户名？手动保存的资产和当前连接将保留。"
           }
         }
       }
@@ -4160,6 +4415,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已关闭"
+          }
+        }
+      }
+    },
+    "jms.discoveringLogin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detecting login username…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在识别登录用户名…"
           }
         }
       }
@@ -4313,6 +4585,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "建立 SFTP %d 毫秒 · 读取目录 %d 毫秒"
+          }
+        }
+      }
+    },
+    "jms.forgetLogin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forget detected username"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "忘记识别的用户名"
           }
         }
       }
@@ -4487,6 +4776,23 @@
         }
       }
     },
+    "jms.loginFailed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not verify the asset or username. Edit the asset to specify a login or turn off detection to use the gateway menu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法核对资产或登录用户名。请右键编辑资产填写用户名，或关闭自动识别后通过菜单登录。"
+          }
+        }
+      }
+    },
     "jms.manage" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4517,6 +4823,125 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按需加载"
+          }
+        }
+      }
+    },
+    "jms.menuAccount" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leave blank for SSH detection or specify a login to override it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留空可通过 SSH 自动识别，填写后优先使用指定的登录用户名。"
+          }
+        }
+      }
+    },
+    "jms.menuCredential" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit the gateway and save credentials, then refresh assets."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请编辑堡垒机并记住凭据，再刷新资产。"
+          }
+        }
+      }
+    },
+    "jms.menuFailed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not verify the SSH menu or target. Refresh or set the login username in Manage Assets."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认 SSH 菜单或目标。请刷新或在管理资产中填写登录用户名。"
+          }
+        }
+      }
+    },
+    "jms.menuLoading" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reading SSH assets…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在读取 SSH 资产…"
+          }
+        }
+      }
+    },
+    "jms.menuRefresh" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh assets over SSH"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 SSH 刷新资产"
+          }
+        }
+      }
+    },
+    "jms.menuServices" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menu sessions only support the terminal. Turn on SSH username detection or set the asset login, then reconnect."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "菜单会话仅支持终端。请启用 SSH 用户名自动识别或填写资产用户名后重新连接。"
+          }
+        }
+      }
+    },
+    "jms.minutes" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d minutes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d 分钟"
           }
         }
       }
@@ -4606,23 +5031,6 @@
         }
       }
     },
-    "jms.notListed" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Asset missing from the current list. Refresh to verify access."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "当前授权列表中未找到该资产，请刷新核对。"
-          }
-        }
-      }
-    },
     "jms.note" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4636,6 +5044,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "资产备注"
+          }
+        }
+      }
+    },
+    "jms.notListed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asset missing from the current list. Refresh to verify access."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前授权列表中未找到该资产，请刷新核对。"
           }
         }
       }
@@ -4810,6 +5235,40 @@
         }
       }
     },
+    "jms.refreshInterval" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic refresh interval"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动刷新间隔"
+          }
+        }
+      }
+    },
+    "jms.refreshManually" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic refresh paused. Refresh manually to verify your identity."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动刷新已暂停，请手动刷新以验证身份。"
+          }
+        }
+      }
+    },
     "jms.rejected" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4878,6 +5337,23 @@
         }
       }
     },
+    "jms.saveAssets" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save SSH asset lists automatically"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动保存 SSH 资产列表"
+          }
+        }
+      }
+    },
     "jms.saveFavorite" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4891,6 +5367,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "保存到本机并收藏"
+          }
+        }
+      }
+    },
+    "jms.saveLogins" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remember verified login usernames"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "记住已验证的登录用户名"
           }
         }
       }
@@ -4959,6 +5452,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已收到资产终端提示符"
+          }
+        }
+      }
+    },
+    "jms.singleClick" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to JumpServer assets with one click"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单击 JumpServer 资产直连"
+          }
+        }
+      }
+    },
+    "jms.sshAssets" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Assets from SSH"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSH 发现的资产"
           }
         }
       }
@@ -6100,6 +6627,23 @@
         }
       }
     },
+    "mcp.connecting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecting to host"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在连接目标主机"
+          }
+        }
+      }
+    },
     "mcp.connectJump" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6130,23 +6674,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "SSH 连接超时"
-          }
-        }
-      }
-    },
-    "mcp.connecting" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connecting to host"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在连接目标主机"
           }
         }
       }
@@ -7324,23 +7851,6 @@
         }
       }
     },
-    "monitor.connectToCollect" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connect to a server to collect live Linux metrics here."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接服务器后，在此采集真实的 Linux 指标。"
-          }
-        }
-      }
-    },
     "monitor.connectedSessions" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7354,6 +7864,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已连接的会话"
+          }
+        }
+      }
+    },
+    "monitor.connectToCollect" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to a server to collect live Linux metrics here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接服务器后，在此采集真实的 Linux 指标。"
           }
         }
       }
@@ -7460,6 +7987,40 @@
         }
       }
     },
+    "monitor.expandOverview" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open trends and batch actions in a separate tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在独立标签中查看趋势和批量操作"
+          }
+        }
+      }
+    },
+    "monitor.highestFirst" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Highest usage first"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高占用优先"
+          }
+        }
+      }
+    },
     "monitor.highMetric" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7490,23 +8051,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "占用较高（达到 75%）"
-          }
-        }
-      }
-    },
-    "monitor.highestFirst" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Highest usage first"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "高占用优先"
           }
         }
       }
@@ -7749,6 +8293,23 @@
         }
       }
     },
+    "monitor.normal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Normal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正常"
+          }
+        }
+      }
+    },
     "monitor.noServer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7779,23 +8340,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂无已连接的会话"
-          }
-        }
-      }
-    },
-    "monitor.normal" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Normal"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正常"
           }
         }
       }

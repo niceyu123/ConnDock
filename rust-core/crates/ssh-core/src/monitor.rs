@@ -1,5 +1,5 @@
 use crate::RemoteError;
-use crate::remote::{RemoteContext, checked, on_runtime};
+use crate::remote::{RemoteChannel, RemoteContext, checked, on_runtime};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -70,21 +70,181 @@ pub struct LinuxMetrics {
 pub struct LinuxMonitor {
     context: RemoteContext,
     cancelled: watch::Sender<bool>,
-    sampling: Arc<Mutex<()>>,
+    sampling: Arc<Mutex<Sampling>>,
     previous: Arc<Mutex<Option<(Instant, LinuxSample)>>>,
 }
+#[derive(Default)]
+enum Sampling {
+    #[default]
+    Once,
+    Start,
+    Ready(RemoteChannel),
+}
+
 impl crate::SshSession {
+    /// The foreground asset inspector requests exactly one frame at a time.
+    /// No timer runs on the host. EOF also ends the remote read loop.
+    pub fn asset_monitor(&self) -> Result<LinuxMonitor, RemoteError> {
+        let mut monitor = self.linux_monitor()?;
+        monitor.sampling = Arc::new(Mutex::new(Sampling::Start));
+        let mut stopped = monitor.cancelled.subscribe();
+        let mut disconnected = monitor.context.cancelled.clone();
+        let sampling = Arc::downgrade(&monitor.sampling);
+        crate::session::runtime()
+            .map_err(|_| RemoteError::RemoteFailure)?
+            .spawn(async move {
+                tokio::select! {
+                    _ = stopped.wait_for(|x| *x) => {},
+                    _ = disconnected.wait_for(|x| *x) => {},
+                }
+                if let Some(sampling) = sampling.upgrade() {
+                    *sampling.lock().await = Sampling::Once;
+                }
+            });
+        Ok(monitor)
+    }
+
     pub fn linux_monitor(&self) -> Result<LinuxMonitor, RemoteError> {
         let (cancelled, _) = watch::channel(false);
         Ok(LinuxMonitor {
             context: self.remote_context()?,
             cancelled,
-            sampling: Arc::new(Mutex::new(())),
+            sampling: Arc::new(Mutex::new(Sampling::Once)),
             previous: Arc::new(Mutex::new(None)),
         })
     }
 }
 impl LinuxMonitor {
+    async fn collect(&self, sampling: &mut Sampling) -> Result<LinuxSample, RemoteError> {
+        // Take the channel out while a response is in flight. Cancellation,
+        // truncation or timeout must never leave a partial frame for the next call.
+        let mode = std::mem::take(sampling);
+        if !matches!(mode, Sampling::Once) {
+            let seconds = if matches!(mode, Sampling::Start) {
+                8
+            } else {
+                3
+            };
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(seconds),
+                self.collect_frame(mode),
+            )
+            .await;
+            match result {
+                Ok(Ok((frame, lease))) => {
+                    *sampling = Sampling::Ready(lease);
+                    return Ok(frame);
+                }
+                Ok(Err(
+                    error @ (RemoteError::PermissionDenied
+                    | RemoteError::OutputLimit
+                    | RemoteError::Cancelled),
+                )) => return Err(error),
+                // Some gateways close stdin or only support one-shot exec.
+                // Fall back once and keep subsequent samples on the legacy path.
+                _ => {}
+            }
+        }
+        self.collect_once().await
+    }
+
+    async fn collect_frame(
+        &self,
+        mode: Sampling,
+    ) -> Result<(LinuxSample, RemoteChannel), RemoteError> {
+        let mut lease = match mode {
+            Sampling::Ready(lease) => lease,
+            _ => {
+                let mut lease = self.context.open_channel().await?;
+                let channel = lease.channel.as_mut().ok_or(RemoteError::ConnectionLost)?;
+                let command = format!(
+                    "while IFS= read -r request && [ \"$request\" = sample ]; do\n{COLLECT_COMMAND}done"
+                );
+                channel
+                    .exec(true, command)
+                    .await
+                    .map_err(|_| RemoteError::Unsupported)?;
+                loop {
+                    match channel.wait().await {
+                        Some(russh::ChannelMsg::Success) => break,
+                        Some(russh::ChannelMsg::WindowAdjusted { .. }) => {}
+                        _ => return Err(RemoteError::Unsupported),
+                    }
+                }
+                lease
+            }
+        };
+        let channel = lease.channel.as_mut().ok_or(RemoteError::ConnectionLost)?;
+        channel
+            .data_bytes(b"sample\n".to_vec())
+            .await
+            .map_err(|_| RemoteError::ConnectionLost)?;
+        let mut output = Vec::new();
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Data { data }) => {
+                    if output.len() + data.len() > 256 * 1024 {
+                        return Err(RemoteError::OutputLimit);
+                    }
+                    output.extend_from_slice(&data);
+                    if output.ends_with(b"\n__CONNDOCK_END__\n") {
+                        return Ok((parse_output(&output)?, lease));
+                    }
+                }
+                Some(russh::ChannelMsg::ExitStatus { exit_status: 73 }) => {
+                    return Err(RemoteError::PermissionDenied);
+                }
+                Some(
+                    russh::ChannelMsg::WindowAdjusted { .. }
+                    | russh::ChannelMsg::ExtendedData { .. },
+                ) => {}
+                _ => return Err(RemoteError::ConnectionLost),
+            }
+        }
+    }
+
+    async fn collect_once(&self) -> Result<LinuxSample, RemoteError> {
+        let mut lease = self.context.open_channel().await?;
+        let channel = lease.channel.as_mut().ok_or(RemoteError::ConnectionLost)?;
+        channel
+            .exec(true, COLLECT_COMMAND)
+            .await
+            .map_err(|_| RemoteError::ConnectionLost)?;
+        let mut output = Vec::new();
+        let mut exit_status = None;
+        let mut accepted = false;
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Success) => accepted = true,
+                Some(russh::ChannelMsg::Failure) => {
+                    return Err(RemoteError::Unsupported);
+                }
+                Some(russh::ChannelMsg::Data { data }) => {
+                    if output.len() + data.len() > 256 * 1024 {
+                        return Err(RemoteError::OutputLimit);
+                    }
+                    output.extend_from_slice(&data);
+                }
+                Some(russh::ChannelMsg::ExitStatus {
+                    exit_status: status,
+                }) => exit_status = Some(status),
+                Some(russh::ChannelMsg::ExitSignal { .. }) => {
+                    return Err(RemoteError::RemoteFailure);
+                }
+                Some(russh::ChannelMsg::Close) | None => break,
+                _ => {}
+            }
+        }
+        match exit_status {
+            Some(72) => return Err(RemoteError::Unsupported),
+            Some(73) => return Err(RemoteError::PermissionDenied),
+            Some(0) if accepted => {}
+            Some(_) => return Err(RemoteError::RemoteFailure),
+            None => return Err(RemoteError::ConnectionLost),
+        }
+        parse_output(&output)
+    }
+
     pub fn stop(&self) {
         self.cancelled.send_replace(true);
     }
@@ -95,46 +255,8 @@ impl LinuxMonitor {
                 monitor.context.cancelled.clone(),
                 monitor.cancelled.subscribe(),
                 async {
-                    let _single_flight = monitor.sampling.lock().await;
-                    let mut lease = monitor.context.open_channel().await?;
-                    let channel = lease.channel.as_mut().ok_or(RemoteError::ConnectionLost)?;
-                    channel
-                        .exec(true, COLLECT_COMMAND)
-                        .await
-                        .map_err(|_| RemoteError::ConnectionLost)?;
-                    let mut output = Vec::new();
-                    let mut exit_status = None;
-                    let mut accepted = false;
-                    loop {
-                        match channel.wait().await {
-                            Some(russh::ChannelMsg::Success) => accepted = true,
-                            Some(russh::ChannelMsg::Failure) => {
-                                return Err(RemoteError::Unsupported);
-                            }
-                            Some(russh::ChannelMsg::Data { data }) => {
-                                if output.len() + data.len() > 256 * 1024 {
-                                    return Err(RemoteError::OutputLimit);
-                                }
-                                output.extend_from_slice(&data);
-                            }
-                            Some(russh::ChannelMsg::ExitStatus {
-                                exit_status: status,
-                            }) => exit_status = Some(status),
-                            Some(russh::ChannelMsg::ExitSignal { .. }) => {
-                                return Err(RemoteError::RemoteFailure);
-                            }
-                            Some(russh::ChannelMsg::Close) | None => break,
-                            _ => {}
-                        }
-                    }
-                    match exit_status {
-                        Some(72) => return Err(RemoteError::Unsupported),
-                        Some(73) => return Err(RemoteError::PermissionDenied),
-                        Some(0) if accepted => {}
-                        Some(_) => return Err(RemoteError::RemoteFailure),
-                        None => return Err(RemoteError::ConnectionLost),
-                    }
-                    let current = parse_output(&output)?;
+                    let mut sampling = monitor.sampling.lock().await;
+                    let current = monitor.collect(&mut sampling).await?;
                     let mut previous = monitor.previous.lock().await;
                     let now = Instant::now();
                     let metrics =

@@ -181,17 +181,21 @@ struct NativeTerminalView {
       switch (preset, scheme) {
       case (.conndock, .dark):
         return Spec(
-          background: 0x10151F, foreground: 0xE8EDF6, cursor: 0x94BEFF, selection: 0x29446B,
+          background: WorkspacePalette.darkEditorBackground,
+          foreground: WorkspacePalette.darkEditorForeground,
+          cursor: 0xD7D8DB, selection: 0x35445A,
           ansi: [
-            0x10151F, 0xFF938B, 0x70D9B0, 0xFFCA75, 0x8ABAFF, 0xBDADFF, 0x67D7EF, 0xD4DCE9,
-            0x8B99AF, 0xFFB1AB, 0x9AEBBE, 0xFFE0A0, 0xAED2FF, 0xD7C9FF, 0x9AE8FF, 0xFFFFFF,
+            0x141517, 0xE78181, 0x7EBB83, 0xE5AE68, 0x88B5F0, 0xBD9BE3, 0x66C2C5, 0xBCBEC4,
+            0x909399, 0xFF9996, 0x99D096, 0xF2C77D, 0xA5C9FA, 0xD4B3F2, 0x8ED9D8, 0xF2F2F2,
           ])
       case (.conndock, .light):
         return Spec(
-          background: 0xFDFDFF, foreground: 0x1A2332, cursor: 0x154DB6, selection: 0xD7E7FC,
+          background: WorkspacePalette.lightEditorBackground,
+          foreground: WorkspacePalette.lightEditorForeground,
+          cursor: 0x27282B, selection: 0xCCDDF5,
           ansi: [
-            0x1A2332, 0xB4232C, 0x08775E, 0x935100, 0x1758B7, 0x6A4BB7, 0x087584, 0xD4DCE9,
-            0x586679, 0xCD3644, 0x148055, 0x9C5B08, 0x2563CB, 0x8150CC, 0x127B92, 0xFFFFFF,
+            0x242629, 0xB52D35, 0x23733B, 0x90510B, 0x2056A8, 0x754998, 0x006E77, 0xDADCE0,
+            0x656971, 0xCA3742, 0x287D47, 0xA15B10, 0x3067C1, 0x8557B0, 0x097985, 0xFFFFFF,
           ])
       case (.tokyoNight, .dark):
         return Spec(

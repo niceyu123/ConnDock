@@ -26,6 +26,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
       [
         "settings.language", "settings.downloadLocation", "backup.title", "backup.export",
         "backup.import", "sftp.followTerminal", "settings.sessionTools", "settings.monitorInterval",
+        "jms.assets", "jms.saveAssets", "jms.saveLogins", "jms.refreshInterval", "jms.clearCache",
       ]
     case .appearance:
       [
@@ -61,6 +62,10 @@ private enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
 }
 
 public struct SettingsScreen: View {
+  #if os(macOS)
+    @Environment(WorkspaceState.self) private var workspace
+    @State private var confirmCacheClear = false
+  #endif
   @Environment(AppPreferences.self) private var preferences
   @Environment(\.colorScheme) private var scheme
   @State private var selection: SettingsCategory = .general
@@ -340,6 +345,49 @@ public struct SettingsScreen: View {
         Section {
           Toggle(
             preferences.text("sftp.followTerminal"), isOn: $preferences.followTerminalDirectory)
+          Toggle(preferences.text("jms.saveAssets"), isOn: $preferences.jumpSaveAssets)
+            .onChange(of: preferences.jumpSaveAssets) { _, _ in
+              workspace.library?.jumpDirectory.applyCachePreferences()
+            }
+          Toggle(preferences.text("jms.saveLogins"), isOn: $preferences.jumpSaveLogins)
+            .onChange(of: preferences.jumpSaveLogins) { _, _ in
+              workspace.library?.jumpDirectory.applyCachePreferences()
+            }
+          Toggle(preferences.text("jms.autoRefresh"), isOn: $preferences.jumpAutoRefresh)
+            .onChange(of: preferences.jumpAutoRefresh) { _, enabled in
+              if !enabled { workspace.cancelBackgroundMenus() }
+            }
+          if preferences.jumpAutoRefresh {
+            Picker(
+              preferences.text("jms.refreshInterval"), selection: $preferences.jumpRefreshMinutes
+            ) {
+              ForEach(AppPreferences.jumpRefreshIntervals, id: \.self) { minutes in
+                Text(verbatim: String(format: preferences.text("jms.minutes"), Int32(minutes))).tag(
+                  minutes)
+              }
+            }
+          }
+          HStack {
+            Copy("jms.cacheDetail").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button(preferences.text("jms.clearCache")) { confirmCacheClear = true }
+              .controlSize(.small)
+              .confirmationDialog(
+                preferences.text("jms.confirmClear"), isPresented: $confirmCacheClear,
+                titleVisibility: .visible
+              ) {
+                Button(preferences.text("jms.clearCache"), role: .destructive) {
+                  workspace.clearAssetCache()
+                }
+                Button(preferences.text("action.cancel"), role: .cancel) {}
+              }
+          }
+          if workspace.library?.jumpDirectory.cacheErrors.isEmpty == false {
+            Copy("jms.cacheError").font(.caption).foregroundStyle(.orange)
+          }
+          Toggle(preferences.text("jms.singleClick"), isOn: $preferences.jumpSingleClick)
+          Toggle(preferences.text("jms.autoLogin"), isOn: $preferences.jumpAutoLogin)
+          Copy("jms.autoLoginDetail").font(.caption).foregroundStyle(.secondary)
           Picker(preferences.text("jms.fileStartup"), selection: $preferences.jumpFileStartup) {
             Copy("jms.manual").tag(AppPreferences.JumpFileStartup.manual)
             Copy("jms.afterLogin").tag(AppPreferences.JumpFileStartup.afterLogin)

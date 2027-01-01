@@ -16,6 +16,10 @@ async fn connect() -> SshSession {
 }
 
 async fn connect_port(port: u16) -> SshSession {
+    connect_sibling(port, None).await
+}
+
+async fn connect_sibling(port: u16, source: Option<&SshSession>) -> SshSession {
     assert_eq!(env::var("CONNDOCK_TEST_ISOLATED").as_deref(), Ok("1"));
     assert_eq!(env::var("CONNDOCK_TEST_HOST").as_deref(), Ok("127.0.0.1"));
     let mut options = ConnectionOptions::new(
@@ -27,13 +31,14 @@ async fn connect_port(port: u16) -> SshSession {
     let key = Zeroizing::new(
         std::fs::read_to_string(env::var("CONNDOCK_TEST_KEY_FILE").unwrap()).unwrap(),
     );
-    let session = SshSession::start(
-        options,
-        Authentication::Ed25519 {
-            private_key: key,
-            passphrase: None,
-        },
-    )
+    let auth = Authentication::Ed25519 {
+        private_key: key,
+        passphrase: None,
+    };
+    let session = match source {
+        Some(source) => source.start_reusing(options, auth),
+        None => SshSession::start(options, auth),
+    }
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -49,6 +54,63 @@ async fn connect_port(port: u16) -> SshSession {
         assert!(Instant::now() < deadline, "connection deadline");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated OpenSSH fixture"]
+async fn sibling_terminals_keep_independent_lifetimes_and_live_browser() {
+    let port = env::var("CONNDOCK_TEST_PORT").unwrap().parse().unwrap();
+    let original = connect().await;
+    let first = original
+        .open_asset_browser(RemoteCancellation::default())
+        .await
+        .unwrap();
+    let sibling = connect_sibling(port, Some(&original)).await;
+    assert!(original.authentication_millis().is_some());
+    assert!(sibling.authentication_millis().is_none());
+    let second = sibling
+        .open_asset_browser(RemoteCancellation::default())
+        .await
+        .unwrap();
+    let (left, right) = tokio::join!(first.list_directory(work()), second.list_directory(work()));
+    assert_eq!(left.unwrap().path, right.unwrap().path);
+    let third = connect_sibling(port, Some(&sibling)).await;
+    assert!(third.authentication_millis().is_none());
+    third.disconnect();
+    original
+        .check_connection(RemoteCancellation::default())
+        .await
+        .unwrap();
+    first.close();
+    original.disconnect();
+    assert!(
+        original
+            .check_connection(RemoteCancellation::default())
+            .await
+            .is_err()
+    );
+    sibling
+        .check_connection(RemoteCancellation::default())
+        .await
+        .unwrap();
+    second.list_directory(work()).await.unwrap();
+    let monitor = sibling.asset_monitor().unwrap();
+    if env::var("CONNDOCK_TEST_EXPECT_LINUX").as_deref() == Ok("1") {
+        assert!(monitor.sample().await.unwrap().cpu_percent.is_none());
+        assert!(monitor.sample().await.unwrap().cpu_percent.is_some());
+    } else {
+        assert_eq!(
+            monitor.sample().await.unwrap_err(),
+            RemoteError::Unsupported
+        );
+    }
+    monitor.stop();
+    assert_eq!(monitor.sample().await.unwrap_err(), RemoteError::Cancelled);
+    sibling.disconnect();
+    assert!(second.list_directory(work()).await.is_err());
+    let replacement = connect_sibling(port, Some(&original)).await;
+    assert!(replacement.authentication_millis().is_some());
+    replacement.disconnect();
 }
 
 #[tokio::test]
@@ -74,7 +136,7 @@ async fn openssh_sftp_abrupt_network_loss_and_retry() {
     client.create_directory(directory.clone()).await.unwrap();
     let path = join_remote_name(&directory, "interrupted.bin").unwrap();
     let writer = client
-        .open_writer(path.clone(), 1024 * 1024, false)
+        .open_writer(path.clone(), (2 * TRANSFER_CHUNK_BYTES) as u64, false)
         .await
         .unwrap();
     writer
@@ -83,7 +145,13 @@ async fn openssh_sftp_abrupt_network_loss_and_retry() {
         .unwrap();
     stop.send(()).unwrap();
     proxy.await.unwrap();
-    let result = writer.write_chunk(vec![23; TRANSFER_CHUNK_BYTES]).await;
+    // A pipelined write may enter the queue before the transport observes
+    // the cut. The acknowledgement barrier must still reject the upload.
+    let result = async {
+        writer.write_chunk(vec![23; TRANSFER_CHUNK_BYTES]).await?;
+        writer.finish().await
+    }
+    .await;
     assert_eq!(result, Err(RemoteError::ConnectionLost));
     let deadline = Instant::now() + Duration::from_secs(5);
     while !session.is_finished() {
@@ -398,6 +466,33 @@ async fn upload(client: &SftpClient, path: String, bytes: &[u8], overwrite: bool
         file.write_chunk(chunk.to_vec()).await.unwrap();
     }
     file.finish().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "uses the isolated loopback OpenSSH work directory"]
+async fn openssh_sftp_pipelined_listing_and_auth_duration() {
+    assert_eq!(std::env::var("CONNDOCK_TEST_ISOLATED").as_deref(), Ok("1"));
+    let session = connect().await;
+    assert!(session.authentication_millis().is_some());
+    let client = session.open_sftp().await.unwrap();
+    let dir = std::path::PathBuf::from(work()).join("read-ahead");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.to_str().unwrap().to_owned();
+    for count in [0, 1, 101, 351] {
+        for n in 0..count {
+            std::fs::write(dir.join(n.to_string()), []).unwrap();
+        }
+        let listing = client.list_directory(path.clone()).await.unwrap();
+        let mut names: Vec<usize> = listing
+            .entries
+            .iter()
+            .map(|e| e.name.parse().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, (0..count).collect::<Vec<_>>());
+    }
+    client.close();
+    session.disconnect();
 }
 
 #[tokio::test]

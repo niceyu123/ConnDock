@@ -66,6 +66,7 @@ public final class WorkspaceState {
     didSet {
       if selection != oldValue {
         selectionRevision &+= 1
+        cancelMenus()
         recentTabs.removeAll { $0 == oldValue }
         if tabs.contains(where: { $0.id == oldValue }) { recentTabs.insert(oldValue, at: 0) }
         #if os(macOS)
@@ -84,7 +85,7 @@ public final class WorkspaceState {
             let host = library?.host(hostID), session.matchesSource(host.target)
           {
             selectedHostID = hostID
-            selectedAsset = session.jumpAsset
+            selectedAsset = session.directoryAsset
           }
         #endif
       }
@@ -113,7 +114,7 @@ public final class WorkspaceState {
   }
 
   var hasActiveModal: Bool {
-    if presentingEditor || trustPrompt != nil || authenticationPrompt != nil
+    if loginChoice != nil || presentingEditor || trustPrompt != nil || authenticationPrompt != nil
       || operationErrorKey != nil
     {
       return true
@@ -164,6 +165,328 @@ public final class WorkspaceState {
     didSet { if oldValue != selectedHostID { selectedAsset = nil } }
   }
   var selectedAsset: JumpAsset?
+  private(set) var menuErrors: [UUID: String] = [:]
+  private(set) var menuRequests: [UUID: UUID] = [:]
+  private var menuSessions: [UUID: TerminalSession] = [:]
+  @ObservationIgnored private var menuTasks: [UUID: Task<Void, Never>] = [:]
+
+  struct LoginChoice: Identifiable {
+    let id: UUID
+    let hostID: UUID
+    let title: String
+    let logins: [String]
+    let choose: (String) -> Void
+  }
+  private(set) var loginChoice: LoginChoice?
+  private(set) var discoveringLogin: UUID?
+  private var pendingLoginAsset: JumpAsset?
+  private var openingAsset: JumpAsset?
+  private var pendingLoginFiles = false
+
+  func assetProgress(for item: JumpAsset, host: StoredHost) -> String? {
+    if discoveringLogin == host.id, pendingLoginAsset?.id == item.id {
+      return "jms.discoveringLogin"
+    }
+    if openingHostID == host.id, openingAsset?.id == item.id { return "jms.preparing" }
+    guard let session = selectedSession, session.sourceHostID == host.id,
+      session.directoryAsset?.id == item.id, session.directoryAsset?.matches(item) == true
+    else { return nil }
+    return session.assetProgressKey
+  }
+
+  func cachedLogin(for item: JumpAsset, host: StoredHost) -> String? {
+    guard sessionPreferences?.jumpAutoLogin != false, item.viaMenu, let library else { return nil }
+    return library.jumpDirectory.cachedLogin(
+      for: item, host: host, route: library.connectionOptions(for: host.id).route)
+  }
+
+  // A private SSH connection resolves only the requested row. It owns the
+  // gateway PTY until closed. A separate direct login owns all asset services.
+  private func discoverLogin(
+    item: JumpAsset, host: StoredHost, authentication: AuthenticationRequest,
+    options: HostConnectionOptions, newTab: Bool, withFiles: Bool,
+    agentDirectory: URL?, replacingSessionID: UUID?, savedCredential: Bool
+  ) throws {
+    guard let library, networkAvailable, !sleeping, !isBackgrounded,
+      let target = item.target(via: host.target)
+    else { throw HostLibraryError.conflict }
+    let id = host.id
+    if let pending = discoveringLogin { cancelMenu(pending) }
+    cancelMenu(id)
+    let token = UUID()
+    let version = host.syncRevision
+    let tab = selectionRevision
+    let epoch = applicationRevision
+    let hops = options.route.map { library.host($0)?.syncRevision }
+    let started = ContinuousClock.now
+    discoveringLogin = id
+    pendingLoginAsset = item
+    pendingLoginFiles = withFiles
+    menuRequests[id] = token
+    menuErrors[id] = nil
+    let current: @MainActor () -> Bool = { [weak self, weak host] in
+      guard let self, let host else { return false }
+      return self.menuRequests[id] == token && self.selectionRevision == tab
+        && self.applicationRevision == epoch && !self.sleeping && self.networkAvailable
+        && !self.isBackgrounded && self.sessionPreferences?.jumpAutoLogin != false
+        && library.host(id) === host && host.syncRevision == version
+        && host.target.hasSameIdentity(as: target) && library.connectionOptions(for: id) == options
+        && hops == options.route.map { library.host($0)?.syncRevision }
+        && library.jumpDirectory.issue(for: item, host: host) == nil
+        && self.assetRows(for: host).contains(where: {
+          $0.id == item.id && $0.menuEntry == item.menuEntry
+        })
+    }
+    menuTasks[id] = Task { [weak self] in
+      guard let self else { return }
+      defer {
+        if self.menuRequests[id] == token {
+          self.menuTasks[id] = nil
+          self.cancelMenu(id)
+        }
+      }
+      do {
+        guard current() else { throw HostLibraryError.conflict }
+        let (results, reply) = AsyncStream<[String]>.makeStream()
+        let session = try await self.prepareInlineTestSession(
+          target: target, authentication: authentication, sourceHostID: id, options: options,
+          agentDirectory: agentDirectory,
+          onHostKey: { [weak self] in self?.enqueueTrust($0) },
+          onAuthentication: { [weak self] in self?.queueAuthentication($0.id) },
+          configure: { [weak self] session in
+            guard let self, current() else { throw HostLibraryError.conflict }
+            self.menuSessions[id] = session
+            session.jumpAsset = item
+            session.menuIsCurrent = current
+            session.onLogins = { reply.yield($0) }
+            session.onEnded = { [weak self] sessionID in
+              self?.removeTrustPrompt(for: sessionID)
+              reply.finish()
+            }
+          })
+        var iterator = results.makeAsyncIterator()
+        let candidates = await iterator.next()
+        guard current(), !Task.isCancelled else { throw HostLibraryError.conflict }
+        self.menuSessions[id] = nil
+        guard let candidates, let first = candidates.first else {
+          self.operationErrorKey =
+            session.localErrorKey ?? session.failure?.localizationKey ?? "jms.loginFailed"
+          return
+        }
+        let username: String
+        if candidates.count == 1 {
+          username = first
+        } else {
+          let (choices, choice) = AsyncStream<String>.makeStream()
+          self.loginChoice = LoginChoice(
+            id: token, hostID: id, title: item.title, logins: candidates,
+            choose: {
+              choice.yield($0)
+              choice.finish()
+            })
+          var selected = choices.makeAsyncIterator()
+          guard let chosen = await selected.next(), candidates.contains(chosen), current(),
+            !Task.isCancelled
+          else { return }
+          self.loginChoice = nil
+          username = chosen
+        }
+        guard !self.hasActiveModal else { throw HostLibraryError.conflict }
+        try await self.connectPrepared(
+          target: target, authentication: authentication, sourceHostID: id,
+          testOnly: false, options: options, newTab: newTab, agentDirectory: agentDirectory,
+          replacingSessionID: replacingSessionID, asset: item, withFiles: self.pendingLoginFiles,
+          detectedLogin: username,
+          discoveryMilliseconds: TerminalSession.elapsedMilliseconds(from: started),
+          savedCredential: savedCredential)
+      } catch {
+        guard self.menuRequests[id] == token, !Task.isCancelled else { return }
+        self.operationErrorKey = (error as? HostLibraryError)?.localizationKey ?? "jms.loginFailed"
+      }
+    }
+  }
+
+  func cancelMenu(_ id: UUID) {
+    if discoveringLogin == id {
+      discoveringLogin = nil
+      pendingLoginAsset = nil
+      pendingLoginFiles = false
+    }
+    if loginChoice?.hostID == id { loginChoice = nil }
+    menuRequests[id] = nil
+    backgroundMenus.remove(id)
+    menuTasks.removeValue(forKey: id)?.cancel()
+    menuSessions.removeValue(forKey: id)?.close()
+  }
+
+  private func cancelMenus() {
+    for id in Array(menuRequests.keys) { cancelMenu(id) }
+  }
+
+  @ObservationIgnored private var autoRefreshAttempts: [UUID: Date] = [:]
+  @ObservationIgnored private var backgroundMenus = Set<UUID>()
+  @ObservationIgnored private var cacheRevision = 0
+
+  func clearAssetCache() {
+    cacheRevision += 1
+    cancelMenus()
+    menuErrors.removeAll()
+    autoRefreshAttempts.removeAll()
+    if selectedAsset?.viaMenu == true { selectedAsset = nil }
+    library?.jumpDirectory.clearSSHCache()
+  }
+
+  func refreshMenuIfNeeded(for host: StoredHost, onExpansion: Bool = false) {
+    guard let library, let preferences = sessionPreferences, preferences.jumpAutoRefresh,
+      expandedGateways.contains(host.id), openingHostID == nil, !library.isBusy,
+      menuRequests.isEmpty, !hasActiveModal, !sleeping, networkAvailable, !isBackgrounded,
+      library.jumpDirectory.needsRefresh(for: host, minutes: preferences.jumpRefreshMinutes)
+    else { return }
+    // The first explicit expansion can ask for credentials. Restoring a window
+    // or clearing the cache must never start a new discovery on its own.
+    guard library.jumpDirectory.lastRefresh(for: host) != nil else {
+      if onExpansion { refreshMenu(for: host) }
+      return
+    }
+    guard workspaceIsActive, preferences.sidebarVisible, hostFilter == .all, search.isEmpty,
+      menuErrors[host.id].map({
+        [
+          "jms.noAssets", "ssh.error.connectionLost", "ssh.error.timeout",
+          "ssh.error.connectionFailed", "jms.transportLost",
+        ].contains($0)
+      }) ?? true,
+      !sessions.values.contains(where: {
+        $0.sourceHostID == host.id && $0.isActive && !$0.isConnected
+      }),
+      autoRefreshAttempts[host.id].map({
+        Date().timeIntervalSince($0) >= Double(preferences.jumpRefreshMinutes * 60)
+      }) ?? true
+    else { return }
+    let options = library.connectionOptions(for: host.id)
+    for id in [host.id] + options.route {
+      guard let row = library.host(id), row.authMethod.needsCredential, row.credentialRef != nil,
+        (try? trustStore.fingerprint(host: row.hostname, port: row.target.port)) != nil
+      else { return }
+    }
+    autoRefreshAttempts[host.id] = Date()
+    refreshMenu(for: host, background: true)
+  }
+
+  func cancelBackgroundMenus() {
+    for id in backgroundMenus { cancelMenu(id) }
+  }
+
+  func refreshMenu(for host: StoredHost, password: String? = nil, background: Bool = false) {
+    let id = host.id
+    guard menuRequests[id] == nil, let library, library.host(id) === host,
+      !hasActiveModal, !isBackgrounded, !sleeping, networkAvailable,
+      QuickConnectSpec.assetParts(host.username) == nil
+    else { return }
+    let options = library.connectionOptions(for: id)
+    guard options.bastionMode, !options.filesOnly else { return }
+    if background { backgroundMenus.insert(id) } else { autoRefreshAttempts[id] = nil }
+    let hops = options.route.map { library.host($0)?.syncRevision }
+    let token = UUID()
+    let version = host.syncRevision
+    let target = host.target
+    let tab = selectionRevision
+    let epoch = applicationRevision
+    menuRequests[id] = token
+    menuErrors[id] = nil
+    let current: @MainActor () -> Bool = { [weak self, weak host] in
+      guard let self, let host else { return false }
+      return self.menuRequests[id] == token && self.selectionRevision == tab
+        && self.applicationRevision == epoch && !self.sleeping && self.networkAvailable
+        && !self.isBackgrounded
+        && (!background
+          || (self.sessionPreferences?.jumpAutoRefresh == true
+            && self.expandedGateways.contains(id) && self.workspaceIsActive))
+        && options.route.map({ library.host($0)?.syncRevision }) == hops
+        && library.host(id) === host && host.syncRevision == version
+        && host.target.hasSameIdentity(as: target) && library.connectionOptions(for: id) == options
+    }
+    let stopBackground: @MainActor () -> Void = { [weak self] in
+      guard let self, self.menuRequests[id] == token else { return }
+      self.cancelMenu(id)
+      self.menuErrors[id] = "jms.refreshManually"
+    }
+    menuTasks[id] = Task { [weak self] in
+      guard let self, current() else {
+        self?.cancelMenuIfCurrent(id, token)
+        return
+      }
+      defer {
+        if self.menuRequests[id] == token || self.menuRequests[id] == nil {
+          self.menuTasks[id] = nil
+        }
+      }
+      do {
+        let auth: AuthenticationRequest
+        if background {
+          guard let saved = try await library.credential(for: host, allowsUserInteraction: false)
+          else {
+            throw HostLibraryError.credential
+          }
+          auth = saved.request
+        } else if let password, host.authMethod == .password, !password.isEmpty {
+          auth = .password(password: password)
+        } else if let saved = try await library.authentication(for: host) {
+          auth = saved
+        } else {
+          throw HostLibraryError.credential
+        }
+        guard current() else { throw HostLibraryError.conflict }
+        let session = try await self.prepareInlineTestSession(
+          target: target, authentication: auth, sourceHostID: id, options: options,
+          noninteractive: background,
+          onHostKey: { [weak self] in
+            if background { stopBackground() } else { self?.enqueueTrust($0) }
+          },
+          onAuthentication: { [weak self] in
+            if background { stopBackground() } else { self?.queueAuthentication($0.id) }
+          },
+          configure: { [weak self] session in
+            guard let self, current() else { throw HostLibraryError.conflict }
+            self.menuSessions[id] = session
+            session.menuIsCurrent = current
+            session.onMenu = { [weak self] rows in
+              guard let self, current() else { return }
+              do {
+                try library.jumpDirectory.refreshMenu(rows, for: host)
+                self.menuErrors[id] = rows.isEmpty ? "jms.noAssets" : nil
+              } catch { self.menuErrors[id] = "jms.menuFailed" }
+              self.backgroundMenus.remove(id)
+              self.menuRequests[id] = nil
+              self.menuSessions[id] = nil
+            }
+            session.onEnded = { [weak self, weak session] sessionID in
+              guard let self else { return }
+              self.removeTrustPrompt(for: sessionID)
+              guard self.menuRequests[id] == token else { return }
+              self.menuErrors[id] =
+                session?.localErrorKey ?? session?.failure?.localizationKey ?? "jms.menuFailed"
+              self.menuSessions[id] = nil
+              self.backgroundMenus.remove(id)
+              self.menuRequests[id] = nil
+            }
+          })
+        if !current() && session.isActive { session.close() }
+      } catch {
+        guard self.menuRequests[id] == token else { return }
+        self.backgroundMenus.remove(id)
+        self.menuErrors[id] =
+          background
+          ? "jms.refreshManually"
+          : (error as? HostLibraryError) == .credential
+            ? "jms.menuCredential"
+            : (error as? HostLibraryError)?.localizationKey ?? "jms.menuFailed"
+        self.menuRequests[id] = nil
+      }
+    }
+  }
+  private func cancelMenuIfCurrent(_ id: UUID, _ token: UUID) {
+    if menuRequests[id] == token { cancelMenu(id) }
+  }
   private static let expandedKey = "jump.expandedGateways.v1"
   var expandedGateways = Set<UUID>() {
     didSet {
@@ -248,9 +571,13 @@ public final class WorkspaceState {
     return hostFilter == .favorites ? rows.filter { $0.favorite == true } : rows
   }
   func assetConnected(_ item: JumpAsset, host: StoredHost) -> Bool {
-    guard let target = item.target(via: host.target) else { return false }
+    guard
+      let target = (cachedLogin(for: item, host: host).flatMap(item.directLogin) ?? item).target(
+        via: host.target)
+    else { return false }
     return sessions.values.contains {
       $0.sourceHostID == host.id && $0.target.hasSameIdentity(as: target) && $0.isConnected
+        && $0.directoryAsset?.menuEntry == item.menuEntry
         && $0.assetStage != .rejected
     }
   }
@@ -266,7 +593,7 @@ public final class WorkspaceState {
       assetBrowser = .init(id: host.id, selection: item.id)
       return
     }
-    await connectSavedHost(host.id, newTab: newTab || withFiles, asset: item, withFiles: withFiles)
+    await connectSavedHost(host.id, newTab: newTab, asset: item, withFiles: withFiles)
   }
   var selectedGroupID: UUID?
   var newHostGroupID: UUID?
@@ -297,7 +624,10 @@ public final class WorkspaceState {
     guard isBackgrounded != backgrounded else { return }
     applicationRevision &+= 1
     isBackgrounded = backgrounded
-    if backgrounded { terminalFindRequest = nil }
+    if backgrounded {
+      terminalFindRequest = nil
+      cancelMenus()
+    }
     for session in ownedSessions {
       if backgrounded { session.enterBackground() } else { session.restoreForeground() }
     }
@@ -308,7 +638,7 @@ public final class WorkspaceState {
   private(set) var connectionRevision = 0
   private var sessions: [UUID: TerminalSession] = [:]
   private var ownedSessions: [TerminalSession] {
-    sessions.values.flatMap { $0.chain }
+    sessions.values.flatMap { $0.chain } + menuSessions.values.flatMap { $0.chain }
   }
   private var authenticationOrder: [UUID] = []
   var authenticationPrompt: InteractiveChallenge? {
@@ -576,7 +906,7 @@ public final class WorkspaceState {
         library.connectionOptions(for: id).sameSession(as: session.connectionOptions),
         matchesRoute(session, session.connectionOptions), currentAssetMatches(session, host: host)
       {
-        await connectSavedHost(id, newTab: true, asset: session.jumpAsset)
+        await connectSavedHost(id, newTab: true, asset: session.directoryAsset)
       } else {
         editorOpensNewTab = true
         requestQuickConnect(target: session.target, options: session.connectionOptions)
@@ -761,7 +1091,8 @@ public final class WorkspaceState {
     target: ConnectionTarget, authentication: AuthenticationRequest,
     sourceHostID: UUID? = nil, testOnly: Bool = false,
     options: HostConnectionOptions = HostConnectionOptions(), jump: TerminalSession? = nil,
-    asset: JumpAsset? = nil, withFiles: Bool = false
+    asset: JumpAsset? = nil, withFiles: Bool = false, loginSource: JumpAsset? = nil,
+    discoveryMilliseconds: Int? = nil, savedCredential: Bool = false
   ) {
     guard !isBackgrounded else {
       jump?.close()
@@ -791,17 +1122,38 @@ public final class WorkspaceState {
       tabs[index].page = .terminal
       tabs[index].title = target.title
     }
+    let startingCacheRevision = cacheRevision
     let session = TerminalSession(
       id: UUID(), target: target, sourceHostID: sourceHostID, isConnectionTest: testOnly,
       connectionOptions: options)
     session.jumpAsset = asset
-    session.openFilesOnConnect = withFiles
-    if !testOnly, let asset, let hostID = sourceHostID, let library, let host = library.host(hostID)
+    session.loginSource = loginSource
+    session.discoveryMilliseconds = discoveryMilliseconds
+    if let item = session.directoryAsset, item.viaMenu {
+      let originalRevision = sourceHostID.flatMap { library?.host($0)?.syncRevision }
+      session.menuIsCurrent = { [weak self, weak session] in
+        guard let self, let session, self.sessions[id] === session, let sourceHostID,
+          let host = self.library?.host(sourceHostID), session.matchesSource(host.target),
+          let latest = self.library?.connectionOptions(for: sourceHostID),
+          latest.sameSession(as: options), self.matchesRoute(session, latest),
+          self.currentAssetMatches(session, host: host),
+          host.syncRevision == originalRevision,
+          self.library?.jumpDirectory.issue(for: item, host: host) == nil,
+          asset.flatMap({ self.library?.jumpDirectory.issue(for: $0, host: host) }) == nil,
+          self.assetRows(for: host).contains(where: {
+            $0.id == item.id && $0.menuEntry == item.menuEntry
+          })
+        else { return false }
+        return true
+      }
+    }
+    var previouslyUsedFiles = false
+    if !testOnly, let asset, !asset.viaMenu, let hostID = sourceHostID, let library,
+      let host = library.host(hostID)
     {
       let directory = library.jumpDirectory
       let prior = directory.lastDirectory(for: asset, host: host, options: options)
-      let startup = sessionPreferences?.jumpFileStartup ?? .manual
-      session.preloadFiles = startup == .afterLogin || (startup == .previous && prior.used)
+      previouslyUsedFiles = prior.used
       session.initialAssetPath = sessionPreferences?.rememberJumpPath == true ? prior.path : nil
       session.onAssetDirectory = { [weak self, weak session] path in
         guard let self, let session, self.sessions[id] === session, let library = self.library,
@@ -814,6 +1166,9 @@ public final class WorkspaceState {
           path: self.sessionPreferences?.rememberJumpPath == true ? path : nil)
       }
     }
+    session.configureAssetFiles(
+      startup: sessionPreferences?.jumpFileStartup ?? .defaultValue,
+      previouslyUsed: previouslyUsedFiles, requested: withFiles)
     sessions[id] = session
     session.onFocus = { [weak self] in self?.focusTerminal(id) }
     #if os(macOS)
@@ -830,6 +1185,13 @@ public final class WorkspaceState {
     session.onHostKey = { [weak self] challenge in self?.enqueueTrust(challenge) }
     session.onEnded = { [weak self, weak session] id in
       self?.removeTrustPrompt(for: id)
+      if let loginSource, let sourceHostID, let session, session.assetStage != .ready,
+        session.assetStage == .rejected || session.failureStage == "jms.assetLogin"
+          || session.failure == .authenticationFailed
+      {
+        self?.library?.jumpDirectory.forgetLogin(
+          for: loginSource, gateway: sourceHostID, matching: asset?.account)
+      }
       #if os(macOS)
         if let session, session.autoReconnect { self?.scheduleReconnect(session) }
       #endif
@@ -844,8 +1206,13 @@ public final class WorkspaceState {
         do {
           try library.markConnected(sourceHostID)
           if let asset {
+            if let loginSource, self.cacheRevision == startingCacheRevision {
+              library.jumpDirectory.cacheLogin(
+                asset.account, for: loginSource, host: source, route: options.route)
+            }
             library.jumpDirectory.remember(
-              asset, for: source, options: library.connectionOptions(for: sourceHostID))
+              loginSource ?? asset, for: source,
+              options: library.connectionOptions(for: sourceHostID))
           } else {
             library.jumpDirectory.forgetRecent(sourceHostID)
           }
@@ -856,7 +1223,27 @@ public final class WorkspaceState {
     }
     do {
       let fingerprint = try trustStore.fingerprint(host: target.host, port: target.port)
-      session.connect(authentication: authentication, trustedFingerprint: fingerprint, jump: jump)
+      var sibling: SshConnection?
+      if savedCredential, !testOnly, let sourceHostID, let host = library?.host(sourceHostID),
+        let reference = host.credentialRef, let fingerprint, let asset, !asset.viaMenu,
+        host.authMethod.needsCredential, options.bastionMode, !options.filesOnly,
+        options.route.isEmpty, !options.allowInteractive,
+        session.matchesSource(host.target), currentAssetMatches(session, host: host)
+      {
+        let identity = TerminalSession.ReuseIdentity(
+          credential: reference, revision: host.syncRevision, fingerprint: fingerprint,
+          cacheRevision: cacheRevision)
+        session.reuseIdentity = identity
+        if networkAvailable, !sleeping {
+          sibling =
+            sessions.values.first { other in
+              other !== session && other.canShareTransport(with: session)
+            }?.authenticatedConnection
+        }
+      }
+      session.connect(
+        authentication: authentication, trustedFingerprint: fingerprint, jump: jump,
+        sibling: sibling)
     } catch {
       jump?.close()
       session.localErrorKey = "ssh.error.trustStore"
@@ -919,6 +1306,7 @@ public final class WorkspaceState {
 
     func networkChanged(available: Bool, initial: Bool = false) {
       networkAvailable = available
+      if !available { cancelMenus() }
       guard !initial || !available else { return }
       for session in sessions.values { session.noteNetworkChange(available: available) }
       scheduleChecks()
@@ -926,6 +1314,7 @@ public final class WorkspaceState {
 
     func systemWillSleep() {
       sleeping = true
+      cancelMenus()
       pathCheck?.cancel()
       for session in sessions.values { session.prepareForSleep() }
     }
@@ -1084,7 +1473,7 @@ public final class WorkspaceState {
         await connectSavedHost(
           hostID, newTab: session.files?.unsavedDownloadIDs.isEmpty == false,
           testOnly: session.isConnectionTest, replacingSessionID: session.id,
-          asset: session.jumpAsset)
+          asset: session.directoryAsset)
       }
       return
     }
@@ -1167,7 +1556,7 @@ public final class WorkspaceState {
   }
 
   private func currentAssetMatches(_ session: TerminalSession, host: StoredHost) -> Bool {
-    guard let asset = session.jumpAsset,
+    guard let asset = session.directoryAsset,
       session.connectionOptions.assets.contains(where: { $0.matches(asset) })
     else { return true }
     return library?.connectionOptions(for: host.id).assets.contains(where: {
@@ -1185,12 +1574,20 @@ public final class WorkspaceState {
   }
 
   private func reusableTab(
-    for hostID: UUID, target: ConnectionTarget, options: HostConnectionOptions
+    for hostID: UUID, target: ConnectionTarget, options: HostConnectionOptions, asset: JumpAsset?,
+    withFiles: Bool
   ) -> UUID? {
     var opening: UUID?
     for id in [selection] + recentTabs {
       guard let session = sessions[id], session.sourceHostID == hostID,
-        session.target.hasSameIdentity(as: target), !session.isConnectionTest,
+        session.target.hasSameIdentity(as: target)
+          || (asset?.viaMenu == true && session.loginSource != nil && session.assetStage != .ready
+            && sessionPreferences?.jumpAutoLogin != false
+            && session.matchesSource(library?.host(hostID)?.target ?? target)),
+        !session.isConnectionTest,
+        session.directoryAsset?.menuEntry == asset?.menuEntry,
+        session.directoryAsset?.remoteID == asset?.remoteID, session.assetStage != .rejected,
+        !withFiles || (session.jumpAsset?.viaMenu != true && session.assetStage != .unconfirmed),
         session.connectionOptions.sameSession(as: options), matchesRoute(session, options),
         session.isActive,
         session.state != .disconnecting
@@ -1206,11 +1603,19 @@ public final class WorkspaceState {
     asset: JumpAsset? = nil, withFiles: Bool = false
   ) async {
     guard openingHostID == nil, !isBackgrounded else { return }
+    if let pending = discoveringLogin {
+      if pending == id && pendingLoginAsset == asset && !newTab && !testOnly {
+        if withFiles { pendingLoginFiles = true }
+        return
+      }
+      cancelMenu(pending)
+    }
     if let replacingSessionID {
       guard selectedSession?.id == replacingSessionID, selectedSession?.isActive == false else {
         return
       }
     }
+    if backgroundMenus.contains(id) { cancelMenu(id) }
     guard let library, let host = library.host(id) else {
       operationErrorKey = "storage.error.notFound"
       return
@@ -1223,7 +1628,11 @@ public final class WorkspaceState {
         operationErrorKey = issue
         return
       }
-      guard options.bastionMode, let selected = asset.target(via: gateway) else {
+      guard options.bastionMode,
+        !asset.viaMenu
+          || (!options.filesOnly && (!withFiles || sessionPreferences?.jumpAutoLogin != false)),
+        let selected = asset.target(via: gateway)
+      else {
         operationErrorKey = "storage.error.invalidHost"
         return
       }
@@ -1231,8 +1640,15 @@ public final class WorkspaceState {
     } else {
       target = gateway
     }
+    let effectiveTarget =
+      asset.flatMap { item in
+        cachedLogin(for: item, host: host).flatMap(item.directLogin)?.target(via: gateway)
+      } ?? target
     if replacingSessionID != nil {
-      guard let original = selectedSession, original.target.hasSameIdentity(as: target),
+      guard let original = selectedSession, original.matchesSource(gateway),
+        original.directoryAsset?.menuEntry == asset?.menuEntry,
+        original.target.hasSameIdentity(as: target)
+          || (asset?.viaMenu == true && original.loginSource != nil),
         matchesRoute(original, options), currentAssetMatches(original, host: host),
         original.connectionOptions.bastionMode == options.bastionMode
       else {
@@ -1242,19 +1658,25 @@ public final class WorkspaceState {
     }
     let hostRevision = host.syncRevision
     if replacingSessionID == nil && !newTab && !testOnly,
-      let active = reusableTab(for: id, target: target, options: options)
+      let active = reusableTab(
+        for: id, target: effectiveTarget, options: options, asset: asset, withFiles: withFiles)
     {
       activateTerminal(active)
+      if withFiles { sessions[active]?.requestAssetFiles() }
       selectedHostID = id
-      selectedAsset = sessions[active]?.jumpAsset
+      selectedAsset = sessions[active]?.directoryAsset
       connectionRevision += 1
       return
     }
     openingHostID = id
+    openingAsset = asset
     let revision = applicationRevision
     let originatingTab = selection
     let originatingRevision = selectionRevision
-    defer { openingHostID = nil }
+    defer {
+      openingHostID = nil
+      openingAsset = nil
+    }
     do {
       let authentication = try await library.authentication(for: host)
       guard selectionRevision == originatingRevision, selection == originatingTab,
@@ -1287,7 +1709,8 @@ public final class WorkspaceState {
       try await connectPrepared(
         target: target, authentication: authentication, sourceHostID: id,
         testOnly: testOnly, options: options, newTab: newTab,
-        replacingSessionID: replacingSessionID, asset: asset, withFiles: withFiles
+        replacingSessionID: replacingSessionID, asset: asset, withFiles: withFiles,
+        savedCredential: replacingSessionID == nil
       )
     } catch {
       guard selectionRevision == originatingRevision, selection == originatingTab,
@@ -1308,7 +1731,7 @@ public final class WorkspaceState {
   // No transport starts until every referenced profile has resolved and the
   // originating tab, lifecycle and profile revisions still match.
   private func prepareJumps(
-    _ options: HostConnectionOptions, sourceHostID: UUID?,
+    _ options: HostConnectionOptions, sourceHostID: UUID?, noninteractive: Bool = false,
     onHostKey: @escaping (HostKeyChallenge) -> Void,
     onAuthentication: @escaping (TerminalSession) -> Void
   ) async throws -> TerminalSession? {
@@ -1341,7 +1764,13 @@ public final class WorkspaceState {
     var prepared: [(TerminalSession, AuthenticationRequest, String?)] = []
     for (row, _, target, hopOptions) in hops {
       try validate()
-      guard let auth = try await library.authentication(for: row) else {
+      let request: AuthenticationRequest?
+      if noninteractive {
+        request = try await library.credential(for: row, allowsUserInteraction: false)?.request
+      } else {
+        request = try await library.authentication(for: row)
+      }
+      guard let auth = request else {
         throw HostLibraryError.jumpCredential
       }
       try validate()
@@ -1369,8 +1798,38 @@ public final class WorkspaceState {
     target: ConnectionTarget, authentication: AuthenticationRequest,
     sourceHostID: UUID?, testOnly: Bool, options: HostConnectionOptions, newTab: Bool = false,
     agentDirectory: URL? = nil, replacingSessionID: UUID? = nil, asset: JumpAsset? = nil,
-    withFiles: Bool = false
+    withFiles: Bool = false, detectedLogin: String? = nil, discoveryMilliseconds: Int? = nil,
+    savedCredential: Bool = false
   ) async throws {
+    var target = target
+    var asset = asset
+    var loginSource: JumpAsset?
+    if let item = asset, item.viaMenu, !testOnly, sessionPreferences?.jumpAutoLogin != false {
+      guard let sourceHostID, let library, let host = library.host(sourceHostID),
+        item.target(via: host.target)?.hasSameIdentity(as: target) == true,
+        options == library.connectionOptions(for: sourceHostID), !options.filesOnly,
+        library.jumpDirectory.issue(for: item, host: host) == nil
+      else { throw HostLibraryError.conflict }
+      guard let username = detectedLogin ?? cachedLogin(for: item, host: host) else {
+        try discoverLogin(
+          item: item, host: host, authentication: authentication,
+          options: options, newTab: newTab, withFiles: withFiles,
+          agentDirectory: agentDirectory, replacingSessionID: replacingSessionID,
+          savedCredential: savedCredential)
+        return
+      }
+      guard let direct = item.directLogin(username),
+        let destination = direct.target(via: host.target)
+      else { throw HostLibraryError.invalidHost }
+      if let issue = library.jumpDirectory.issue(for: direct, host: host) {
+        operationErrorKey = issue
+        return
+      }
+      target = destination
+      asset = direct
+      loginSource = item
+    }
+    if detectedLogin == nil, let pending = discoveringLogin { cancelMenu(pending) }
     let origin = selection
     let revision = applicationRevision
     let hostRevision = sourceHostID.flatMap { library?.host($0)?.syncRevision }
@@ -1391,7 +1850,7 @@ public final class WorkspaceState {
       options, sourceHostID: sourceHostID,
       onHostKey: { [weak self] in self?.enqueueTrust($0) },
       onAuthentication: { [weak self] session in self?.queueAuthentication(session.id) })
-    guard selection == origin, tabs.contains(where: { $0.id == origin }),
+    guard !Task.isCancelled, selection == origin, tabs.contains(where: { $0.id == origin }),
       revision == applicationRevision,
       !isBackgrounded,
       replacingSessionID == nil
@@ -1403,6 +1862,7 @@ public final class WorkspaceState {
     }
     if let sourceHostID {
       guard let source = library?.host(sourceHostID), source.syncRevision == hostRevision,
+        loginSource.flatMap({ library?.jumpDirectory.issue(for: $0, host: source) }) == nil,
         asset.flatMap({ library?.jumpDirectory.issue(for: $0, host: source) }) == nil,
         (asset?.target(via: source.target) ?? source.target).hasSameIdentity(as: target)
       else {
@@ -1412,11 +1872,13 @@ public final class WorkspaceState {
     }
     if newTab { addTerminal() }
     selectedHostID = sourceHostID
-    selectedAsset = asset
+    selectedAsset = loginSource ?? asset
     connect(
       target: target, authentication: authentication, sourceHostID: sourceHostID,
       testOnly: testOnly,
-      options: options, jump: jumpSession, asset: asset, withFiles: withFiles)
+      options: options, jump: jumpSession, asset: asset, withFiles: withFiles,
+      loginSource: loginSource, discoveryMilliseconds: discoveryMilliseconds,
+      savedCredential: savedCredential)
     if selectedSession?.isActive == true {
       selectedSession?.agentAccess = agentAccess
     }
@@ -1431,8 +1893,10 @@ public final class WorkspaceState {
   func prepareInlineTestSession(
     target: ConnectionTarget, authentication: AuthenticationRequest,
     sourceHostID: UUID?, options: HostConnectionOptions, agentDirectory: URL? = nil,
+    noninteractive: Bool = false,
     onHostKey: @escaping (HostKeyChallenge) -> Void,
-    onAuthentication: @escaping (TerminalSession) -> Void
+    onAuthentication: @escaping (TerminalSession) -> Void,
+    configure: ((TerminalSession) throws -> Void)? = nil
   ) async throws -> TerminalSession {
     guard !isBackgrounded else { throw HostLibraryError.conflict }
     let agentAccess: AgentSocketAccess?
@@ -1449,13 +1913,18 @@ public final class WorkspaceState {
     }
     let fingerprint = try trustStore.fingerprint(host: target.host, port: target.port)
     let jumpSession = try await prepareJumps(
-      options, sourceHostID: sourceHostID, onHostKey: onHostKey, onAuthentication: onAuthentication)
+      options, sourceHostID: sourceHostID, noninteractive: noninteractive, onHostKey: onHostKey,
+      onAuthentication: onAuthentication)
     let session = TerminalSession(
       id: UUID(), target: target, sourceHostID: sourceHostID, isConnectionTest: true,
       connectionOptions: options)
     session.agentAccess = agentAccess
     session.onHostKey = onHostKey
     session.onAuthentication = { [weak session] _ in if let session { onAuthentication(session) } }
+    do { try configure?(session) } catch {
+      jumpSession?.close()
+      throw error
+    }
     session.connect(
       authentication: authentication, trustedFingerprint: fingerprint, jump: jumpSession)
     return session

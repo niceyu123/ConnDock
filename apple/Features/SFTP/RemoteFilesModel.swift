@@ -935,12 +935,16 @@ final class RemoteFilesModel {
     browsing = Task { [weak self] in
       guard let self else { return }
       do {
-        let client: RemoteFiles
+        var client: RemoteFiles
         if let existing = browser {
           client = existing
         } else {
           let began = ContinuousClock.now
-          client = try await openFiles(operation: operation)
+          if allowsBackgroundFirstListing, let connection {
+            client = try await connection.openAssetBrowser(operation: operation)
+          } else {
+            client = try await openFiles(operation: operation)
+          }
           guard revision == generation, !Task.isCancelled else {
             client.close()
             return
@@ -952,7 +956,28 @@ final class RemoteFilesModel {
         }
         let start = ContinuousClock.now
         let directory: RemoteDirectoryListing
-        do { directory = try await client.listDirectory(path: destination) } catch {
+        var recoveredChannel = false
+        do {
+          do { directory = try await client.listDirectory(path: destination) } catch {
+            // Only replay an interrupted directory read. Writes and transfers
+            // retain their explicit retry and confirmation rules.
+            guard allowsBackgroundFirstListing, revision == generation, !Task.isCancelled,
+              isConnected,
+              remoteCode(error) == .connectionLost || remoteCode(error) == .notConnected
+                || remoteCode(error) == .timeout
+            else { throw error }
+            client.close()
+            browser = nil
+            client = try await openFiles(operation: operation)
+            guard revision == generation, !Task.isCancelled, isConnected else {
+              client.close()
+              return
+            }
+            browser = client
+            recoveredChannel = true
+            directory = try await client.listDirectory(path: destination)
+          }
+        } catch {
           guard restored != nil, revision == generation, !Task.isCancelled,
             remoteCode(error) == .notFound || remoteCode(error) == .permissionDenied
           else { throw error }
@@ -1002,8 +1027,8 @@ final class RemoteFilesModel {
           fileFilter = ""
           path = directory.path
         }
-        if samePath && keepListingOnError {
-          // Returning to a session must keep the whole selection, except deleted entries.
+        if samePath && (keepListingOnError || (recoveredChannel && name == nil)) {
+          // Returning to a session or recovering its channel keeps surviving selections.
           if prepared.changed {
             let surviving = Set(directory.entries.lazy.map(\.remoteNameID))
             retainSelection { surviving.contains(RemoteNameID($0)) }

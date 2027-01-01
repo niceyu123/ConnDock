@@ -64,7 +64,7 @@ struct MonitorPanel: View {
                           .accessibilityLabel(preferences.text("ssh.state.connected"))
                       }
                     }
-                    Text(verbatim: target.compactEndpoint)
+                    Text(verbatim: session?.displayEndpoint ?? target.compactEndpoint)
                       .font(.caption.monospaced()).foregroundStyle(.secondary)
                     if let system = session?.monitor?.latest?.system, !system.isEmpty {
                       Text(verbatim: system).font(.caption).foregroundStyle(.secondary)
@@ -86,6 +86,14 @@ struct MonitorPanel: View {
             LiveMonitorContent(
               model: model, bastionMode: session.connectionOptions.bastionMode
             ).monospacedDigit().id(session.id)
+          } else if let session, session.jumpAsset?.viaMenu == true, session.isConnected {
+            Copy("jms.menuServices").font(.callout).foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+            if let id = session.sourceHostID, let asset = session.jumpAsset {
+              Button(preferences.text("jms.edit")) {
+                workspace.assetBrowser = .init(id: id, selection: asset.id)
+              }
+            }
           } else {
             EmptyPanel(
               symbol: "waveform.path.ecg", title: "monitor.inspector",
@@ -98,12 +106,12 @@ struct MonitorPanel: View {
       }
       #if os(macOS)
         Rectangle().fill(palette.border).frame(height: 1)
-        Button(action: workspace.showMonitorOverview) {
+        Button(action: preferences.showInspectorOverview) {
           HStack(spacing: 6) {
             Image(systemName: "waveform.path.ecg")
             Copy("monitor.overview")
             Spacer()
-            Image(systemName: "arrow.up.right")
+            Image(systemName: "chevron.right")
           }
           .font(.callout.weight(.medium)).foregroundStyle(palette.accentForeground)
           .padding(.horizontal, 10).frame(height: 30)

@@ -140,7 +140,7 @@
         Copy("quickConnect.directConnect").font(.title.bold())
         Spacer()
         Button {
-          workspace.showMonitorOverview()
+          preferences.showInspectorOverview()
         } label: {
           HStack(spacing: 7) {
             Circle().fill(count > 0 ? palette.success : Color.secondary).frame(width: 6, height: 6)
@@ -339,8 +339,10 @@
                 Button(preferences.text("hosts.openNewTab")) {
                   connect(host.id, newTab: true, asset: asset)
                 }
-                Button(preferences.text("jms.connectFiles")) {
-                  Task { await workspace.openAsset(asset, host: host, withFiles: true) }
+                if !asset.viaMenu || preferences.jumpAutoLogin {
+                  Button(preferences.text("jms.connectFiles")) {
+                    Task { await workspace.openAsset(asset, host: host, withFiles: true) }
+                  }
                 }
                 Button(preferences.text("jms.gatewayLogin")) { connect(host.id) }
               } else {
